@@ -218,10 +218,7 @@ let allUnits =
               yield prefix + depluralize s, UnitExpr.Scale(num, u).Simplify() ]
 
 let knownUnits = Dict.ofSeq allUnits
- 
-// let defineUnitParser =
-//     pstring "defunit:" >>. ws >>. many1Satisfy isLetter |>> DefineUnit
-
+  
 let ws = manySatisfy (fun c -> c = ' ' || c = '\t')
 
 let ws1 : Parser<string,unit> = many1Satisfy (fun c -> c = ' ' || c = '\t')
@@ -306,15 +303,7 @@ do
        chainl1 unitTerm (multiply <|> divide)
 
 let expr, exprRef = createParserForwardedToRef ()
-
-// let simpleNumber: Parser<_, unit> =
-//     numberLiteral NumberLiteralOptions.DefaultFloat "number"
-//     |>> fun nl ->
-//         if nl.IsInteger then
-//             Expression.FromInteger(BigInteger.Parse nl.String) |> Number
-//         else
-//             Utils.ofFloat (Double.Parse nl.String) |> Number
-
+ 
 let simpleNumber: Parser<_, unit> =
     let signParser = opt (pchar '+' <|> pchar '-')
     let integerPartParser =
@@ -369,20 +358,6 @@ let numberWithUnit =
         match unit with
         | Some u -> UnitExpr(num, u)
         | None -> num)
- 
-// let simpleNumberWithCustomUnit: Parser<_, unit> =
-//     pipe2
-//         //(simpleNumber .>> spaces) // Parse a floating-point number followed by optional spaces
-//         (simpleNumber .>> ws)   // was .>> spaces (spaces eats newlines)
-//         (many1SatisfyL isLetter "custom unit") // Parse one or more letters
-//         (fun num unit ->
-//             let key = depluralize unit
-//             if knownUnits.ContainsKey key then
-//                 UnitExpr(num, knownUnits[key])
-//             else
-//                 // register custom unit at parse time
-//                 seenCustomUnits.Add key |> ignore
-//                 UnitExpr(num, UnitExpr.BasicUnit(Custom key)))
 
 let simpleNumberWithCustomUnit: Parser<_, unit> =
     pipe2
@@ -409,43 +384,14 @@ let simpleNumberWithCustomUnit: Parser<_, unit> =
                 else
                     seenCustomUnits.Add key |> ignore
                     UnitExpr(num, UnitExpr.BasicUnit(Custom key)))
-
-// let standaloneUnitAsOne : Parser<Expr, unit> =
-//     // Try to interpret a bare word as an implicit 1 * unit.
-//     // If it isn't a known unit, fail normally so backtracking can occur.
-//     many1SatisfyL isLetter "unit"
-//     >>= fun s ->
-//         let key = depluralize s
-//         match knownUnits.TryGetValue key with
-//         | true, u ->
-//             preturn (UnitExpr(Number (Expression.FromInteger 1I), u))
-//         | _ when seenCustomUnits.Contains key ->
-//             preturn (UnitExpr(Number (Expression.FromInteger 1I), UnitExpr.BasicUnit(Custom key)))
-//         | _ ->
-//             fail "not a unit"
-
-// let numberWithUnit =
-//     pipe2 (simpleNumber .>> ws) (opt (unitExpr .>> ws))
-//         (fun num unit ->
-//             match unit with
-//             | Some u -> UnitExpr(num, u)
-//             | None -> num)
-// Parser for variables
-// let variableParser: Parser<Expr, unit> =
-//     many1Satisfy2L isLetter (fun c -> isLetter c || isDigit c || c = '_') "variable"
-//     |>> (Expression.Symbol >> Variable)
+ 
 let identifierString: Parser<string, unit> =
     many1Satisfy2L isLetter (fun c -> isLetter c || isDigit c || c = '_') "identifier"
 
 let variableParser: Parser<Expr, unit> =
     identifierString
     |>> (Expression.Symbol >> Variable)
-// Parse a variable followed by an optional unit
-// let variableWithUnit =
-//     pipe2 variableParser (opt (ws >>. unitExpr)) (fun var unit ->
-//         match unit with
-//         | Some u -> UnitExpr(var, u)
-//         | None -> var)
+
 let tokenStartAfterSpace (c: char) =
     isLetter c || isDigit c || c = '(' || c = '.' || c = '_'
 
@@ -486,21 +432,14 @@ let functionCallToExpressionFn =
     | "floor" -> floor
     | "ceil" -> ceil
     | _ -> failwith "function not supported"
-
-// let functionParser =
-//     choice
-//         [ for name in functionNames do
-//               yield
-//                   stringCIReturn name name >>. between (str_ws "(") (str_ws ")") expr
-//                   |>> fun arg -> FunctionCall(name, arg) ]
+ 
 let functionParser =
     choice
         [ for name in functionNames do
               yield
                   (stringCIReturn name name .>> ws)
                   >>. between (str_ws "(") (str_ws ")") expr
-                  |>> fun arg -> FunctionCall(name, arg) ]
-//run functionParser "expand(5)"
+                  |>> fun arg -> FunctionCall(name, arg) ] 
 
 let solveForParser: Parser<Expr, unit> =
     skipStringCI "solve"
@@ -531,28 +470,6 @@ let roundParser : Parser<Expr, unit> =
             (opt (pchar ',' >>. ws >>. pint32 .>> ws))      // optional , precision
             (fun e precision -> Round(e, precision))
     .>> closeParen
-
-// Parse parentheses with an optional unit
-// let parens =
-//     pipe2 (between (str_ws "(") (str_ws ")") expr) (opt unitExpr) (fun expr unitexpr ->
-//         match expr, unitexpr with
-//         | expr, Some u -> UnitExpr(expr, u)
-//         | expr, None -> expr)
-// let parens =
-//     pipe2 (between (str_ws "(") (str_ws ")") expr) (opt (ws >>. unitExpr)) (fun expr unitexpr ->
-//         match expr, unitexpr with
-//         | expr, Some u -> UnitExpr(expr, u)
-//         | expr, None -> expr)
-
-
-// let parens =
-//     pipe2
-//         (between (str_ws "(") (str_ws ")") expr)
-//         (opt (attempt (ws1 >>. unitExpr)))
-//         (fun expr unitexpr ->
-//             match unitexpr with
-//             | Some u -> UnitExpr(expr, u)
-//             | None -> expr)
 
 let parens : Parser<Expr, unit> =
     let openParen  = pstring "(" >>. ws
@@ -638,23 +555,7 @@ let userFunctionCallParser : Parser<Expr, unit> =
         identifierString
         (ws1 >>. notFollowedBy unitExpr >>. sepBy1 argAtom ws1)
         (fun name args -> UserFunctionCall(name, args))
-
-// let choices: Parser<Expr, unit> =
-//     choice
-//         [ attempt defineUnitParser
-//           attempt solveForParser
-//           attempt solveForAltParser
-//           attempt roundParser
-//           attempt functionParser
-//           attempt logParser
-//           attempt parens
-//           attempt (numberWithCustomUnit .>> ws)
-//           attempt (simpleNumberWithCustomUnit .>> ws)
-//           attempt standaloneUnitAsOne         
-//           attempt (variableWithUnit .>> ws)
-//           attempt (variableParser .>> ws)
-//           attempt (scaledNumber .>> ws)
-//           simpleNumber .>> ws ]
+ 
 let choices: Parser<Expr, unit> =
     choice
         [ attempt defineUnitParser
@@ -672,14 +573,7 @@ let choices: Parser<Expr, unit> =
           attempt (variableBare .>> ws)
           attempt (scaledNumber .>> ws)
           simpleNumber .>> ws ]
-// let powchoices: Parser<Expr, unit> =
-//     choice
-//         [ attempt functionParser
-//           attempt logParser
-//           attempt parens
-//           attempt (variableParser .>> ws)
-//           attempt (scaledNumber .>> ws)
-//           simpleNumber .>> ws ]
+ 
 let powchoices: Parser<Expr, unit> =
     choice
         [ attempt functionParser
@@ -703,10 +597,7 @@ let term =
 
 // Parser for unit output specification
 let unitOutputParser = str_ws ":" >>. unitExpr
-
-// let compoundUnitParser : Parser<UnitExpr list, unit> =
-//     sepBy1 unitExpr ws1 
-
+  
 let compoundUnitParser : Parser<UnitExpr list, unit> =
     pipe2 
         (unitExpr .>> ws1)           // first unit followed by required whitespace
@@ -726,13 +617,7 @@ let engModifier =
     skipStringCI "eng"
     >>. opt (ws >>. pint32)
     |>> EngMod
-
-// let outputModifierParser : Parser<OutputModifier, unit> =
-//     str_ws ":" >>.
-//         (attempt floatModifier
-//          <|> attempt engModifier
-//          <|> (unitExpr |>> UnitMod))
-
+ 
 let outputModifierParser : Parser<OutputModifier, unit> =
     str_ws ":" >>.
         (attempt floatModifier
@@ -746,25 +631,6 @@ let opApply op a b = op (a, b)
 let factor = chainl1 term (mulOp <|> divOp |>> opApply)
 
 // Parse addition and subtraction
-//do exprRef := chainl1 factor (addOp <|> subOp |>> opApply)
-
-// Parse addition and subtraction, and optional unit output specification
-// do
-//     exprRef
-//     := pipe2 (chainl1 factor (addOp <|> subOp |>> opApply)) (opt unitOutputParser) (fun expr unitOutput ->
-//         match unitOutput with
-//         | Some unit -> ForcedUnitOutput(expr, unit)
-//         | None -> expr)
-// do
-//     exprRef
-//     := pipe2 (chainl1 factor (addOp <|> subOp |>> opApply)) (opt outputModifierParser) (fun e modifierOpt ->
-//         match modifierOpt with
-//         | None -> e
-//         | Some (UnitMod u) -> ForcedUnitOutput(e, u)
-//         | Some (CompoundUnitMod units) -> ForcedCompoundUnitOutput(e, units) 
-//         | Some FloatMod -> FormatFloat e
-//         | Some (EngMod n) -> FormatToEnglish(e, n))
-
 do
     let arithmetic = chainl1 factor (addOp <|> subOp |>> opApply)
 
@@ -776,7 +642,6 @@ do
 
     let functionDefParser : Parser<Expr, unit> =
         pipe2
-            //(pipe2 identifierString (many1 (ws1 >>. identifierString)) (fun name ps -> name, ps))
             (pipe2 identifierString (many1 (attempt (ws1 >>. identifierString))) (fun name ps -> name, ps))
             (ws >>. pchar '=' >>. ws >>. arithmetic)
             (fun (name, ps) body -> DefineFunction(name, ps, body))
@@ -792,15 +657,12 @@ do
             | Some (CompoundUnitMod units) -> ForcedCompoundUnitOutput(e, units)
             | Some FloatMod -> FormatFloat e
             | Some (EngMod n) -> FormatToEnglish(e, n))
-
-//let mutilineExpr = sepBy expr newline
-  
+ 
 // Parse the input
 let parse (input:string) =
     if String.IsNullOrWhiteSpace (input.Trim()) then
         failwith "input is empty"
     else
-        //match run expr input with
         match run (ws >>. expr .>> ws .>> eof) input with
         | Success(result, _, _) -> result
         | Failure(errorMsg, _, _) -> failwith errorMsg
@@ -840,7 +702,6 @@ let pow10ToPrefix n =
     | i when i = -9I -> Some "nano"
     | i when i = -12I -> Some "pico"
     | _ -> None
- 
 
 let basicUnitTypeToUnit =
     function
@@ -1393,85 +1254,3 @@ match results with
     printfn "Custom unit multiline parse/eval test PASSED."
 | other ->
     failwithf "Unexpected result shape: %A" other
-
-//let choices2 = (attempt parens <|> attempt numberWithUnit <|> (attempt variableWithUnit <|> attempt variableParser) <|> (pfloat |>> Number))
-// let term =
-//     pipe2   (attempt parens <|> attempt numberWithUnit <|> (pfloat |>> Number))
-//             (opt (powOp >>. (attempt parens <|> attempt numberWithUnit <|> (pfloat |>> Number))))
-//             (fun baseexpr exp ->
-//                 match exp with
-//                 | Some e -> Power(baseexpr, e)
-//                 | None -> baseexpr)
-
-//type Operator = Add | Subtract | Multiply | Divide | Power
-
-// let factor =
-//     let unitFactor = chainl1 term (mulOp <|> divOp |>> fun op a b -> BinOp(a, op, b))
-//     let multFactor = pipe2 term (opt (mulOp >>. term)) (fun a op ->
-//         match op with
-//         | Some b -> BinOp(a, Multiply, b)
-//         | None -> a)
-//     let divFactor = pipe2 term (opt (divOp >>. term)) (fun a op ->
-//         match op with
-//         | Some b -> BinOp(a, Divide, b)
-//         | None -> a)
-//     multFactor <|> divFactor <|> unitFactor
-
-//let parens = between (str_ws "(") (str_ws ")") expr
-// Parse a term (number with unit or parenthesized expression)
-//let term = attempt numberWithUnit <|> parens <|> (pfloat |>> Number)
-// Parse a term (number with unit, parenthesized expression, or plain number)
-//let term = attempt parens <|> attempt numberWithUnit <|> (pfloat |>> Number)
-
-// let unitParser : Parser<UnitOfMeasure, unit> =
-//     choice [
-//         stringCIReturn "kg" Kg
-//         stringCIReturn "g" G
-//         stringCIReturn "m" M
-//         stringCIReturn "ft" Ft
-//     ] .>> ws
-//    <|> preturn NoUnit
-
-// Create a forward reference for the expression parser
-// let expr, exprRef : Parser<Expr, unit> * Parser<Expr, unit>ref = createParserForwardedToRef()
-
-// Parse a number with an optional unit
-// let numberWithUnit =
-//     pipe2 (pfloat .>> ws) (opt unitParser)
-//         (fun num unit ->
-//             match unit with
-//             | Some u -> UnitExpr(Number num, u)
-//             | None -> Number num)
-
-// Parse parentheses with an optional unit
-// let parens =
-//     pipe2 (between (str_ws "(") (str_ws ")") expr) (opt unitParser)
-//         (fun expr unit ->
-//             match unit with
-//             | Some u -> UnitExpr(expr, u)
-//             | None -> expr)
-
-// Parse parentheses with an optional compound unit
-// let parens =
-//     pipe2 (between (str_ws "(") (str_ws ")") expr) (opt unitExpr)
-//         (fun expr unit ->
-//             match expr, unit with
-//                | Number n, Some u -> UnitNumber(n, u)
-//          | _ -> expr)  // If it's not a simple number, we ignore the unit (this could be handled differently)
-
-// Parse parentheses
-// let parens : Parser<_, unit> = between (str_ws "(") (str_ws ")") expr
-
-// Parse a term (number or parenthesized expression)
-//let term : Parser<_, unit> = float_ws |>> Number <|> parens
-
-// let term : Parser<Expr, unit> =
-//     (pipe2 float_ws (opt unitParser)
-//         (fun num unittype -> Number(num, defaultArg unittype NoUnit)))
-//     <|> parens
-
-// Parse multiplication and division
-// let factor = chainl1 term (mulOp <|> divOp |>> fun op a b -> BinOp(a, op, b))
-
-// Parse addition and subtraction
-// exprRef := chainl1 factor (addOp <|> subOp |>> fun op a b -> BinOp(a, op, b))

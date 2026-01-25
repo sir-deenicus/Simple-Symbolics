@@ -21,6 +21,7 @@ type PhysicsUnits =
     | Time
     | Force
     | Energy
+    | Power
     | Volume
     | Information
     | Currency
@@ -35,6 +36,7 @@ type UnitTypes =
     | L
     | N
     | J
+    | W
     | USD
     | Bits
     | Unitless
@@ -47,6 +49,7 @@ type UnitTypes =
         | LB -> "lb"
         | Ft -> "ft"
         | L -> "L"
+        | W -> "W"
         | N -> "N"
         | J -> "J"
         | USD -> "usd"
@@ -94,7 +97,9 @@ type Expr =
     | SolveFor of Expr * Expr          
     | Differential of Expr * Expr 
     | Equation of Expr * Expr        
-    | FormatToEnglish of Expr * int option   
+    | FormatToEnglish of Expr * int option 
+    | DefineFunction of string * string list * Expr
+    | UserFunctionCall of string * Expr list  
     
 /// <summary>
 /// Synchronously fetches the latest exchange rates from USD and returns them
@@ -132,6 +137,7 @@ let depluralize (s: string) : string =
         else s
 
 let seenCustomUnits = Hashset()
+let userFunctions = Dictionary<string, string list * Expr>(StringComparer.OrdinalIgnoreCase)
 
 let usdExchangeRates = getUsdExchangeRates () 
  
@@ -156,6 +162,7 @@ let unitStrings =
       "meters", M
       "second", S
       "seconds", S
+      "watt", W
       "liters", L
       "liter", L
       "bits", Bits
@@ -164,6 +171,7 @@ let unitStrings =
       "lb", LB
       "ft", Ft
       "J", J
+      "W", W
       "g", G
       "m", M
       "s", S
@@ -187,6 +195,7 @@ let basicScaledUnit =
       "minutes", (60Q, S)
       "minute", (60Q, S)
       "hour", (3600Q, S)
+      "hr", (3600Q, S)
       "day", (3600Q * 24, S)
       "week", (3600Q * 24 * 7, S)
       "month", (30.436875 * 24Q * 3600, S)
@@ -401,19 +410,19 @@ let simpleNumberWithCustomUnit: Parser<_, unit> =
                     seenCustomUnits.Add key |> ignore
                     UnitExpr(num, UnitExpr.BasicUnit(Custom key)))
 
-let standaloneUnitAsOne : Parser<Expr, unit> =
-    // Try to interpret a bare word as an implicit 1 * unit.
-    // If it isn't a known unit, fail normally so backtracking can occur.
-    many1SatisfyL isLetter "unit"
-    >>= fun s ->
-        let key = depluralize s
-        match knownUnits.TryGetValue key with
-        | true, u ->
-            preturn (UnitExpr(Number (Expression.FromInteger 1I), u))
-        | _ when seenCustomUnits.Contains key ->
-            preturn (UnitExpr(Number (Expression.FromInteger 1I), UnitExpr.BasicUnit(Custom key)))
-        | _ ->
-            fail "not a unit"
+// let standaloneUnitAsOne : Parser<Expr, unit> =
+//     // Try to interpret a bare word as an implicit 1 * unit.
+//     // If it isn't a known unit, fail normally so backtracking can occur.
+//     many1SatisfyL isLetter "unit"
+//     >>= fun s ->
+//         let key = depluralize s
+//         match knownUnits.TryGetValue key with
+//         | true, u ->
+//             preturn (UnitExpr(Number (Expression.FromInteger 1I), u))
+//         | _ when seenCustomUnits.Contains key ->
+//             preturn (UnitExpr(Number (Expression.FromInteger 1I), UnitExpr.BasicUnit(Custom key)))
+//         | _ ->
+//             fail "not a unit"
 
 // let numberWithUnit =
 //     pipe2 (simpleNumber .>> ws) (opt (unitExpr .>> ws))
@@ -422,16 +431,34 @@ let standaloneUnitAsOne : Parser<Expr, unit> =
 //             | Some u -> UnitExpr(num, u)
 //             | None -> num)
 // Parser for variables
-let variableParser: Parser<Expr, unit> =
-    many1Satisfy2L isLetter (fun c -> isLetter c || isDigit c || c = '_') "variable"
-    |>> (Expression.Symbol >> Variable)
+// let variableParser: Parser<Expr, unit> =
+//     many1Satisfy2L isLetter (fun c -> isLetter c || isDigit c || c = '_') "variable"
+//     |>> (Expression.Symbol >> Variable)
+let identifierString: Parser<string, unit> =
+    many1Satisfy2L isLetter (fun c -> isLetter c || isDigit c || c = '_') "identifier"
 
+let variableParser: Parser<Expr, unit> =
+    identifierString
+    |>> (Expression.Symbol >> Variable)
 // Parse a variable followed by an optional unit
-let variableWithUnit =
-    pipe2 variableParser (opt (ws >>. unitExpr)) (fun var unit ->
-        match unit with
-        | Some u -> UnitExpr(var, u)
-        | None -> var)
+// let variableWithUnit =
+//     pipe2 variableParser (opt (ws >>. unitExpr)) (fun var unit ->
+//         match unit with
+//         | Some u -> UnitExpr(var, u)
+//         | None -> var)
+let tokenStartAfterSpace (c: char) =
+    isLetter c || isDigit c || c = '(' || c = '.' || c = '_'
+
+// Parse a variable followed by a unit ONLY if the token after whitespace is a unit.
+// If there is whitespace and another “expression-looking token” after it (like `x`),
+// fail so other parsers (like user function application) can handle it.
+let variableWithUnit : Parser<Expr, unit> =
+    variableParser >>= fun var ->
+        (attempt (ws1 >>. unitExpr |>> fun u -> UnitExpr(var, u)))
+        <|> (notFollowedBy (ws1 >>. satisfy tokenStartAfterSpace) >>% var)
+
+let variableBare : Parser<Expr, unit> =
+    variableParser .>> notFollowedBy (ws1 >>. satisfy tokenStartAfterSpace)
 
 let numberWithCustomUnit: Parser<_, unit> =
     pipe2
@@ -460,13 +487,19 @@ let functionCallToExpressionFn =
     | "ceil" -> ceil
     | _ -> failwith "function not supported"
 
+// let functionParser =
+//     choice
+//         [ for name in functionNames do
+//               yield
+//                   stringCIReturn name name >>. between (str_ws "(") (str_ws ")") expr
+//                   |>> fun arg -> FunctionCall(name, arg) ]
 let functionParser =
     choice
         [ for name in functionNames do
               yield
-                  stringCIReturn name name >>. between (str_ws "(") (str_ws ")") expr
+                  (stringCIReturn name name .>> ws)
+                  >>. between (str_ws "(") (str_ws ")") expr
                   |>> fun arg -> FunctionCall(name, arg) ]
-
 //run functionParser "expand(5)"
 
 let solveForParser: Parser<Expr, unit> =
@@ -500,12 +533,128 @@ let roundParser : Parser<Expr, unit> =
     .>> closeParen
 
 // Parse parentheses with an optional unit
-let parens =
-    pipe2 (between (str_ws "(") (str_ws ")") expr) (opt unitExpr) (fun expr unitexpr ->
-        match expr, unitexpr with
-        | expr, Some u -> UnitExpr(expr, u)
-        | expr, None -> expr)
+// let parens =
+//     pipe2 (between (str_ws "(") (str_ws ")") expr) (opt unitExpr) (fun expr unitexpr ->
+//         match expr, unitexpr with
+//         | expr, Some u -> UnitExpr(expr, u)
+//         | expr, None -> expr)
+// let parens =
+//     pipe2 (between (str_ws "(") (str_ws ")") expr) (opt (ws >>. unitExpr)) (fun expr unitexpr ->
+//         match expr, unitexpr with
+//         | expr, Some u -> UnitExpr(expr, u)
+//         | expr, None -> expr)
 
+
+// let parens =
+//     pipe2
+//         (between (str_ws "(") (str_ws ")") expr)
+//         (opt (attempt (ws1 >>. unitExpr)))
+//         (fun expr unitexpr ->
+//             match unitexpr with
+//             | Some u -> UnitExpr(expr, u)
+//             | None -> expr)
+
+let parens : Parser<Expr, unit> =
+    let openParen  = pstring "(" >>. ws
+    let closeParen = ws >>. pstring ")"
+    pipe2
+        (between openParen closeParen expr)
+        (opt (attempt (ws >>. unitExpr)))
+        (fun expr unitexpr ->
+            match unitexpr with
+            | Some u -> UnitExpr(expr, u)
+            | None -> expr)
+
+// Replace the previous standaloneUnitAsOne with a unitExpr-based version
+let standaloneUnitAsOne : Parser<Expr, unit> =
+    // Try to interpret a bare unit expression as an implicit 1 * unit.
+    // This supports composite units too (e.g., kg*m/s^2).
+    unitExpr
+    |>> fun u -> UnitExpr(Number (Expression.FromInteger 1I), u)
+
+let variableWithUnitArg : Parser<Expr, unit> =
+    pipe2 variableParser (opt (attempt (ws1 >>. unitExpr))) (fun var unit ->
+        match unit with
+        | Some u -> UnitExpr(var, u)
+        | None -> var)
+
+// Tight versions for use inside user-function arguments.
+// Key rule: DO NOT consume whitespace AFTER ')', so the ws1 separator can see it.
+let parensArg : Parser<Expr, unit> =
+    let openParen  = pstring "(" >>. ws
+    let closeParen = ws >>. pstring ")"
+    pipe2
+        (between openParen closeParen expr)
+        (opt (attempt (ws1 >>. unitExpr)))
+        (fun expr unitexpr ->
+            match unitexpr with
+            | Some u -> UnitExpr(expr, u)
+            | None -> expr)
+
+let roundParserArg : Parser<Expr, unit> =
+    let openParen  = pstring "(" >>. ws
+    let closeParen = ws >>. pstring ")"
+    skipStringCI "round"
+    >>. openParen
+    >>. pipe2
+            (expr .>> ws)
+            (opt (pchar ',' >>. ws >>. pint32 .>> ws))
+            (fun e precision -> Round(e, precision))
+    .>> closeParen
+
+let functionParserArg : Parser<Expr, unit> =
+    choice
+        [ for name in functionNames do
+              yield
+                  (stringCIReturn name name .>> ws)
+                  >>. between (pstring "(" >>. ws) (ws >>. pstring ")") expr
+                  |>> fun arg -> FunctionCall(name, arg) ]
+
+let logParserArg : Parser<Expr, unit> =
+    let openParen  = pstring "(" >>. ws
+    let closeParen = ws >>. pstring ")"
+    pstring "log" >>. str_ws "_" >>. (variableParser <|> simpleNumber)
+    .>> openParen
+    .>>. expr
+    .>> closeParen
+    |>> fun (base_, arg) -> Log(base_, arg)
+
+let argAtom : Parser<Expr, unit> =
+    choice
+        [ attempt roundParserArg
+          attempt functionParserArg
+          attempt logParserArg
+          attempt parensArg
+          attempt numberWithCustomUnit
+          attempt simpleNumberWithCustomUnit
+          attempt standaloneUnitAsOne
+          attempt variableWithUnitArg
+          attempt variableParser
+          attempt scaledNumber
+          simpleNumber ]
+
+let userFunctionCallParser : Parser<Expr, unit> =
+    pipe2
+        identifierString
+        (ws1 >>. notFollowedBy unitExpr >>. sepBy1 argAtom ws1)
+        (fun name args -> UserFunctionCall(name, args))
+
+// let choices: Parser<Expr, unit> =
+//     choice
+//         [ attempt defineUnitParser
+//           attempt solveForParser
+//           attempt solveForAltParser
+//           attempt roundParser
+//           attempt functionParser
+//           attempt logParser
+//           attempt parens
+//           attempt (numberWithCustomUnit .>> ws)
+//           attempt (simpleNumberWithCustomUnit .>> ws)
+//           attempt standaloneUnitAsOne         
+//           attempt (variableWithUnit .>> ws)
+//           attempt (variableParser .>> ws)
+//           attempt (scaledNumber .>> ws)
+//           simpleNumber .>> ws ]
 let choices: Parser<Expr, unit> =
     choice
         [ attempt defineUnitParser
@@ -514,21 +663,29 @@ let choices: Parser<Expr, unit> =
           attempt roundParser
           attempt functionParser
           attempt logParser
-          attempt parens
+          attempt userFunctionCallParser
+          attempt (parens .>> ws)
           attempt (numberWithCustomUnit .>> ws)
           attempt (simpleNumberWithCustomUnit .>> ws)
-          attempt standaloneUnitAsOne         
+          attempt standaloneUnitAsOne
           attempt (variableWithUnit .>> ws)
-          attempt (variableParser .>> ws)
+          attempt (variableBare .>> ws)
           attempt (scaledNumber .>> ws)
           simpleNumber .>> ws ]
-
+// let powchoices: Parser<Expr, unit> =
+//     choice
+//         [ attempt functionParser
+//           attempt logParser
+//           attempt parens
+//           attempt (variableParser .>> ws)
+//           attempt (scaledNumber .>> ws)
+//           simpleNumber .>> ws ]
 let powchoices: Parser<Expr, unit> =
     choice
         [ attempt functionParser
           attempt logParser
-          attempt parens
-          attempt (variableParser .>> ws)
+          attempt (parens .>> ws)
+          attempt (variableBare .>> ws)
           attempt (scaledNumber .>> ws)
           simpleNumber .>> ws ]
 
@@ -610,20 +767,31 @@ let factor = chainl1 term (mulOp <|> divOp |>> opApply)
 
 do
     let arithmetic = chainl1 factor (addOp <|> subOp |>> opApply)
+
     let equationParser =
         pipe2 arithmetic (opt (ws >>. pchar '=' >>. ws >>. arithmetic)) (fun left rightOpt ->
             match rightOpt with
             | Some right -> Equation(left, right)
             | None -> left)
 
+    let functionDefParser : Parser<Expr, unit> =
+        pipe2
+            //(pipe2 identifierString (many1 (ws1 >>. identifierString)) (fun name ps -> name, ps))
+            (pipe2 identifierString (many1 (attempt (ws1 >>. identifierString))) (fun name ps -> name, ps))
+            (ws >>. pchar '=' >>. ws >>. arithmetic)
+            (fun (name, ps) body -> DefineFunction(name, ps, body))
+
+    let topLevel =
+        attempt functionDefParser <|> equationParser
+
     exprRef.Value <-
-        pipe2 equationParser (opt outputModifierParser) (fun e modifierOpt ->
-        match modifierOpt with
-        | None -> e
-        | Some (UnitMod u) -> ForcedUnitOutput(e, u)
-        | Some (CompoundUnitMod units) -> ForcedCompoundUnitOutput(e, units) 
-        | Some FloatMod -> FormatFloat e
-        | Some (EngMod n) -> FormatToEnglish(e, n))
+        pipe2 topLevel (opt outputModifierParser) (fun e modifierOpt ->
+            match modifierOpt with
+            | None -> e
+            | Some (UnitMod u) -> ForcedUnitOutput(e, u)
+            | Some (CompoundUnitMod units) -> ForcedCompoundUnitOutput(e, units)
+            | Some FloatMod -> FormatFloat e
+            | Some (EngMod n) -> FormatToEnglish(e, n))
 
 //let mutilineExpr = sepBy expr newline
   
@@ -632,7 +800,8 @@ let parse (input:string) =
     if String.IsNullOrWhiteSpace (input.Trim()) then
         failwith "input is empty"
     else
-        match run expr input with
+        //match run expr input with
+        match run (ws >>. expr .>> ws .>> eof) input with
         | Success(result, _, _) -> result
         | Failure(errorMsg, _, _) -> failwith errorMsg
 
@@ -646,7 +815,7 @@ let mparse (input:string) =
         |> Array.map (fun l -> l.TrimEnd())          // keep leading spaces if meaningful for future, trim end only
         |> Array.filter (fun l -> l.Trim() <> "")    // drop blank / whitespace-only lines
         |> Array.map (fun line ->
-            match run expr line with
+            match run (ws >>. expr .>> ws .>> eof) line with
             | Success(result, _, _) -> result
             | Failure(msg, _, _) -> failwithf "Line parse error: %s\nLine: %s" msg line)
         |> Array.toList
@@ -683,6 +852,8 @@ let basicUnitTypeToUnit =
     | UnitTypes.L -> Units.liter
     | UnitTypes.N -> Units.N
     | UnitTypes.J -> Units.J
+    | UnitTypes.W -> Units.W
+    | UnitTypes.Unitless -> Units.unitless
     | UnitTypes.USD -> Units.usd
     | UnitTypes.Bits -> Units.bits
     | UnitTypes.Custom s ->
@@ -888,6 +1059,41 @@ type ExpressionChoice =
 
     static member PrettyPrint(e: ExpressionChoice) = e.PrettyPrint()
 
+
+let rec substitute (env: Map<string, Expr>) (expr: Expr) : Expr =
+    let sub = substitute env
+    match expr with
+    | Variable(Identifier(Symbol s)) ->
+        match env.TryFind s with
+        | Some v -> v
+        | None -> expr
+    | Number _ -> expr
+    | DefineUnit _ -> expr
+
+    | UnitExpr(e, u) -> UnitExpr(sub e, u)
+    | ForcedUnitOutput(e, u) -> ForcedUnitOutput(sub e, u)
+    | ForcedCompoundUnitOutput(e, us) -> ForcedCompoundUnitOutput(sub e, us)
+
+    | Add(a, b) -> Add(sub a, sub b)
+    | Subtract(a, b) -> Subtract(sub a, sub b)
+    | Multiply(a, b) -> Multiply(sub a, sub b)
+    | Divide(a, b) -> Divide(sub a, sub b)
+    | Power(a, b) -> Power(sub a, sub b)
+
+    | FunctionCall(name, a) -> FunctionCall(name, sub a)
+    | Log(b, a) -> Log(sub b, sub a)
+    | Round(e, n) -> Round(sub e, n)
+    | FormatFloat e -> FormatFloat(sub e)
+    | FormatToEnglish(e, n) -> FormatToEnglish(sub e, n)
+
+    | Equation(l, r) -> Equation(sub l, sub r)
+    | SolveFor(t, e) -> SolveFor(sub t, sub e)
+    | Differential(a, b) -> Differential(sub a, sub b)
+
+    | DefineFunction(name, ps, body) -> DefineFunction(name, ps, body)
+    | UserFunctionCall(name, args) -> UserFunctionCall(name, List.map sub args)
+
+
 let rec evalUnitExpr =
     function 
     | Number n -> Units.UnitsExpr.Const n
@@ -902,6 +1108,18 @@ let rec evalUnitExpr =
     | Variable(Identifier(Symbol s)) when seenCustomUnits.Contains s -> Units.UnitsExpr.Val(Units.Units(s))
     | Variable(Identifier(Symbol s)) -> Units.UnitsExpr.Var s
     | Variable v -> Units.UnitsExpr.Const v
+    | UserFunctionCall(name, args) ->
+        match userFunctions.TryGetValue(name) with
+        | true, (ps, body) ->
+            let argc = List.length args
+            let arity = List.length ps
+            if arity <> argc then
+                failwithf "Arity mismatch: %s expects %d args, got %d" name arity argc
+            else
+                let env = List.zip ps args |> Map.ofList
+                evalUnitExpr (substitute env body)
+        | _ ->
+            failwithf "Unknown function: %s" name
     | Round _ | FormatFloat _ | FormatToEnglish _ ->
         failwith "format/round not valid in unit expression context"
     | _ -> failwith "invalid unit expression"
@@ -924,6 +1142,13 @@ let evalExpr e =
         | Variable v -> Some v 
         | Log(base_, arg) -> Option.map2 (fun b a -> Expression.Log(b, a)) (eval base_) (eval arg)
         | FunctionCall(f, e) -> Option.map (functionCallToExpressionFn f) (eval e)
+        | UserFunctionCall(name, args) ->
+            match userFunctions.TryGetValue(name) with
+            | true, (ps, body) when List.length ps = List.length args ->
+                let env = List.zip ps args |> Map.ofList
+                eval (substitute env body)
+            | _ ->
+                None
         | Round(e, precisionOpt) -> 
             Option.map (fun e ->
                 let p = defaultArg precisionOpt 0
@@ -932,34 +1157,48 @@ let evalExpr e =
             Option.map (fun e -> Rational.round 0 e) (eval e)
         | _ -> None 
     eval e
-    
-let eval =
-    function 
+
+let rec eval =
+    function
+    | DefineFunction(name, ps, body) ->
+        userFunctions.[name] <- (ps, body)
+        String(sprintf "defined %s/%d" name ps.Length)
+
+    | UserFunctionCall(name, args) ->
+        match userFunctions.TryGetValue(name) with
+        | true, (ps, body) ->
+            if List.length ps <> List.length args then
+                String(sprintf "Arity mismatch: %s expects %d args, got %d" name (List.length ps) (List.length args))
+            else
+                let env = List.zip ps args |> Map.ofList
+                eval (substitute env body)
+        | _ ->
+            String(sprintf "Unknown function: %s" name)
+ 
     | DefineUnit s ->
         seenCustomUnits.Add(depluralize s) |> ignore
         NoExpression
     | ForcedUnitOutput(e, u) -> ForcedUnitExpression(evalUnitExpr e, u)
     | ForcedCompoundUnitOutput(e, us) -> ForcedUnitCompoundExpr(evalUnitExpr e, us)
-    | FormatFloat _ as e -> 
+    | FormatFloat _ as e ->
         match evalExpr e with
-        | Some v ->  
-            PureExpression v
+        | Some v -> PureExpression v
         | None -> PureExpression (Expression.Symbol ("Could not format as float."))
-    | FormatToEnglish(e, precisionOpt) -> 
+    | FormatToEnglish(e, precisionOpt) ->
         match evalExpr e with
         | Some expr ->
             let p = defaultArg precisionOpt 0
             String(Rational.toEnglish p expr)
-        | None -> String "Could not format to English."  
+        | None -> String "Could not format to English."
     | Equation(l,r) ->
-        match evalExpr l, evalExpr r with 
+        match evalExpr l, evalExpr r with
         | Some l', Some r' -> EquationExpression(Equations.Equation(l', r'))
         | _ -> String "Error evaluating equation."
-    | SolveFor(t,Equation(eql,eqr)) -> 
-        match (evalExpr t, evalExpr eql, evalExpr eqr) with 
+    | SolveFor(t,Equation(eql,eqr)) ->
+        match (evalExpr t, evalExpr eql, evalExpr eqr) with
         | Some t, Some l, Some r ->
             EquationListExpression (Solving.solveFor t (Equations.Equation(l, r)))
-        | _ -> String "Error solving equation." 
+        | _ -> String "Error solving equation."
     | Round(e, n) ->
         match evalExpr (Round(e, n)) with
         | Some v -> PureExpression v
@@ -991,13 +1230,27 @@ parse "2.6 billion params * 32 bits/params"
 |> eval
 |> ExpressionChoice.PrettyPrint
 
+parse "sin (0)" |> eval |> ExpressionChoice.PrettyPrint
+
+parse "fh x y = x + y" |> eval |> ExpressionChoice.PrettyPrint
+parse "fh 2 3" |> eval |> ExpressionChoice.PrettyPrint
+parse "tok d p = simplify(floor(300/31.0*d-p*300))"|> eval |> ExpressionChoice.PrettyPrint
+parse "tok 23 0.665"|> eval |> ExpressionChoice.PrettyPrint
+parse "floor(tok 23 0.665)"|> eval |> ExpressionChoice.PrettyPrint  
+parse "simplify(floor(tok 23 0.665))"|> eval |> ExpressionChoice.PrettyPrint  
+parse "f x y = x + y" |> eval |> ExpressionChoice.PrettyPrint
+parse "f 2 3" |> eval |> ExpressionChoice.PrettyPrint
+parse "f (2+3) 4" |> eval |> ExpressionChoice.PrettyPrint 
+parse "f (cos (0)) 4"|> eval |> ExpressionChoice.PrettyPrint 
+parse "f (cos 0) 4"|> eval |> ExpressionChoice.PrettyPrint //TODO : Fix error??
+
 parse "1.8 m : cm" |> eval |> ExpressionChoice.PrettyPrint
 parse "1 kg : lb" |> eval |> ExpressionChoice.PrettyPrint
 parse "1 m : ft" |> eval |> ExpressionChoice.PrettyPrint
 parse "5 ft + 9 in : in" |> eval |> ExpressionChoice.PrettyPrint
 parse "5 ft + 9 in : m" |> eval |> ExpressionChoice.PrettyPrint
 parse "5 minutes / 2"
-parse "cos(x + y^2)"
+parse "cos (x + y^2)"
 parse "(2 kilometer)"
 parse "(2 km)"
 parse "(2 kg)"
@@ -1022,7 +1275,6 @@ parse "a byte + b byte * c"
 parse "a + b"
 parse "(2 megajoules)"
 parse "2 gigabytes + 1 kilobytes" |> eval |> ExpressionChoice.PrettyPrint
-
 parse "(80 kilobytes/s) : kilobits/s" |> eval |> ExpressionChoice.PrettyPrint
 parse "3 meters/second" //|> eval |> ExpressionChoice.PrettyPrint
 
@@ -1035,6 +1287,12 @@ parse "round(exp(5), 3)" |> eval |> ExpressionChoice.PrettyPrint
 parse "1003303332345 : eng" |> eval |> ExpressionChoice.PrettyPrint
 parse "123_433_335 : eng 3" |> eval |> ExpressionChoice.PrettyPrint
 parse "27^(1/3):float" |> eval 
+
+parse "(60 + 40 + 95) * 1 minute"
+ 
+parse "(60 + 40 + 95) * minutes"
+
+parse "(60 + 40 + 95) minutes" //TODO: Fix error
 
 parse "5*x = n" 
 |> eval
@@ -1060,6 +1318,11 @@ parse "5 ft + 9 in : m"
 |> eval 
 |> ExpressionChoice.PrettyPrint  
 
+//TODO: fix unit display issue
+parse "W/s"|> eval |> ExpressionChoice.PrettyPrint 
+parse "(7.5 meter/second) : (kilometer/hour)"|> eval |> ExpressionChoice.PrettyPrint
+parse "(7.5 m/s) : (km/hr)"|> eval |> ExpressionChoice.PrettyPrint
+
 parse "5 ft + 9 in : ft in" 
 |> eval 
 |> ExpressionChoice.PrettyPrint  
@@ -1071,6 +1334,8 @@ parse "1.7 m : ft in"
 parse "121312312 sec : yr month day" 
 |> eval 
 |> ExpressionChoice.PrettyPrint  
+
+
 
 // Simple assertion helpers
 let assertEqual name expected actual =

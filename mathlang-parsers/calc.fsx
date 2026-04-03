@@ -1184,6 +1184,9 @@ parse "W/s"|> eval |> ExpressionChoice.PrettyPrint
 parse "(7.5 meter/second) : (kilometer/hour)"|> eval |> ExpressionChoice.PrettyPrint
 parse "(7.5 m/s) : (km/hr)"|> eval |> ExpressionChoice.PrettyPrint
 
+//TODO: check below
+parse "(20 usd / year) : (usd / month)" 
+
 parse "5 ft + 9 in : ft in" 
 |> eval 
 |> ExpressionChoice.PrettyPrint  

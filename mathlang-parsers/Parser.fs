@@ -1,99 +1,16 @@
-﻿module SimpleSymbolics.Parser
+﻿module SimpleSymbolics.MathLang.Parser
 
 open System
-open Prelude.Common
-open Prelude
-open MathNet.Numerics
+open Prelude.Common 
 open MathNet.Symbolics.Core
-open MathNet.Symbolics
-open MathNet.Symbolics.Core.Vars
+open MathNet.Symbolics 
 open MathNet.Symbolics.Utils
 open FParsec
 open MathNet.Symbolics.NumberProperties
 open System.Collections.Generic
 open System.Net.Http
 open System.Text.Json
-
-type PhysicsUnits =
-    | Mass
-    | Length
-    | Time
-    | Force
-    | Energy
-    | Volume
-    | Information
-    | Currency
-    | Unitless
-
-type UnitTypes =
-    | M
-    | S
-    | G
-    | LB
-    | Ft
-    | L
-    | N
-    | J
-    | USD
-    | Bits
-    | Unitless
-    | Custom of string 
-    override this.ToString() =
-        match this with
-        | M -> "m"
-        | S -> "s"
-        | G -> "g"
-        | LB -> "lb"
-        | Ft -> "ft"
-        | L -> "L"
-        | N -> "N"
-        | J -> "J"
-        | USD -> "usd"
-        | Bits -> "bits"
-        | Unitless -> "unitless"
-        | Custom s -> s
-
-// Compound unit expression
-[<RequireQualifiedAccess>]
-type UnitExpr =
-    | BasicUnit of UnitTypes
-    | Multiply of UnitExpr * UnitExpr
-    | Divide of UnitExpr * UnitExpr
-    | Power of UnitExpr * int
-    | Scale of Expression * UnitExpr 
-    member this.Simplify() =
-        let rec simplify =
-            function
-            | Scale(s1, Scale(s2, u)) -> Scale(s1 * s2, simplify u)
-            | Scale(s, u) -> Scale(s, simplify u)
-            | Multiply(u1, u2) -> Multiply(simplify u1, simplify u2)
-            | Divide(u1, u2) -> Divide(simplify u1, simplify u2)
-            | Power(u, n) -> Power(simplify u, n)
-            | u -> u
-
-        simplify this
-
-// Define the expression type
-type Expr = 
-    | Number of Expression
-    | UnitExpr of Expr * UnitExpr
-    | ForcedUnitOutput of Expr * UnitExpr
-    | ForcedCompoundUnitOutput of Expr * UnitExpr list 
-    | DefineUnit of string
-    | Add of Expr * Expr
-    | Subtract of Expr * Expr
-    | Variable of Expression
-    | Multiply of Expr * Expr
-    | Divide of Expr * Expr
-    | Power of Expr * Expr
-    | FunctionCall of string * Expr
-    | Log of Expr * Expr
-    | Round of Expr * int option              
-    | FormatFloat of Expr  
-    | SolveFor of Expr * Expr          
-    | Differential of Expr * Expr 
-    | Equation of Expr * Expr        
-    | FormatToEnglish of Expr * int option   
+open SimpleSymbolics.MathLang.Types
     
 /// <summary>
 /// Synchronously fetches the latest exchange rates from USD and returns them
@@ -130,7 +47,8 @@ let depluralize (s: string) : string =
             s.Substring(0, s.Length - 1)
         else s
 
-let seenCustomUnits = Hashset()
+let seenCustomUnits = Hashset<string>()
+let userFunctions = Dictionary<string, string list * Expr>(StringComparer.OrdinalIgnoreCase)
 
 let usdExchangeRates = getUsdExchangeRates () 
  
@@ -155,6 +73,7 @@ let unitStrings =
       "meters", M
       "second", S
       "seconds", S
+      "watt", W
       "liters", L
       "liter", L
       "bits", Bits
@@ -163,6 +82,7 @@ let unitStrings =
       "lb", LB
       "ft", Ft
       "J", J
+      "W", W
       "g", G
       "m", M
       "s", S
@@ -186,6 +106,7 @@ let basicScaledUnit =
       "minutes", (60Q, S)
       "minute", (60Q, S)
       "hour", (3600Q, S)
+      "hr", (3600Q, S)
       "day", (3600Q * 24, S)
       "week", (3600Q * 24 * 7, S)
       "month", (30.436875 * 24Q * 3600, S)
@@ -207,8 +128,8 @@ let allUnits =
           for (prefix, num) in unitPrefixes do
               yield prefix + depluralize s, UnitExpr.Scale(num, u).Simplify() ]
 
-let knownUnits = Dict.ofSeq allUnits 
-
+let knownUnits = Dict.ofSeq allUnits
+  
 let ws = manySatisfy (fun c -> c = ' ' || c = '\t')
 
 let ws1 : Parser<string,unit> = many1Satisfy (fun c -> c = ' ' || c = '\t')
@@ -292,8 +213,8 @@ do
        let divide = str_ws "/" >>% fun x y -> UnitExpr.Divide(x, y) in
        chainl1 unitTerm (multiply <|> divide)
 
-let expr, exprRef = createParserForwardedToRef ()  
-
+let expr, exprRef = createParserForwardedToRef ()
+ 
 let simpleNumber: Parser<_, unit> =
     let signParser = opt (pchar '+' <|> pchar '-')
     let integerPartParser =
@@ -348,7 +269,7 @@ let numberWithUnit =
         match unit with
         | Some u -> UnitExpr(num, u)
         | None -> num)
- 
+
 let simpleNumberWithCustomUnit: Parser<_, unit> =
     pipe2
         (simpleNumber .>> ws)
@@ -374,32 +295,27 @@ let simpleNumberWithCustomUnit: Parser<_, unit> =
                 else
                     seenCustomUnits.Add key |> ignore
                     UnitExpr(num, UnitExpr.BasicUnit(Custom key)))
-                    
-let standaloneUnitAsOne : Parser<Expr, unit> =
-    // Try to interpret a bare word as an implicit 1 * unit.
-    // If it isn't a known unit, fail normally so backtracking can occur.
-    many1SatisfyL isLetter "unit"
-    >>= fun s ->
-        let key = depluralize s
-        match knownUnits.TryGetValue key with
-        | true, u ->
-            preturn (UnitExpr(Number (Expression.FromInteger 1I), u))
-        | _ when seenCustomUnits.Contains key ->
-            preturn (UnitExpr(Number (Expression.FromInteger 1I), UnitExpr.BasicUnit(Custom key)))
-        | _ ->
-            fail "not a unit"
-             
-// Parser for variables
+ 
+let identifierString: Parser<string, unit> =
+    many1Satisfy2L isLetter (fun c -> isLetter c || isDigit c || c = '_') "identifier"
+
 let variableParser: Parser<Expr, unit> =
-    many1Satisfy2L isLetter (fun c -> isLetter c || isDigit c || c = '_') "variable"
+    identifierString
     |>> (Expression.Symbol >> Variable)
 
-// Parse a variable followed by an optional unit
-let variableWithUnit =
-    pipe2 variableParser (opt (ws >>. unitExpr)) (fun var unit ->
-        match unit with
-        | Some u -> UnitExpr(var, u)
-        | None -> var)
+let tokenStartAfterSpace (c: char) =
+    isLetter c || isDigit c || c = '(' || c = '.' || c = '_'
+
+// Parse a variable followed by a unit ONLY if the token after whitespace is a unit.
+// If there is whitespace and another “expression-looking token” after it (like `x`),
+// fail so other parsers (like user function application) can handle it.
+let variableWithUnit : Parser<Expr, unit> =
+    variableParser >>= fun var ->
+        (attempt (ws1 >>. unitExpr |>> fun u -> UnitExpr(var, u)))
+        <|> (notFollowedBy (ws1 >>. satisfy tokenStartAfterSpace) >>% var)
+
+let variableBare : Parser<Expr, unit> =
+    variableParser .>> notFollowedBy (ws1 >>. satisfy tokenStartAfterSpace)
 
 let numberWithCustomUnit: Parser<_, unit> =
     pipe2
@@ -427,13 +343,14 @@ let functionCallToExpressionFn =
     | "floor" -> floor
     | "ceil" -> ceil
     | _ -> failwith "function not supported"
-
+ 
 let functionParser =
     choice
         [ for name in functionNames do
               yield
-                  stringCIReturn name name >>. between (str_ws "(") (str_ws ")") expr
-                  |>> fun arg -> FunctionCall(name, arg) ]
+                  (stringCIReturn name name .>> ws)
+                  >>. between (str_ws "(") (str_ws ")") expr
+                  |>> fun arg -> FunctionCall(name, arg) ] 
 
 let solveForParser: Parser<Expr, unit> =
     skipStringCI "solve"
@@ -465,13 +382,91 @@ let roundParser : Parser<Expr, unit> =
             (fun e precision -> Round(e, precision))
     .>> closeParen
 
-// Parse parentheses with an optional unit
-let parens =
-    pipe2 (between (str_ws "(") (str_ws ")") expr) (opt unitExpr) (fun expr unitexpr ->
-        match expr, unitexpr with
-        | expr, Some u -> UnitExpr(expr, u)
-        | expr, None -> expr)
+let parens : Parser<Expr, unit> =
+    let openParen  = pstring "(" >>. ws
+    let closeParen = ws >>. pstring ")"
+    pipe2
+        (between openParen closeParen expr)
+        (opt (attempt (ws >>. unitExpr)))
+        (fun expr unitexpr ->
+            match unitexpr with
+            | Some u -> UnitExpr(expr, u)
+            | None -> expr)
 
+// Replace the previous standaloneUnitAsOne with a unitExpr-based version
+let standaloneUnitAsOne : Parser<Expr, unit> =
+    // Try to interpret a bare unit expression as an implicit 1 * unit.
+    // This supports composite units too (e.g., kg*m/s^2).
+    unitExpr
+    |>> fun u -> UnitExpr(Number (Expression.FromInteger 1I), u)
+
+let variableWithUnitArg : Parser<Expr, unit> =
+    pipe2 variableParser (opt (attempt (ws1 >>. unitExpr))) (fun var unit ->
+        match unit with
+        | Some u -> UnitExpr(var, u)
+        | None -> var)
+
+// Tight versions for use inside user-function arguments.
+// Key rule: DO NOT consume whitespace AFTER ')', so the ws1 separator can see it.
+let parensArg : Parser<Expr, unit> =
+    let openParen  = pstring "(" >>. ws
+    let closeParen = ws >>. pstring ")"
+    pipe2
+        (between openParen closeParen expr)
+        (opt (attempt (ws1 >>. unitExpr)))
+        (fun expr unitexpr ->
+            match unitexpr with
+            | Some u -> UnitExpr(expr, u)
+            | None -> expr)
+
+let roundParserArg : Parser<Expr, unit> =
+    let openParen  = pstring "(" >>. ws
+    let closeParen = ws >>. pstring ")"
+    skipStringCI "round"
+    >>. openParen
+    >>. pipe2
+            (expr .>> ws)
+            (opt (pchar ',' >>. ws >>. pint32 .>> ws))
+            (fun e precision -> Round(e, precision))
+    .>> closeParen
+
+let functionParserArg : Parser<Expr, unit> =
+    choice
+        [ for name in functionNames do
+              yield
+                  (stringCIReturn name name .>> ws)
+                  >>. between (pstring "(" >>. ws) (ws >>. pstring ")") expr
+                  |>> fun arg -> FunctionCall(name, arg) ]
+
+let logParserArg : Parser<Expr, unit> =
+    let openParen  = pstring "(" >>. ws
+    let closeParen = ws >>. pstring ")"
+    pstring "log" >>. str_ws "_" >>. (variableParser <|> simpleNumber)
+    .>> openParen
+    .>>. expr
+    .>> closeParen
+    |>> fun (base_, arg) -> Log(base_, arg)
+
+let argAtom : Parser<Expr, unit> =
+    choice
+        [ attempt roundParserArg
+          attempt functionParserArg
+          attempt logParserArg
+          attempt parensArg
+          attempt numberWithCustomUnit
+          attempt simpleNumberWithCustomUnit
+          attempt standaloneUnitAsOne
+          attempt variableWithUnitArg
+          attempt variableParser
+          attempt scaledNumber
+          simpleNumber ]
+
+let userFunctionCallParser : Parser<Expr, unit> =
+    pipe2
+        identifierString
+        (ws1 >>. notFollowedBy unitExpr >>. sepBy1 argAtom ws1)
+        (fun name args -> UserFunctionCall(name, args))
+ 
 let choices: Parser<Expr, unit> =
     choice
         [ attempt defineUnitParser
@@ -480,21 +475,22 @@ let choices: Parser<Expr, unit> =
           attempt roundParser
           attempt functionParser
           attempt logParser
-          attempt parens
+          attempt userFunctionCallParser
+          attempt (parens .>> ws)
           attempt (numberWithCustomUnit .>> ws)
           attempt (simpleNumberWithCustomUnit .>> ws)
-          attempt standaloneUnitAsOne         
+          attempt standaloneUnitAsOne
           attempt (variableWithUnit .>> ws)
-          attempt (variableParser .>> ws)
+          attempt (variableBare .>> ws)
           attempt (scaledNumber .>> ws)
           simpleNumber .>> ws ]
-
+ 
 let powchoices: Parser<Expr, unit> =
     choice
         [ attempt functionParser
           attempt logParser
-          attempt parens
-          attempt (variableParser .>> ws)
+          attempt (parens .>> ws)
+          attempt (variableBare .>> ws)
           attempt (scaledNumber .>> ws)
           simpleNumber .>> ws ]
 
@@ -531,8 +527,8 @@ let floatModifier = skipStringCI "float" >>% FloatMod
 let engModifier =
     skipStringCI "eng"
     >>. opt (ws >>. pint32)
-    |>> EngMod 
-
+    |>> EngMod
+ 
 let outputModifierParser : Parser<OutputModifier, unit> =
     str_ws ":" >>.
         (attempt floatModifier
@@ -545,30 +541,40 @@ let opApply op a b = op (a, b)
 // Parse multiplication and division
 let factor = chainl1 term (mulOp <|> divOp |>> opApply)
 
-// Parse addition and subtraction  
+// Parse addition and subtraction
 do
     let arithmetic = chainl1 factor (addOp <|> subOp |>> opApply)
+
     let equationParser =
         pipe2 arithmetic (opt (ws >>. pchar '=' >>. ws >>. arithmetic)) (fun left rightOpt ->
             match rightOpt with
             | Some right -> Equation(left, right)
             | None -> left)
 
+    let functionDefParser : Parser<Expr, unit> =
+        pipe2
+            (pipe2 identifierString (many1 (attempt (ws1 >>. identifierString))) (fun name ps -> name, ps))
+            (ws >>. pchar '=' >>. ws >>. arithmetic)
+            (fun (name, ps) body -> DefineFunction(name, ps, body))
+
+    let topLevel =
+        attempt functionDefParser <|> equationParser
+
     exprRef.Value <-
-        pipe2 equationParser (opt outputModifierParser) (fun e modifierOpt ->
-        match modifierOpt with
-        | None -> e
-        | Some (UnitMod u) -> ForcedUnitOutput(e, u)
-        | Some (CompoundUnitMod units) -> ForcedCompoundUnitOutput(e, units) 
-        | Some FloatMod -> FormatFloat e
-        | Some (EngMod n) -> FormatToEnglish(e, n)) 
-  
+        pipe2 topLevel (opt outputModifierParser) (fun e modifierOpt ->
+            match modifierOpt with
+            | None -> e
+            | Some (UnitMod u) -> ForcedUnitOutput(e, u)
+            | Some (CompoundUnitMod units) -> ForcedCompoundUnitOutput(e, units)
+            | Some FloatMod -> FormatFloat e
+            | Some (EngMod n) -> FormatToEnglish(e, n))
+ 
 // Parse the input
 let parse (input:string) =
     if String.IsNullOrWhiteSpace (input.Trim()) then
-        Result.Error "input is empty"
+        failwith "input is empty"
     else
-        match run expr input with
+        match run (ws >>. expr .>> ws .>> eof) input with
         | Success(result, _, _) -> Result.Ok result
         | Failure(errorMsg, _, _) -> Result.Error errorMsg
 
@@ -582,325 +588,8 @@ let mparse (input:string) =
         |> Array.map (fun l -> l.TrimEnd())          // keep leading spaces if meaningful for future, trim end only
         |> Array.filter (fun l -> l.Trim() <> "")    // drop blank / whitespace-only lines
         |> Array.map (fun line ->
-            match run expr line with
+            match run (ws >>. expr .>> ws .>> eof) line with
             | Success(result, _, _) -> result
             | Failure(msg, _, _) -> failwithf "Line parse error: %s\nLine: %s" msg line)
         |> Array.toList
           
-let pow10ToPrefix n =
-    let p = BigRational.floor (BigRational.log10 n)
-    match p with
-    | i when i = 0I -> Some ""
-    | i when i = 1I -> Some "deca"
-    | i when i = 2I -> Some "hecto"
-    | i when i = 3I -> Some "kilo"
-    | i when i = 6I -> Some "mega"
-    | i when i = 9I -> Some "giga"
-    | i when i = 12I -> Some "tera"
-    | i when i = 15I -> Some "peta"
-    | i when i = 18I -> Some "exa"
-    | i when i = 21I -> Some "zetta"
-    | i when i = -1I -> Some "deci"
-    | i when i = -2I -> Some "centi"
-    | i when i = -3I -> Some "milli"
-    | i when i = -6I -> Some "micro"
-    | i when i = -9I -> Some "nano"
-    | i when i = -12I -> Some "pico"
-    | _ -> None
- 
-
-let basicUnitTypeToUnit =
-    function
-    | UnitTypes.M -> Units.meter
-    | UnitTypes.S -> Units.sec
-    | UnitTypes.G -> Units.gram
-    | UnitTypes.LB -> Units.lb
-    | UnitTypes.Ft -> Units.ft
-    | UnitTypes.L -> Units.liter
-    | UnitTypes.N -> Units.N
-    | UnitTypes.J -> Units.J
-    | UnitTypes.USD -> Units.usd
-    | UnitTypes.Bits -> Units.bits
-    | UnitTypes.Custom s ->
-        seenCustomUnits.Add(depluralize s) |> ignore
-        Units.Units(depluralize s, s)
-    | _ -> failwith "unit type not supported"
-
-let rec unitExprToUnits =
-    function
-    | UnitExpr.BasicUnit u -> basicUnitTypeToUnit u
-    | UnitExpr.Scale(multiplier, UnitExpr.BasicUnit u) -> basicUnitTypeToUnit u * multiplier
-    | UnitExpr.Scale(multiplier, u) -> unitExprToUnits u * multiplier
-    | UnitExpr.Multiply(u1, u2) -> unitExprToUnits u1 * unitExprToUnits u2
-    | UnitExpr.Divide(u1, u2) -> unitExprToUnits u1 / unitExprToUnits u2
-    | UnitExpr.Power(u, n) -> unitExprToUnits u ** n
-
-let rec unitExprToSymbolicUnits =
-    function
-    | UnitExpr.BasicUnit u -> Units.UnitsExpr.Val(basicUnitTypeToUnit u)
-    | UnitExpr.Scale(multiplier, UnitExpr.BasicUnit u) -> Units.UnitsExpr.Val(basicUnitTypeToUnit u * multiplier)
-    | UnitExpr.Scale(multiplier, u) -> Units.UnitsExpr.Mul(Units.UnitsExpr.Const multiplier, unitExprToSymbolicUnits u)
-    | UnitExpr.Multiply(u1, u2) ->
-        let u1' = unitExprToSymbolicUnits u1
-        let u2' = unitExprToSymbolicUnits u2
-        Units.UnitsExpr.Mul(u1', u2')
-    | UnitExpr.Divide(u1, u2) ->
-        let u1' = unitExprToSymbolicUnits u1
-        let u2' = unitExprToSymbolicUnits u2
-        Units.UnitsExpr.Div(u1', u2')
-    | UnitExpr.Power(u, n) ->
-        let u' = unitExprToSymbolicUnits u
-        Units.UnitsExpr.Pow(u', Units.UnitsExpr.Const n)
-
-let unitTypesToPhysicsUnits =
-    function
-    | UnitExpr.BasicUnit M -> Length
-    | UnitExpr.BasicUnit S -> Time
-    | UnitExpr.BasicUnit G -> Mass
-    | UnitExpr.BasicUnit L -> Length
-    | UnitExpr.BasicUnit LB -> Mass
-    | UnitExpr.BasicUnit Ft -> Length
-    | UnitExpr.BasicUnit N -> Force
-    | UnitExpr.BasicUnit J -> Energy
-    | UnitExpr.BasicUnit Bits -> Information
-    | UnitExpr.Power(UnitExpr.BasicUnit M, 3) -> Volume
-    | UnitExpr.BasicUnit USD -> Currency
-    | UnitExpr.BasicUnit Unitless -> PhysicsUnits.Unitless
-    | _ -> failwith "unit type not supported"
-
-let currencyCodeToSymbol = function 
-    | "usd" -> "$"
-    | "eur" -> "€"
-    | "gbp" -> "£"
-    | "jpy" -> "¥"
-    | "ngn" -> "₦"
-    | code -> code 
-
-let scaledUnitLookUp = 
-    basicScaledUnit 
-    |> List.map (fun (lbl, (scale, baseunit)) -> 
-        UnitExpr.Scale(scale, UnitExpr.BasicUnit baseunit), lbl) 
-    |> Dict.ofSeq
-
-scaledUnitLookUp.MergeWith(konst, unitStringsLookUp)
-     
-let toCompoundUnits (targetUnitExprs: UnitExpr list) (x: Units.Units) : (Expression * string) list =
-    let rec iterate x converted = function
-        | [] -> List.rev converted
-        | unitExpr:UnitExpr::rest ->
-            let targetUnit : Units.Units = unitExprToUnits (unitExpr.Simplify()) 
-            let label = 
-                match scaledUnitLookUp.TryGetValue(unitExpr.Simplify()) with
-                | true, lbl -> lbl
-                | false, _ -> 
-                    // Fallback: use the UnitExpr's string representation
-                    match unitExpr with
-                    | UnitExpr.BasicUnit ut -> ut.ToString()
-                    | UnitExpr.Scale(_, UnitExpr.BasicUnit ut) -> ut.ToString()
-                    | _ -> targetUnit.AltUnit
-            
-            printfn "%A" targetUnit
-            printfn "%A" label 
-
-            // Calculate how many of this unit fit
-            let qty = Units.tounits targetUnit x
-            printfn "%A" qty
-            match Expression.toRational qty with 
-            | Some qtyRat -> 
-                // Get the integer part (major component)
-                let majorQty = BigRational.FromBigInt (BigRational.floor qtyRat) 
-                let remainder = Expression.FromRational (qtyRat - majorQty) * targetUnit
-                
-                iterate remainder ((Expression.FromRational majorQty, label)::converted) rest
-            | None -> 
-                match qty with
-                | Approximation (Real r) ->
-                    let majorQty = Math.Floor r
-                    let remainder = ofFloat (r - majorQty) * targetUnit
-                    iterate remainder ((ofFloat majorQty, label)::converted) rest
-                | _ -> []
-    
-    iterate x [] targetUnitExprs
-
-      
-type ExpressionChoice =
-    | NoExpression
-    | UnitExpression of Units.UnitsExpr
-    | ForcedUnitExpression of Units.UnitsExpr * UnitExpr
-    | ForcedUnitCompoundExpr of Units.UnitsExpr * UnitExpr list
-    | PureExpression of MathNet.Symbolics.Expression
-    | EquationExpression of Equations.Equation
-    | EquationListExpression of Equations.Equation list
-    | String of string
-
-    member this.PrettyPrint() =
-        let prettifyCompoundUnits (values: (Expression * string) list) : string =
-            values
-            |> List.filter (fun (qty, _) ->          
-                match qty with
-                | Expression.Number n when n <> 0N -> true
-                | Approximation (Real r) when abs r > 1e-10 -> true
-                | _ -> false)
-            |> List.map (fun (qty, unitStr) ->
-                let qtyStr = 
-                    match qty with
-                    | Expression.Number n when n.IsInteger ->
-                        let i = BigRational.ToBigInt n
-                        i.ToString()
-                    | Expression.Number n -> fmt (Rational.round 3 n)
-                    | Approximation (Real r) -> sprintf "%.3f" r
-                    | _ -> fmt qty
-                sprintf "%s %s" qtyStr unitStr)
-            |> String.concat ", "
-            
-        let prettifyUnits (u: Units.Units) =
-            match u.Quantity with
-            | Expression.Number n when n = 1N -> fmt u.Unit
-            | Expression.Number n when n = 1000N -> $"kilo{fmt u.Unit}"
-            | Expression.Number n when
-                n.IsInteger
-                && BigInteger.Remainder(BigRational.ToBigInt(n), 8I) = 0I
-                && containsVar ! "bits" u.Unit
-                ->
-                let rep = replaceSymbolWith ! "bytes" ! "bits" u.Unit
-
-                match pow10ToPrefix n with
-                | None -> $"{Units.simplifyUnitDesc u}"
-                | Some s -> $"{s}{fmt rep}"
-            | _ -> $"{Units.simplifyUnitDesc u}"
-
-        let basicUnitToPhysicsTerm = UnitExpr.BasicUnit >> unitTypesToPhysicsUnits
-
-        match this with
-        | NoExpression -> ""
-        | UnitExpression u -> Units.UnitsExpr.eval [] u |> Units.simplifyUnitDesc
-        | EquationListExpression [eq]
-        | EquationExpression eq -> $"{eq.ToString()}"
-        | EquationListExpression eql -> 
-            eql
-            |> List.map (fun eq -> eq.ToString())
-            |> String.concat "\n"
-
-        | ForcedUnitCompoundExpr(unitexpr, tounitexprs) -> 
-            let e = Units.UnitsExpr.eval [] unitexpr 
-            let results = toCompoundUnits tounitexprs e   
-            // Format as "X unit1, Y unit2, Z unit3" 
-            let formatted = prettifyCompoundUnits results  
-            if formatted = "" then "0"
-            else formatted
-        | ForcedUnitExpression(unitexpr, tounitexpr) ->
-            let e = Units.UnitsExpr.eval [] unitexpr
-            let asUnit = unitExprToUnits (tounitexpr.Simplify()) 
-            match Units.toUnitQuantity asUnit e, tounitexpr with
-            | Some q, UnitExpr.BasicUnit USD ->
-                let qf = Expression.forceToFloat q
-                let qfstr =  
-                    if absf qf <= 0.01 then Prelude.Math.significantFiguresStr 2 qf 
-                    else qf.ToString("N2", Globalization.CultureInfo.InvariantCulture)
-                "$" + qfstr 
-            | Some q, UnitExpr.BasicUnit u -> $"{fmt q} {u} ({unitTypesToPhysicsUnits (UnitExpr.BasicUnit u)})"
-            | Some q, (UnitExpr.Scale(_, UnitExpr.BasicUnit USD) as currscale) -> 
-                let qfstr = 
-                    let qf = Expression.forceToFloat q  
-                    if absf qf <= 0.01 then Prelude.Math.significantFiguresStr 2 qf 
-                    else qf.ToString("N2", Globalization.CultureInfo.InvariantCulture)
-                let currlbl = 
-                    match scaledUnitLookUp.TryGetValue currscale with
-                    | true, lbl -> lbl
-                    | false, _ -> "usd" 
-                $"""{currencyCodeToSymbol currlbl}{qfstr}"""
-            | Some q, UnitExpr.Scale(n, UnitExpr.BasicUnit u) when n = 1 / 100Q ->
-                $"{fmt q} c{u} ({basicUnitToPhysicsTerm u})"
-            | Some q, UnitExpr.Scale(n, UnitExpr.BasicUnit u) when n = 1000Q ->
-                $"{fmt q} k{u} ({basicUnitToPhysicsTerm u})"
-            | Some q, UnitExpr.Scale(n, UnitExpr.BasicUnit u) when n = 1 / 1000Q ->
-                $"{fmt q} m{u} ({basicUnitToPhysicsTerm u})"
-            | Some q, UnitExpr.Scale(n, UnitExpr.BasicUnit Ft) when n = 1 / 12Q -> $"{fmt q} in (length)"
-            | Some q, _ -> 
-                $"{fmt (Rational.simplifyNumbers 3 q)} {prettifyUnits asUnit}"
-            | _ -> "invalid unit conversion"
-        | PureExpression e -> fmt e
-        | String s -> s
-
-    static member PrettyPrint(e: ExpressionChoice) = e.PrettyPrint()
-
-let rec evalUnitExpr =
-    function 
-    | Number n -> Units.UnitsExpr.Const n
-    | UnitExpr(Number(Expression.Number _ as n), unit) -> Units.UnitsExpr.Val(n * unitExprToUnits unit)
-    | UnitExpr(expr, unit) -> Units.UnitsExpr.Mul(evalUnitExpr expr, unitExprToSymbolicUnits unit)
-    | Add(a, b) -> Units.UnitsExpr.Add(evalUnitExpr a, evalUnitExpr b)
-    | Subtract(a, b) -> Units.UnitsExpr.Add(evalUnitExpr a, -evalUnitExpr b)
-    | Multiply(a, b) -> Units.UnitsExpr.Mul(evalUnitExpr a, evalUnitExpr b)
-    | Divide(a, b) -> Units.UnitsExpr.Div(evalUnitExpr a, evalUnitExpr b)
-    | Power(a, b) -> Units.UnitsExpr.Pow(evalUnitExpr a, evalUnitExpr b)
-    | Variable(Identifier(Symbol s)) when knownUnits.ContainsKey s -> unitExprToSymbolicUnits knownUnits.[s]
-    | Variable(Identifier(Symbol s)) when seenCustomUnits.Contains s -> Units.UnitsExpr.Val(Units.Units(s))
-    | Variable(Identifier(Symbol s)) -> Units.UnitsExpr.Var s
-    | Variable v -> Units.UnitsExpr.Const v
-    | Round _ | FormatFloat _ | FormatToEnglish _ ->
-        failwith "format/round not valid in unit expression context"
-    | _ -> failwith "invalid unit expression"
-
-let evalExpr e =
-    let opfun op a b =
-        match (a, b) with
-        | Some a', Some b' -> Some(op a' b')
-        | _ -> None
-
-    let rec eval =
-        function 
-        | Number n -> Some n
-        | UnitExpr _ -> None
-        | Add(a, b) -> opfun (+) (eval a) (eval b)
-        | Subtract(a, b) -> opfun (-) (eval a) (eval b)
-        | Multiply(a, b) -> opfun (*) (eval a) (eval b)
-        | Divide(a, b) -> opfun (/) (eval a) (eval b)
-        | Power(a, b) -> opfun (fun a b -> a ** b) (eval a) (eval b)
-        | Variable v -> Some v 
-        | Log(base_, arg) -> Option.map2 (fun b a -> Expression.Log(b, a)) (eval base_) (eval arg)
-        | FunctionCall(f, e) -> Option.map (functionCallToExpressionFn f) (eval e)
-        | Round(e, precisionOpt) -> 
-            Option.map (fun e ->
-                let p = defaultArg precisionOpt 0
-                Rational.round p e) (eval e) 
-        | FormatFloat e ->
-            Option.map (fun e -> Rational.round 0 e) (eval e)
-        | _ -> None 
-    eval e
-    
-let eval =
-    function 
-    | DefineUnit s ->
-        seenCustomUnits.Add(depluralize s) |> ignore
-        NoExpression
-    | ForcedUnitOutput(e, u) -> ForcedUnitExpression(evalUnitExpr e, u)
-    | ForcedCompoundUnitOutput(e, us) -> ForcedUnitCompoundExpr(evalUnitExpr e, us)
-    | FormatFloat _ as e -> 
-        match evalExpr e with
-        | Some v ->  
-            PureExpression v
-        | None -> PureExpression (Expression.Symbol ("Could not format as float."))
-    | FormatToEnglish(e, precisionOpt) -> 
-        match evalExpr e with
-        | Some expr ->
-            let p = defaultArg precisionOpt 0
-            String(Rational.toEnglish p expr)
-        | None -> String "Could not format to English."  
-    | Equation(l,r) ->
-        match evalExpr l, evalExpr r with 
-        | Some l', Some r' -> EquationExpression(Equations.Equation(l', r'))
-        | _ -> String "Error evaluating equation."
-    | SolveFor(t,Equation(eql,eqr)) -> 
-        match (evalExpr t, evalExpr eql, evalExpr eqr) with 
-        | Some t, Some l, Some r ->
-            EquationListExpression (Solving.solveFor t (Equations.Equation(l, r)))
-        | _ -> String "Error solving equation." 
-    | Round(e, n) ->
-        match evalExpr (Round(e, n)) with
-        | Some v -> PureExpression v
-        | None -> PureExpression (Expression.Symbol ("Could not round expression."))
-    | e ->
-        match evalExpr e with
-        | Some e -> PureExpression e
-        | None -> UnitExpression(evalUnitExpr e)

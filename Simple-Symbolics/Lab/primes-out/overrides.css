@@ -1,0 +1,157 @@
+/* LiterateDocumenter overrides:
+   - prevent horizontal scrolling from body sizing
+   - keep margin notes and code blocks on-screen
+   - align ToC under the main header */
+
+* { box-sizing: border-box; }
+html, body { overflow-x: hidden; }
+
+body {
+  width: auto;
+  max-width: 1200px;
+  padding-left: 0;
+  padding-right: 0;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+article { padding: 3rem 0; }
+section { padding-left: 1.25rem; padding-right: 1.25rem; }
+
+/* Keep the main column consistent (Tufte defaults use 65%). */
+h1, h2, h3, p, ol, ul, hr,
+nav.toc {
+  width: 65%;
+  max-width: 65%;
+  margin-left: 0;
+  margin-right: 0;
+}
+
+nav.toc {
+  margin-top: 1rem;
+  margin-bottom: 2rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid #e2e2e2;
+  border-radius: 6px;
+  background: #fbfbfb;
+}
+
+nav.toc h2 {
+  font-style: normal;
+  margin-top: 0;
+  margin-bottom: 0.5rem;
+  width: auto;
+}
+
+/* Margin notes: reduce how far they hang off the right edge. */
+.sidenote, .marginnote {
+  width: 40%;
+  margin-right: -45%;
+}
+
+/* Code blocks: don't collide with margin notes, and avoid page-level scrollbars. */
+pre.fssnip, pre.code, table.pre, pre {
+  clear: both;
+  overflow-x: auto;
+  overflow-y: auto;
+  margin: 1rem 0;
+  width: 62%;
+  max-width: 62%;
+}
+
+/* Very tall snippets/outputs: keep them readable. */
+pre.fssnip, pre.code, pre {
+  max-height: 50vh;
+}
+
+@media (max-width: 900px) {
+  h1, h2, h3, p, ol, ul, hr,
+  pre.fssnip, pre.code, table.pre, pre,
+  nav.toc {
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .sidenote, .marginnote {
+    float: none;
+    clear: both;
+    width: 100%;
+    margin-right: 0;
+  }
+}
+
+/* ── Dagre-D3 graph styles ─────────────────────────────────────────────────── */
+/* All colors use CSS variables so dark/night mode just redefines the vars.    */
+
+.dagre-graph {
+  display: inline-block;
+  margin: 1rem 0;
+  padding: 0.35rem;
+  border: 2px solid var(--text-color, #222);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--code-background, #fff);
+  box-shadow: 0 1px 3px var(--shadow-color, hsla(0, 0%, 0%, .1));
+}
+
+.dagre-graph .node rect,
+.dagre-graph .node circle,
+.dagre-graph .node ellipse,
+.dagre-graph .node polygon {
+  fill: var(--code-background, #fff);
+  stroke: var(--text-color, #222);
+  stroke-width: 1.5px;
+}
+
+.dagre-graph .node text {
+  fill: var(--text-color, #222);
+  font-family: sans-serif;
+  font-size: 12px;
+}
+
+.dagre-graph .edgePath path {
+  stroke: var(--text-color, #222);
+  stroke-width: 1.5px;
+  fill: none;
+}
+
+.dagre-graph .edgePath marker path {
+  fill: var(--text-color, #222);
+  stroke: var(--text-color, #222);
+}
+
+.dagre-graph .edgeLabel text,
+.dagre-graph .edgeLabel {
+  fill: var(--text-color, #222);
+  font-family: sans-serif;
+  font-size: 11px;
+}
+
+.dagre-graph .dagre-math-label {
+  display: inline-block;
+  padding: 0 0.22em;
+  white-space: nowrap;
+  line-height: 1.15;
+}
+
+.dagre-graph .katex {
+  color: var(--text-color, #222);
+  font-size: 1.25em;
+}
+
+.dagre-graph .katex-display {
+  margin: 0;
+}
+
+.dagre-graph .edgeLabel foreignObject,
+.dagre-graph .edgeLabel div,
+.dagre-graph .label foreignObject,
+.dagre-graph .label div {
+  overflow: visible;
+}
+
+.dagre-graph .cluster rect {
+  fill: var(--header-background, #f9fbfc);
+  stroke: var(--text-color, #222);
+  stroke-width: 1px;
+}

@@ -1,0 +1,1237 @@
+<head><meta charset="UTF-8"><title>control-as-inference</title>
+<link rel="stylesheet" href="tufte.css">
+<link rel="stylesheet" href="latex.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<link rel="stylesheet" href="overrides.css">
+<script src='https://cdn.plot.ly/plotly-2.27.1.min.js'></script>
+<script src='https://cdnjs.cloudflare.com/ajax/libs/mathjax/3.2.0/es5/tex-mml-chtml.js' async></script>
+<script src='tips.js'></script>
+<script src='https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js'></script>
+<script src='https://cdnjs.cloudflare.com/ajax/libs/d3/5.0.0/d3.min.js'></script>
+<script src='https://cdnjs.cloudflare.com/ajax/libs/dagre-d3/0.6.4/dagre-d3.min.js'></script>
+</head><body><article><section><h1><a name="Control-as-Inference-Making-Good-Futures-Likely" class="anchor" href="#Control-as-Inference-Making-Good-Futures-Likely">Control as Inference: Making Good Futures Likely</a></h1><nav class="toc"><h2>Contents</h2><ul>
+<li>1 <a href='#Control-as-Inference-Making-Good-Futures-Likely'>Control as Inference: Making Good Futures Likely</a>
+<ul>
+  <li>1.1 <a href='#Notation-we-will-use'>Notation we will use</a>
+  <li>1.2 <a href='#1.-Regular-control-first'>1. Regular control first</a>
+  <ul>
+    <li>1.2.1 <a href='#Detour-Bellman-as-path-algebra'>Detour: Bellman as path algebra</a>
+    <li>1.2.2 <a href='#Stochastic-Bellman'>Stochastic Bellman</a>
+    <li>1.2.3 <a href='#How-this-relates-to-reinforcement-learning'>How this relates to reinforcement learning</a>
+  </li></ul>
+  <li>1.3 <a href='#2.-Free-dynamics'>2. Free dynamics</a>
+</li></ul>
+</li></ul></nav>
+<p>This is the executable version of the control-as-inference tutorial. We are
+building it in small pieces.</p>
+<p>This first slice covers the first two real steps:</p>
+<ol>
+<li>regular stochastic control;</li>
+<li>free dynamics.</li>
+</ol>
+<p>The goal is to make the symbols earn their keep. The prose says what the idea
+means, and Simple-Symbolics constructs the equations that the later derivation
+will reuse.</p>
+<p>The paper we are aiming at is Kappen, Gomez, and Opper's "Optimal control as a
+graphical model inference problem." We will not do the inference trick yet. For
+now we only prepare the ordinary control problem and the uncontrolled baseline
+that the trick needs.</p>
+<h2><a name="Notation-we-will-use" class="anchor" href="#Notation-we-will-use">Notation we will use</a></h2>
+<p>First we build the time-indexed symbols with the library's indexing notation.
+For one index, write <code>x[t]</code>. For several ordered indices, write <code>x[t, a]</code> or
+use the list form <code>R[[x; u; y; t]]</code>.</p>
+<pre class="fssnip highlighted"><code lang="fsharp"><span onmouseout="hideTip(event, 'fs65', 109)" onmouseover="showTip(event, 'fs65', 109)" class="id">x</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs66', 110)" onmouseover="showTip(event, 'fs66', 110)" class="id">t</span><span class="pn">,</span> <span onmouseout="hideTip(event, 'fs67', 111)" onmouseover="showTip(event, 'fs67', 111)" class="id">a</span><span class="pn">]</span>
+</code></pre>
+<p><span class="math">\[x_{t, a}\]</span></p>
+<p>That last display is a quick notation check: <code>x[t, a]</code> renders as the ordered
+multi-index <span class="math">\(x_{t,a}\)</span>. We will use this form later if we need
+component-indexed states.</p>
+<p>The symbol <code>xu_t</code> is a small abbreviation for the state-action pair
+<span class="math">\((x_t,u_t)\)</span>. We use it because the library's tuple display is not the clearest
+way to present conditional probabilities with two conditioning variables.</p>
+<p>The notation <code>probcn "p" event condition</code> means "conditional probability under
+the named dynamics <span class="math">\(p\)</span>." So <code>probcn "p" x[t + 1Q] xu[t]</code> renders as
+<span class="math">\(p(x_{t+1}\mid xu_t)\)</span>, and <code>probcn "q" x[t + 1Q] x[t]</code> renders as
+<span class="math">\(q(x_{t+1}\mid x_t)\)</span>.</p>
+<p>Now define the main symbolic pieces. Here <code>J</code> is the cost-to-go, <code>R</code> is a cost,
+<code>C</code> is the total expected-control objective, <code>p</code> is the controlled dynamics, and
+<code>q</code> is the free dynamics.</p>
+<pre class="fssnip highlighted"><code lang="fsharp"><span class="pn">[</span> <span onmouseout="hideTip(event, 'fs68', 112)" onmouseover="showTip(event, 'fs68', 112)" class="id">J</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs65', 113)" onmouseover="showTip(event, 'fs65', 113)" class="id">x</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs66', 114)" onmouseover="showTip(event, 'fs66', 114)" class="id">t</span><span class="pn">]</span><span class="pn">,</span> <span onmouseout="hideTip(event, 'fs66', 115)" onmouseover="showTip(event, 'fs66', 115)" class="id">t</span><span class="pn">]</span>
+  <span onmouseout="hideTip(event, 'fs69', 116)" onmouseover="showTip(event, 'fs69', 116)" class="id">R</span><span class="pn">[</span><span class="pn">[</span> <span onmouseout="hideTip(event, 'fs65', 117)" onmouseover="showTip(event, 'fs65', 117)" class="id">x</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs66', 118)" onmouseover="showTip(event, 'fs66', 118)" class="id">t</span><span class="pn">]</span><span class="pn">;</span> <span onmouseout="hideTip(event, 'fs70', 119)" onmouseover="showTip(event, 'fs70', 119)" class="id">u</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs66', 120)" onmouseover="showTip(event, 'fs66', 120)" class="id">t</span><span class="pn">]</span><span class="pn">;</span> <span onmouseout="hideTip(event, 'fs65', 121)" onmouseover="showTip(event, 'fs65', 121)" class="id">x</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs66', 122)" onmouseover="showTip(event, 'fs66', 122)" class="id">t</span> <span class="o">+</span> <span class="m">1Q</span><span class="pn">]</span><span class="pn">;</span> <span onmouseout="hideTip(event, 'fs66', 123)" onmouseover="showTip(event, 'fs66', 123)" class="id">t</span> <span class="pn">]</span><span class="pn">]</span>
+  <span onmouseout="hideTip(event, 'fs71', 124)" onmouseover="showTip(event, 'fs71', 124)" class="id">C</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs72', 125)" onmouseover="showTip(event, 'fs72', 125)" class="id">x0</span><span class="pn">,</span> <span onmouseout="hideTip(event, 'fs70', 126)" onmouseover="showTip(event, 'fs70', 126)" class="id">u</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs21', 127)" onmouseover="showTip(event, 'fs21', 127)" class="fn">V</span><span class="s">&quot;0:T-1&quot;</span><span class="pn">]</span><span class="pn">]</span>
+  <span onmouseout="hideTip(event, 'fs73', 128)" onmouseover="showTip(event, 'fs73', 128)" class="fn">probcn</span> <span class="s">&quot;p&quot;</span> <span onmouseout="hideTip(event, 'fs65', 129)" onmouseover="showTip(event, 'fs65', 129)" class="id">x</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs66', 130)" onmouseover="showTip(event, 'fs66', 130)" class="id">t</span> <span class="o">+</span> <span class="m">1Q</span><span class="pn">]</span> <span onmouseout="hideTip(event, 'fs20', 131)" onmouseover="showTip(event, 'fs20', 131)" class="id">xu</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs66', 132)" onmouseover="showTip(event, 'fs66', 132)" class="id">t</span><span class="pn">]</span>
+  <span onmouseout="hideTip(event, 'fs73', 133)" onmouseover="showTip(event, 'fs73', 133)" class="fn">probcn</span> <span class="s">&quot;q&quot;</span> <span onmouseout="hideTip(event, 'fs65', 134)" onmouseover="showTip(event, 'fs65', 134)" class="id">x</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs66', 135)" onmouseover="showTip(event, 'fs66', 135)" class="id">t</span> <span class="o">+</span> <span class="m">1Q</span><span class="pn">]</span> <span onmouseout="hideTip(event, 'fs65', 136)" onmouseover="showTip(event, 'fs65', 136)" class="id">x</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs66', 137)" onmouseover="showTip(event, 'fs66', 137)" class="id">t</span><span class="pn">]</span> <span class="pn">]</span>
+</code></pre>
+<p><span class="math">\[\left[J_{x_{t}, t},\; R_{x_{t}, u_{t}, x_{t + 1}, t},\; C_{{x_{0}}, u_{{0:T-1}}},\; p\left(x_{t + 1} | {xu}_{t}\right),\; q\left(x_{t + 1} | x_{t}\right)\right]\]</span></p>
+<p>Those are not solved equations yet. They are the pieces we will assemble.</p>
+<h2><a name="1-Regular-control-first" class="anchor" href="#1-Regular-control-first">1. Regular control first</a></h2>
+<p>Imagine a small system moving through time. At time <span class="math">\(t\)</span> it is in state <span class="math">\(x_t\)</span>.
+The controller chooses an action <span class="math">\(u_t\)</span>. Because the world can be uncertain, that
+action does not always lead to the same next state. Instead, it gives a
+probability distribution over possible next states:</p>
+<pre class="fssnip highlighted"><code lang="fsharp"><span onmouseout="hideTip(event, 'fs73', 138)" onmouseover="showTip(event, 'fs73', 138)" class="fn">probcn</span> <span class="s">&quot;p&quot;</span> <span onmouseout="hideTip(event, 'fs65', 139)" onmouseover="showTip(event, 'fs65', 139)" class="id">x</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs66', 140)" onmouseover="showTip(event, 'fs66', 140)" class="id">t</span> <span class="o">+</span> <span class="m">1Q</span><span class="pn">]</span> <span onmouseout="hideTip(event, 'fs20', 141)" onmouseover="showTip(event, 'fs20', 141)" class="id">xu</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs66', 142)" onmouseover="showTip(event, 'fs66', 142)" class="id">t</span><span class="pn">]</span>
+</code></pre>
+<p><span class="math">\[p\left(x_{t + 1} | {xu}_{t}\right)\]</span></p>
+<p>Read this as:</p>
+<blockquote>
+<p>under the controlled dynamics <span class="math">\(p\)</span>, what is the probability of next state
+<span class="math">\(x_{t+1}\)</span>, given the current state-action pair <span class="math">\(xu_t = (x_t,u_t)\)</span>?</p>
+</blockquote>
+<p>Each step also has a cost. We write the one-step cost as:</p>
+<pre class="fssnip highlighted"><code lang="fsharp"><span onmouseout="hideTip(event, 'fs69', 143)" onmouseover="showTip(event, 'fs69', 143)" class="id">R</span><span class="pn">[</span><span class="pn">[</span> <span onmouseout="hideTip(event, 'fs65', 144)" onmouseover="showTip(event, 'fs65', 144)" class="id">x</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs66', 145)" onmouseover="showTip(event, 'fs66', 145)" class="id">t</span><span class="pn">]</span><span class="pn">;</span> <span onmouseout="hideTip(event, 'fs70', 146)" onmouseover="showTip(event, 'fs70', 146)" class="id">u</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs66', 147)" onmouseover="showTip(event, 'fs66', 147)" class="id">t</span><span class="pn">]</span><span class="pn">;</span> <span onmouseout="hideTip(event, 'fs65', 148)" onmouseover="showTip(event, 'fs65', 148)" class="id">x</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs66', 149)" onmouseover="showTip(event, 'fs66', 149)" class="id">t</span> <span class="o">+</span> <span class="m">1Q</span><span class="pn">]</span><span class="pn">;</span> <span onmouseout="hideTip(event, 'fs66', 150)" onmouseover="showTip(event, 'fs66', 150)" class="id">t</span> <span class="pn">]</span><span class="pn">]</span>
+</code></pre>
+<p><span class="math">\[R_{x_{t}, u_{t}, x_{t + 1}, t}\]</span></p>
+<p>That cost can depend on where we are, what action we take, where we land, and
+what time it is. The final state can have its own terminal cost:</p>
+<pre class="fssnip highlighted"><code lang="fsharp"><span onmouseout="hideTip(event, 'fs69', 151)" onmouseover="showTip(event, 'fs69', 151)" class="id">R</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs65', 152)" onmouseover="showTip(event, 'fs65', 152)" class="id">x</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs74', 153)" onmouseover="showTip(event, 'fs74', 153)" class="id">T</span><span class="pn">]</span><span class="pn">,</span> <span onmouseout="hideTip(event, 'fs74', 154)" onmouseover="showTip(event, 'fs74', 154)" class="id">T</span><span class="pn">]</span>
+</code></pre>
+<p><span class="math">\[R_{x_{T}, T}\]</span></p>
+<p>For a horizon of length <span class="math">\(T\)</span>, the total cost along a future path is the sum of
+all step costs plus the terminal cost. We show the full expression once, and
+give it the name <span class="math">\(G_\tau\)</span> because later equations will refer to this same path
+cost again:</p>
+<pre class="fssnip highlighted"><code lang="fsharp"><span onmouseout="hideTip(event, 'fs75', 155)" onmouseover="showTip(event, 'fs75', 155)" class="id">G</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs5', 156)" onmouseover="showTip(event, 'fs5', 156)" class="m">Vars</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs76', 157)" onmouseover="showTip(event, 'fs76', 157)" class="id">tau</span><span class="pn">]</span>
+<span class="o">&lt;=&gt;</span> <span onmouseout="hideTip(event, 'fs77', 158)" onmouseover="showTip(event, 'fs77', 158)" class="fn">summation</span> <span onmouseout="hideTip(event, 'fs66', 159)" onmouseover="showTip(event, 'fs66', 159)" class="id">t</span> <span class="m">0Q</span> <span class="pn">(</span><span onmouseout="hideTip(event, 'fs74', 160)" onmouseover="showTip(event, 'fs74', 160)" class="id">T</span> <span class="o">-</span> <span class="m">1Q</span><span class="pn">)</span> <span onmouseout="hideTip(event, 'fs69', 161)" onmouseover="showTip(event, 'fs69', 161)" class="id">R</span><span class="pn">[</span><span class="pn">[</span> <span onmouseout="hideTip(event, 'fs65', 162)" onmouseover="showTip(event, 'fs65', 162)" class="id">x</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs66', 163)" onmouseover="showTip(event, 'fs66', 163)" class="id">t</span><span class="pn">]</span><span class="pn">;</span> <span onmouseout="hideTip(event, 'fs70', 164)" onmouseover="showTip(event, 'fs70', 164)" class="id">u</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs66', 165)" onmouseover="showTip(event, 'fs66', 165)" class="id">t</span><span class="pn">]</span><span class="pn">;</span> <span onmouseout="hideTip(event, 'fs65', 166)" onmouseover="showTip(event, 'fs65', 166)" class="id">x</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs66', 167)" onmouseover="showTip(event, 'fs66', 167)" class="id">t</span> <span class="o">+</span> <span class="m">1Q</span><span class="pn">]</span><span class="pn">;</span> <span onmouseout="hideTip(event, 'fs66', 168)" onmouseover="showTip(event, 'fs66', 168)" class="id">t</span> <span class="pn">]</span><span class="pn">]</span> <span class="o">+</span> <span onmouseout="hideTip(event, 'fs69', 169)" onmouseover="showTip(event, 'fs69', 169)" class="id">R</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs65', 170)" onmouseover="showTip(event, 'fs65', 170)" class="id">x</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs74', 171)" onmouseover="showTip(event, 'fs74', 171)" class="id">T</span><span class="pn">]</span><span class="pn">,</span> <span onmouseout="hideTip(event, 'fs74', 172)" onmouseover="showTip(event, 'fs74', 172)" class="id">T</span><span class="pn">]</span>
+</code></pre>
+<p><span class="math">\[G_{{\tau}} = R_{x_{T}, T} + \displaystyle \sum_{t=0}^{T - 1}{\left(R_{x_{t}, u_{t}, x_{t + 1}, t}\right)}\]</span></p>
+<p>But the future is random. Since <span class="math">\(G_\tau\)</span> is the cost of one particular future
+path, regular stochastic control takes the expectation of <span class="math">\(G_\tau\)</span> over possible
+future paths under the controlled dynamics:</p>
+<pre class="fssnip highlighted"><code lang="fsharp"><span onmouseout="hideTip(event, 'fs71', 173)" onmouseover="showTip(event, 'fs71', 173)" class="id">C</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs72', 174)" onmouseover="showTip(event, 'fs72', 174)" class="id">x0</span><span class="pn">,</span> <span onmouseout="hideTip(event, 'fs70', 175)" onmouseover="showTip(event, 'fs70', 175)" class="id">u</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs21', 176)" onmouseover="showTip(event, 'fs21', 176)" class="fn">V</span><span class="s">&quot;0:T-1&quot;</span><span class="pn">]</span><span class="pn">]</span>
+<span class="o">&lt;=&gt;</span> <span onmouseout="hideTip(event, 'fs78', 177)" onmouseover="showTip(event, 'fs78', 177)" class="fn">expectation</span> <span class="pn">(</span><span onmouseout="hideTip(event, 'fs73', 178)" onmouseover="showTip(event, 'fs73', 178)" class="fn">probcn</span> <span class="s">&quot;p&quot;</span> <span onmouseout="hideTip(event, 'fs5', 179)" onmouseover="showTip(event, 'fs5', 179)" class="m">Vars</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs76', 180)" onmouseover="showTip(event, 'fs76', 180)" class="id">tau</span> <span onmouseout="hideTip(event, 'fs20', 181)" onmouseover="showTip(event, 'fs20', 181)" class="id">xu</span><span class="pn">[</span><span class="m">0Q</span><span class="pn">,</span> <span onmouseout="hideTip(event, 'fs74', 182)" onmouseover="showTip(event, 'fs74', 182)" class="id">T</span> <span class="o">-</span> <span class="m">1Q</span><span class="pn">]</span><span class="pn">)</span>
+        <span onmouseout="hideTip(event, 'fs75', 183)" onmouseover="showTip(event, 'fs75', 183)" class="id">G</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs5', 184)" onmouseover="showTip(event, 'fs5', 184)" class="m">Vars</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs76', 185)" onmouseover="showTip(event, 'fs76', 185)" class="id">tau</span><span class="pn">]</span>
+</code></pre>
+<p><span class="math">\[C_{{x_{0}}, u_{{0:T-1}}} = \mathbb{E}_{p\left({\tau} | {xu}_{0, T - 1}\right)}\left[ G_{{\tau}} \right]\]</span></p>
+<p>In plain English:</p>
+<blockquote>
+<p>average over possible futures, add up the costs in each future, and choose
+controls that make that average small.</p>
+</blockquote>
+<p>In principle, we could solve this by exhaustive search: try every possible
+sequence of controls, average over every possible future path, and pick the
+sequence with the smallest expected cost. That is conceptually simple, but it
+gets huge quickly. Every time step branches into actions, and every action
+branches into possible next states.</p>
+<p>Dynamic programming is the way we avoid doing an exponential amount of repeated
+work.</p>
+<p>Dynamic programming is often introduced as caching: store an answer so you do
+not recompute it. That is true, but caching is the implementation detail enabled
+by the mathematical structure. The mathematical side has two parts:</p>
+<ul>
+<li>
+an <strong>optimal subproblem</strong>: after one step, the remaining problem is a smaller
+control problem of the same kind;
+</li>
+<li><strong>overlap</strong>: many different histories can arrive at the same state-time pair.</li>
+</ul>
+<p>The key observation behind the optimal subproblem is:</p>
+<blockquote>
+<p>once we know that the system is at state <span class="math">\(x\)</span> at time <span class="math">\(t\)</span>, the best future plan
+from there does not care how we arrived there.</p>
+</blockquote>
+<p>Why are we looking at the future at all? Because an action is good or bad not
+only because of its immediate cost, but because of where it leaves us. If action
+<span class="math">\(u_t\)</span> moves us to state <span class="math">\(y\)</span> at time <span class="math">\(t+1\)</span>, the rest of the task is: solve the
+control problem from <span class="math">\(y\)</span> at time <span class="math">\(t+1\)</span>.</p>
+<p>So instead of evaluating that whole remaining path every time it appears, we
+name it. Define <span class="math">\(J(x,t)\)</span> to mean the best expected future cost if we are in state
+<span class="math">\(x\)</span> at time <span class="math">\(t\)</span>. Then the remaining problem after reaching <span class="math">\(y\)</span> is the value
+<span class="math">\(J(y,t+1)\)</span>.</p>
+<p>That is where the dynamic programming begins. In an exhaustive search, two
+different histories that both reach <span class="math">\((y,t+1)\)</span> would each recompute the whole
+future after <span class="math">\((y,t+1)\)</span>. In dynamic programming, those histories point to the same
+value <span class="math">\(J(y,t+1)\)</span>. If we implemented this over a finite set of states and times,
+the values <span class="math">\(J(x,t)\)</span> would live in a table or memo cache, computed backward from
+the end.</p>
+<p>This is the same idea behind shortest path algorithms. A shortest path problem is
+control under deterministic dynamics: the state is a graph node, an action is
+"choose this outgoing edge," and the action carries you to one definite next
+node. The edge length is the immediate cost.</p>
+<p>In that setting, the cost of going from a node to the goal is:</p>
+<blockquote>
+<p>choose the next edge, pay its length, then add the best remaining distance.</p>
+</blockquote>
+<p>The Bellman idea is already there. Stochastic control changes exactly one part:
+after choosing an action, we may land in several possible next states. So the
+"next node plus remaining distance" term becomes an average over possible next
+states:</p>
+<blockquote>
+<p>choose an action, pay the immediate cost, average over where it might take us,
+then add the best remaining future cost.</p>
+</blockquote>
+<p>At one step, the controller tries each action, looks at every possible next
+state <span class="math">\(y_i\)</span>, and pays:</p>
+<ul>
+<li>the immediate step cost;</li>
+<li>plus the future cost-to-go from <span class="math">\(y_i\)</span>.</li>
+</ul>
+<p>Symbolically, we build the Bellman recurrence in three visible moves:</p>
+<ol>
+<li>start from immediate cost plus future cost;</li>
+<li>weight by the probability of landing in each next state;</li>
+<li>sum over next states and choose the best action.</li>
+</ol>
+<pre class="fssnip highlighted"><code lang="fsharp"><span class="pn">[</span> <span onmouseout="hideTip(event, 'fs79', 186)" onmouseover="showTip(event, 'fs79', 186)" class="uc">Instr</span><span class="pn">(</span><span class="o">(*)</span> <span class="pn">(</span><span onmouseout="hideTip(event, 'fs73', 187)" onmouseover="showTip(event, 'fs73', 187)" class="fn">probcn</span> <span class="s">&quot;p&quot;</span> <span onmouseout="hideTip(event, 'fs80', 188)" onmouseover="showTip(event, 'fs80', 188)" class="id">y</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs81', 189)" onmouseover="showTip(event, 'fs81', 189)" class="id">i</span><span class="pn">]</span> <span onmouseout="hideTip(event, 'fs20', 190)" onmouseover="showTip(event, 'fs20', 190)" class="id">xu</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs66', 191)" onmouseover="showTip(event, 'fs66', 191)" class="id">t</span><span class="pn">]</span><span class="pn">)</span><span class="pn">,</span> 
+    <span class="s">&quot;weight by the controlled chance of landing in y_i&quot;</span><span class="pn">)</span>
+  <span onmouseout="hideTip(event, 'fs79', 192)" onmouseover="showTip(event, 'fs79', 192)" class="uc">Instr</span><span class="pn">(</span><span onmouseout="hideTip(event, 'fs77', 193)" onmouseover="showTip(event, 'fs77', 193)" class="fn">summation</span> <span onmouseout="hideTip(event, 'fs81', 194)" onmouseover="showTip(event, 'fs81', 194)" class="id">i</span> <span class="m">1Q</span> <span onmouseout="hideTip(event, 'fs82', 195)" onmouseover="showTip(event, 'fs82', 195)" class="id">n</span><span class="pn">,</span> <span class="s">&quot;sum over possible next states y_i&quot;</span><span class="pn">)</span>
+  <span onmouseout="hideTip(event, 'fs79', 196)" onmouseover="showTip(event, 'fs79', 196)" class="uc">Instr</span><span class="pn">(</span><span onmouseout="hideTip(event, 'fs29', 197)" onmouseover="showTip(event, 'fs29', 197)" class="fn">minOver</span> <span onmouseout="hideTip(event, 'fs70', 198)" onmouseover="showTip(event, 'fs70', 198)" class="id">u</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs66', 199)" onmouseover="showTip(event, 'fs66', 199)" class="id">t</span><span class="pn">]</span><span class="pn">,</span> <span class="s">&quot;choose the action with smallest expected future cost&quot;</span><span class="pn">)</span> <span class="pn">]</span>
+<span class="o">|&gt;</span> <span onmouseout="hideTip(event, 'fs83', 200)" onmouseover="showTip(event, 'fs83', 200)" class="fn">expressionTrace</span> <span class="pn">(</span><span onmouseout="hideTip(event, 'fs69', 201)" onmouseover="showTip(event, 'fs69', 201)" class="id">R</span><span class="pn">[</span><span class="pn">[</span> <span onmouseout="hideTip(event, 'fs65', 202)" onmouseover="showTip(event, 'fs65', 202)" class="id">x</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs66', 203)" onmouseover="showTip(event, 'fs66', 203)" class="id">t</span><span class="pn">]</span><span class="pn">;</span> <span onmouseout="hideTip(event, 'fs70', 204)" onmouseover="showTip(event, 'fs70', 204)" class="id">u</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs66', 205)" onmouseover="showTip(event, 'fs66', 205)" class="id">t</span><span class="pn">]</span><span class="pn">;</span> <span onmouseout="hideTip(event, 'fs80', 206)" onmouseover="showTip(event, 'fs80', 206)" class="id">y</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs81', 207)" onmouseover="showTip(event, 'fs81', 207)" class="id">i</span><span class="pn">]</span><span class="pn">;</span> <span onmouseout="hideTip(event, 'fs66', 208)" onmouseover="showTip(event, 'fs66', 208)" class="id">t</span> <span class="pn">]</span><span class="pn">]</span> <span class="o">+</span> <span onmouseout="hideTip(event, 'fs68', 209)" onmouseover="showTip(event, 'fs68', 209)" class="id">J</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs80', 210)" onmouseover="showTip(event, 'fs80', 210)" class="id">y</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs81', 211)" onmouseover="showTip(event, 'fs81', 211)" class="id">i</span><span class="pn">]</span><span class="pn">,</span> <span onmouseout="hideTip(event, 'fs66', 212)" onmouseover="showTip(event, 'fs66', 212)" class="id">t</span> <span class="o">+</span> <span class="m">1Q</span><span class="pn">]</span><span class="pn">)</span>
+</code></pre>
+<p>1: weight by the controlled chance of landing in y_i:</p>
+<p><span class="math">\(J_{y_{i}, t + 1} + R_{x_{t}, u_{t}, y_{i}, t}\)</span>  <span class="math">\(\Longrightarrow \left(J_{y_{i}, t + 1} + R_{x_{t}, u_{t}, y_{i}, t}\right)p\left(y_{i} | {xu}_{t}\right)\)</span></p>
+<p>2: sum over possible next states y_i:</p>
+<p><span class="math">\(\;\)</span>  <span class="math">\(\Longrightarrow \displaystyle \sum_{i=1}^{n}{\left(\left(J_{y_{i}, t + 1} + R_{x_{t}, u_{t}, y_{i}, t}\right)p\left(y_{i} | {xu}_{t}\right)\right)}\)</span></p>
+<p>3: choose the action with smallest expected future cost:</p>
+<p><span class="math">\(\;\)</span>  <span class="math">\(\Longrightarrow {min}_{u_{t}}\left( \displaystyle \sum_{i=1}^{n}{\left(\left(J_{y_{i}, t + 1} + R_{x_{t}, u_{t}, y_{i}, t}\right)p\left(y_{i} | {xu}_{t}\right)\right)} \right)\)</span></p>
+<p><span class="math">\[{min}_{u_{t}}\left( \displaystyle \sum_{i=1}^{n}{\left(\left(J_{y_{i}, t + 1} + R_{x_{t}, u_{t}, y_{i}, t}\right)p\left(y_{i} | {xu}_{t}\right)\right)} \right)\]</span></p>
+<pre class="fssnip highlighted"><code lang="fsharp"><span onmouseout="hideTip(event, 'fs68', 213)" onmouseover="showTip(event, 'fs68', 213)" class="id">J</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs65', 214)" onmouseover="showTip(event, 'fs65', 214)" class="id">x</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs66', 215)" onmouseover="showTip(event, 'fs66', 215)" class="id">t</span><span class="pn">]</span><span class="pn">,</span> <span onmouseout="hideTip(event, 'fs66', 216)" onmouseover="showTip(event, 'fs66', 216)" class="id">t</span><span class="pn">]</span>
+<span class="o">&lt;=&gt;</span> <span onmouseout="hideTip(event, 'fs29', 217)" onmouseover="showTip(event, 'fs29', 217)" class="fn">minOver</span> <span onmouseout="hideTip(event, 'fs70', 218)" onmouseover="showTip(event, 'fs70', 218)" class="id">u</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs66', 219)" onmouseover="showTip(event, 'fs66', 219)" class="id">t</span><span class="pn">]</span>
+        <span class="pn">(</span><span onmouseout="hideTip(event, 'fs77', 220)" onmouseover="showTip(event, 'fs77', 220)" class="fn">summation</span> <span onmouseout="hideTip(event, 'fs81', 221)" onmouseover="showTip(event, 'fs81', 221)" class="id">i</span> <span class="m">1Q</span> <span onmouseout="hideTip(event, 'fs82', 222)" onmouseover="showTip(event, 'fs82', 222)" class="id">n</span>
+            <span class="pn">(</span><span onmouseout="hideTip(event, 'fs73', 223)" onmouseover="showTip(event, 'fs73', 223)" class="fn">probcn</span> <span class="s">&quot;p&quot;</span> <span onmouseout="hideTip(event, 'fs80', 224)" onmouseover="showTip(event, 'fs80', 224)" class="id">y</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs81', 225)" onmouseover="showTip(event, 'fs81', 225)" class="id">i</span><span class="pn">]</span> <span onmouseout="hideTip(event, 'fs20', 226)" onmouseover="showTip(event, 'fs20', 226)" class="id">xu</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs66', 227)" onmouseover="showTip(event, 'fs66', 227)" class="id">t</span><span class="pn">]</span> <span class="o">*</span> <span class="pn">(</span><span onmouseout="hideTip(event, 'fs69', 228)" onmouseover="showTip(event, 'fs69', 228)" class="id">R</span><span class="pn">[</span><span class="pn">[</span> <span onmouseout="hideTip(event, 'fs65', 229)" onmouseover="showTip(event, 'fs65', 229)" class="id">x</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs66', 230)" onmouseover="showTip(event, 'fs66', 230)" class="id">t</span><span class="pn">]</span><span class="pn">;</span> <span onmouseout="hideTip(event, 'fs70', 231)" onmouseover="showTip(event, 'fs70', 231)" class="id">u</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs66', 232)" onmouseover="showTip(event, 'fs66', 232)" class="id">t</span><span class="pn">]</span><span class="pn">;</span> <span onmouseout="hideTip(event, 'fs80', 233)" onmouseover="showTip(event, 'fs80', 233)" class="id">y</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs81', 234)" onmouseover="showTip(event, 'fs81', 234)" class="id">i</span><span class="pn">]</span><span class="pn">;</span> <span onmouseout="hideTip(event, 'fs66', 235)" onmouseover="showTip(event, 'fs66', 235)" class="id">t</span> <span class="pn">]</span><span class="pn">]</span> <span class="o">+</span> <span onmouseout="hideTip(event, 'fs68', 236)" onmouseover="showTip(event, 'fs68', 236)" class="id">J</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs80', 237)" onmouseover="showTip(event, 'fs80', 237)" class="id">y</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs81', 238)" onmouseover="showTip(event, 'fs81', 238)" class="id">i</span><span class="pn">]</span><span class="pn">,</span> <span onmouseout="hideTip(event, 'fs66', 239)" onmouseover="showTip(event, 'fs66', 239)" class="id">t</span> <span class="o">+</span> <span class="m">1Q</span><span class="pn">]</span><span class="pn">)</span><span class="pn">)</span><span class="pn">)</span>
+</code></pre>
+<p><span class="math">\[J_{x_{t}, t} = {min}_{u_{t}}\left( \displaystyle \sum_{i=1}^{n}{\left(\left(J_{y_{i}, t + 1} + R_{x_{t}, u_{t}, y_{i}, t}\right)p\left(y_{i} | {xu}_{t}\right)\right)} \right)\]</span></p>
+<p>Read the displayed minimum as "minimize over the action <span class="math">\(u_t\)</span>."
+<p><span class='marginnote'>Keep in mind that although we've been working with probabilities, this is still ordinary control. There is no inference yet.</span></p>
+<p>Bellman's equation asks:</p>
+<blockquote>
+<p>if I am here now, which action gives me the smallest average cost from here
+to the end?</p>
+</blockquote>
+<p>The optimal subproblem is the term <span class="math">\(J(y_i,t+1)\)</span> on the right-hand side. It says:
+after this one step, use the solved value of the smaller remaining problem. The
+overlap appears when different earlier histories, or different earlier choices,
+refer to the same <span class="math">\(J(y_i,t+1)\)</span>. A tabulated implementation would compute that
+entry once and reuse it wherever the recurrence asks for it.</p>
+<h3><a name="Detour-Bellman-as-path-algebra" class="anchor" href="#Detour-Bellman-as-path-algebra">Detour: Bellman as path algebra</a></h3>
+<p>Before proceeding, it is worth making the outer minimum less mysterious.</p>
+<p><p><span class='marginnote'>Taking a minimum collapses several candidate costs into one best cost. That can stop us from
+carrying all candidates forward. But it only avoids exponential path expansion
+when we collapse at the state-time boundary and reuse the collapsed value before
+expanding the future again. If we build one giant tree first and take a minimum
+only at the end, we have still walked the giant tree.</span></p>
+<p>Bellman's equation works because futures can be built as paths, paths that can
+merge. If two different choices lead back to the same state-at-time, we do not
+want to remember both histories forever. We want to combine them into the one
+piece of information the future calculation needs.</p>
+<p>A <strong>semiring</strong> is a small algebra for doing exactly that. A tropical semiring is
+a <code>min</code>-and-<code>+</code> algebra, and in semiring notation, <code>+</code> and <code>*</code> name two roles
+different from ordinary arithmetic:</p>
+<ul>
+<li>semiring <code>+</code> means between alternative paths, keep the smaller cost;</li>
+<li>semiring <code>*</code> means along one path, add the costs;</li>
+<li>an impossible path has cost infinity;</li>
+<li>an empty path has cost zero.</li>
+</ul>
+<p>For probabilities, those roles are more familiar: alternative disjoint outcomes add,
+and consecutive independent pieces multiply. The arithmetic changes with tropical because we are no longer measuring probability mass; we
+are measuring cost.</p>
+<p>Here is that algebra as an actual weight type:</p>
+<pre class="fssnip highlighted"><code lang="fsharp"><span class="k">type</span> <span class="rt">TropicalCost</span> <span class="o">=</span>
+    <span class="pn">|</span> <span class="uc">Cost</span> <span class="k">of</span> <span onmouseout="hideTip(event, 'fs84', 240)" onmouseover="showTip(event, 'fs84', 240)" class="vt">float</span>
+    <span class="k">static</span> <span class="k">member</span> <span class="pn">(</span><span class="fn">+</span><span class="pn">)</span><span class="pn">(</span><span onmouseout="hideTip(event, 'fs85', 241)" onmouseover="showTip(event, 'fs85', 241)" class="id">Cost</span> <span onmouseout="hideTip(event, 'fs86', 242)" onmouseover="showTip(event, 'fs86', 242)" class="fn">a</span><span class="pn">,</span> <span onmouseout="hideTip(event, 'fs85', 243)" onmouseover="showTip(event, 'fs85', 243)" class="id">Cost</span> <span onmouseout="hideTip(event, 'fs87', 244)" onmouseover="showTip(event, 'fs87', 244)" class="fn">b</span><span class="pn">)</span> <span class="o">=</span> <span onmouseout="hideTip(event, 'fs85', 245)" onmouseover="showTip(event, 'fs85', 245)" class="uc">Cost</span><span class="pn">(</span><span onmouseout="hideTip(event, 'fs88', 246)" onmouseover="showTip(event, 'fs88', 246)" class="fn">min</span> <span onmouseout="hideTip(event, 'fs86', 247)" onmouseover="showTip(event, 'fs86', 247)" class="fn">a</span> <span onmouseout="hideTip(event, 'fs87', 248)" onmouseover="showTip(event, 'fs87', 248)" class="fn">b</span><span class="pn">)</span>
+    <span class="k">static</span> <span class="k">member</span> <span class="fn">(*)</span><span class="pn">(</span><span onmouseout="hideTip(event, 'fs85', 249)" onmouseover="showTip(event, 'fs85', 249)" class="id">Cost</span> <span onmouseout="hideTip(event, 'fs86', 250)" onmouseover="showTip(event, 'fs86', 250)" class="fn">a</span><span class="pn">,</span> <span onmouseout="hideTip(event, 'fs85', 251)" onmouseover="showTip(event, 'fs85', 251)" class="id">Cost</span> <span onmouseout="hideTip(event, 'fs87', 252)" onmouseover="showTip(event, 'fs87', 252)" class="fn">b</span><span class="pn">)</span> <span class="o">=</span> <span onmouseout="hideTip(event, 'fs85', 253)" onmouseover="showTip(event, 'fs85', 253)" class="uc">Cost</span><span class="pn">(</span><span onmouseout="hideTip(event, 'fs86', 254)" onmouseover="showTip(event, 'fs86', 254)" class="fn">a</span> <span class="o">+</span> <span onmouseout="hideTip(event, 'fs87', 255)" onmouseover="showTip(event, 'fs87', 255)" class="fn">b</span><span class="pn">)</span>
+    <span class="k">static</span> <span class="k">member</span> <span class="prop">Zero</span> <span class="o">=</span> <span onmouseout="hideTip(event, 'fs85', 256)" onmouseover="showTip(event, 'fs85', 256)" class="uc">Cost</span><span class="pn">(</span><span onmouseout="hideTip(event, 'fs89', 257)" onmouseover="showTip(event, 'fs89', 257)" class="id">System</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs90', 258)" onmouseover="showTip(event, 'fs90', 258)" class="vt">Double</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs91', 259)" onmouseover="showTip(event, 'fs91', 259)" class="id">PositiveInfinity</span><span class="pn">)</span>
+    <span class="k">static</span> <span class="k">member</span> <span class="prop">One</span> <span class="o">=</span> <span onmouseout="hideTip(event, 'fs85', 260)" onmouseover="showTip(event, 'fs85', 260)" class="uc">Cost</span> <span class="n">0.0</span>
+</code></pre>
+<p>Again, remember that inside <code>TropicalCost</code>, <code>+</code> does <strong>not</strong>
+mean ordinary addition. It means "combine alternatives, keeping the cheaper
+one." and <code>*</code> means "extend the path, adding another cost."</p>
+<p><p><span class='marginnote'>The generic path library does not need to know that this is shortest path. It
+only needs weights with these two operations.</span></p>
+<p>Now we can write a tiny control problem as a path program:</p>
+<pre class="fssnip highlighted"><code lang="fsharp"><span class="k">let</span> <span onmouseout="hideTip(event, 'fs106', 291)" onmouseover="showTip(event, 'fs106', 291)" class="fn">tropical</span><span class="pn">&lt;</span><span class="ta">&#39;</span><span onmouseout="hideTip(event, 'fs16', 292)" onmouseover="showTip(event, 'fs16', 292)" class="id">T</span><span class="pn">&gt;</span> <span class="pn">(</span><span onmouseout="hideTip(event, 'fs107', 293)" onmouseover="showTip(event, 'fs107', 293)" class="fn">ws</span><span class="pn">:</span> <span onmouseout="hideTip(event, 'fs43', 294)" onmouseover="showTip(event, 'fs43', 294)" class="rt">list</span><span class="pn">&lt;</span><span class="ta">&#39;</span><span onmouseout="hideTip(event, 'fs16', 295)" onmouseover="showTip(event, 'fs16', 295)" class="id">T</span> <span class="pn">*</span> <span onmouseout="hideTip(event, 'fs97', 296)" onmouseover="showTip(event, 'fs97', 296)" class="rt">TropicalCost</span><span class="pn">&gt;</span><span class="pn">)</span> <span class="o">=</span>
+    <span onmouseout="hideTip(event, 'fs108', 297)" onmouseover="showTip(event, 'fs108', 297)" class="fn">distribution</span><span class="pn">&lt;</span><span class="ta">&#39;</span><span onmouseout="hideTip(event, 'fs16', 298)" onmouseover="showTip(event, 'fs16', 298)" class="id">T</span><span class="pn">,</span> <span onmouseout="hideTip(event, 'fs97', 299)" onmouseover="showTip(event, 'fs97', 299)" class="rt">TropicalCost</span><span class="pn">&gt;</span> <span onmouseout="hideTip(event, 'fs107', 300)" onmouseover="showTip(event, 'fs107', 300)" class="fn">ws</span>
+
+<span class="k">let</span> <span onmouseout="hideTip(event, 'fs109', 301)" onmouseover="showTip(event, 'fs109', 301)" class="id">tinyControlPath</span> <span class="o">=</span>
+    <span onmouseout="hideTip(event, 'fs110', 302)" onmouseover="showTip(event, 'fs110', 302)" class="k">dist</span> <span class="pn">{</span>
+        <span class="k">let!</span> <span onmouseout="hideTip(event, 'fs111', 303)" onmouseover="showTip(event, 'fs111', 303)" class="fn">firstStep</span> <span class="o">=</span>
+            <span onmouseout="hideTip(event, 'fs106', 304)" onmouseover="showTip(event, 'fs106', 304)" class="fn">tropical</span>
+                <span class="pn">[</span> <span class="s">&quot;left&quot;</span><span class="pn">,</span> <span onmouseout="hideTip(event, 'fs85', 305)" onmouseover="showTip(event, 'fs85', 305)" class="uc">Cost</span> <span class="n">2.0</span>
+                  <span class="s">&quot;right&quot;</span><span class="pn">,</span> <span onmouseout="hideTip(event, 'fs85', 306)" onmouseover="showTip(event, 'fs85', 306)" class="uc">Cost</span> <span class="n">1.0</span> <span class="pn">]</span>
+
+        <span class="k">match</span> <span onmouseout="hideTip(event, 'fs111', 307)" onmouseover="showTip(event, 'fs111', 307)" class="fn">firstStep</span> <span class="k">with</span>
+        <span class="pn">|</span> <span class="s">&quot;left&quot;</span> <span class="k">-&gt;</span> <span class="k">return!</span> <span onmouseout="hideTip(event, 'fs106', 308)" onmouseover="showTip(event, 'fs106', 308)" class="fn">tropical</span> <span class="pn">[</span> <span class="s">&quot;goal&quot;</span><span class="pn">,</span> <span onmouseout="hideTip(event, 'fs85', 309)" onmouseover="showTip(event, 'fs85', 309)" class="uc">Cost</span> <span class="n">5.0</span> <span class="pn">]</span>
+        <span class="pn">|</span> <span class="s">&quot;right&quot;</span> <span class="k">-&gt;</span>
+            <span class="k">return!</span>
+                <span onmouseout="hideTip(event, 'fs106', 310)" onmouseover="showTip(event, 'fs106', 310)" class="fn">tropical</span>
+                    <span class="pn">[</span> <span class="s">&quot;goal&quot;</span><span class="pn">,</span> <span onmouseout="hideTip(event, 'fs85', 311)" onmouseover="showTip(event, 'fs85', 311)" class="uc">Cost</span> <span class="n">3.0</span>
+                      <span class="s">&quot;trap&quot;</span><span class="pn">,</span> <span onmouseout="hideTip(event, 'fs85', 312)" onmouseover="showTip(event, 'fs85', 312)" class="uc">Cost</span> <span class="n">4.0</span> <span class="pn">]</span>
+        <span class="pn">|</span> <span class="id">_</span> <span class="k">-&gt;</span> <span class="k">return!</span> <span onmouseout="hideTip(event, 'fs112', 313)" onmouseover="showTip(event, 'fs112', 313)" class="fn">fail</span> <span class="pn">(</span><span class="pn">)</span>
+    <span class="pn">}</span>
+ 
+</code></pre>
+<p>This says:</p>
+<ul>
+<li>the left move costs 2 now, then reaches the goal with 5 more cost;</li>
+<li>
+the right move costs 1 now, then can reach the goal with 3 more cost, or the
+trap with 4 more cost.
+</li>
+</ul>
+<p>So there are two paths to <code>goal</code>: one costing <span class="math">\(2+5=7\)</span>, and one costing
+<span class="math">\(1+3=4\)</span>.</p>
+<pre class="fssnip highlighted"><code lang="fsharp"><span onmouseout="hideTip(event, 'fs109', 314)" onmouseover="showTip(event, 'fs109', 314)" class="id">tinyControlPath</span>
+<span class="o">|&gt;</span> <span onmouseout="hideTip(event, 'fs53', 315)" onmouseover="showTip(event, 'fs53', 315)" class="fn">explore</span> <span onmouseout="hideTip(event, 'fs54', 316)" onmouseover="showTip(event, 'fs54', 316)" class="uc">None</span>
+<span class="o">|&gt;</span> <span onmouseout="hideTip(event, 'fs94', 317)" onmouseover="showTip(event, 'fs94', 317)" class="fn">showTropicalPaths</span>
+    
+</code></pre>
+<p><span class="math">\[\begin{array}{c} {goal} = 4 \\ {trap} = 5 \end{array}\]</span></p>
+<p>The result keeps the cheaper path to <code>goal</code>, whose cost is 4. This is the
+deterministic shortest-path version of Bellman's idea:</p>
+<blockquote>
+<p>try the available next steps, extend each step by the future cost, then keep
+the best alternative.</p>
+</blockquote>
+<p>This result is produced by a three-step pipeline:</p>
+<ul>
+<li><code>explore None</code> walks the path program and forces the suspended choices;</li>
+<li>
+<code>showTropicalPaths</code> unwraps Hansei's internal tree entries into ordinary
+state/cost pairs; then turns those pairs into equations for display.
+</li>
+</ul>
+<p><code>explore</code> is doing one of the operations that dynamic programming needs: it
+combines equal results using the semiring's alternative operation. For
+<code>TropicalCost</code>, that operation is minimum. So the two ways to reach <code>goal</code>
+collapse to the cheaper cost, 4.</p>
+<p>That collapse means we no longer have to carry both <code>goal</code> histories
+forward as separate answers. In this tiny example, though, <code>goal</code> is already the
+end of the program. So <code>explore</code> saves space in the answer, but it does not yet
+show the dramatic time saving people usually mean by dynamic programming.</p>
+<p>For the full Bellman saving, the merge must happen earlier: whenever several
+histories have reached the same state at the same time. After that merge, the
+program should solve the future from that state-time pair once and reuse the
+result. That reusable future value is <span class="math">\(J(x,t)\)</span>. If we wait until complete paths
+have already been generated and only then take a minimum, the minimum is correct,
+but we have not avoided generating those paths.</p>
+<p>So we need one more idea: keep the path tree, but share the repeated future
+subtrees. In graph language, we turn the expanded tree into a DAG. In Bellman
+language, we name each reusable suffix by its state-time key. Now, separate the example into two parts.</p>
+<p>The model-specific part says which states exist at each time, and which
+transitions are available from a state-time pair. Each transition names an
+action and the next state. Its cost is the tropical weight attached to that
+transition.</p>
+<p>The Bellman part is reusable: build a suffix table backward, and whenever an
+earlier transition reaches a later state-time, look up the already-built future
+from that later state-time.</p>
+<pre class="fssnip highlighted"><code lang="fsharp"><span class="k">type</span> <span onmouseout="hideTip(event, 'fs113', 318)" onmouseover="showTip(event, 'fs113', 318)" class="rt">Transition</span> <span class="o">=</span>
+    <span class="pn">{</span> <span class="prop">Action</span><span class="pn">:</span> <span onmouseout="hideTip(event, 'fs96', 319)" onmouseover="showTip(event, 'fs96', 319)" class="rt">string</span>
+      <span class="prop">NextState</span><span class="pn">:</span> <span onmouseout="hideTip(event, 'fs96', 320)" onmouseover="showTip(event, 'fs96', 320)" class="rt">string</span> <span class="pn">}</span>
+
+<span class="k">let</span> <span onmouseout="hideTip(event, 'fs114', 321)" onmouseover="showTip(event, 'fs114', 321)" class="id">terminalSuffix</span><span class="pn">:</span> <span onmouseout="hideTip(event, 'fs42', 322)" onmouseover="showTip(event, 'fs42', 322)" class="rt">GenericProbabilitySpace</span><span class="pn">&lt;</span><span onmouseout="hideTip(event, 'fs115', 323)" onmouseover="showTip(event, 'fs115', 323)" class="rt">PersistentVector</span><span class="pn">&lt;</span><span onmouseout="hideTip(event, 'fs96', 324)" onmouseover="showTip(event, 'fs96', 324)" class="rt">string</span><span class="pn">&gt;</span><span class="pn">,</span> <span onmouseout="hideTip(event, 'fs97', 325)" onmouseover="showTip(event, 'fs97', 325)" class="rt">TropicalCost</span><span class="pn">&gt;</span> <span class="o">=</span>
+    <span onmouseout="hideTip(event, 'fs106', 326)" onmouseover="showTip(event, 'fs106', 326)" class="fn">tropical</span> <span class="pn">[</span> <span onmouseout="hideTip(event, 'fs115', 327)" onmouseover="showTip(event, 'fs115', 327)" class="m">PersistentVector</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs116', 328)" onmouseover="showTip(event, 'fs116', 328)" class="id">empty</span><span class="pn">&lt;</span><span onmouseout="hideTip(event, 'fs96', 329)" onmouseover="showTip(event, 'fs96', 329)" class="rt">string</span><span class="pn">&gt;</span><span class="pn">,</span> <span onmouseout="hideTip(event, 'fs85', 330)" onmouseover="showTip(event, 'fs85', 330)" class="uc">Cost</span> <span class="n">0.0</span> <span class="pn">]</span>
+
+<span class="k">let</span> <span onmouseout="hideTip(event, 'fs117', 331)" onmouseover="showTip(event, 'fs117', 331)" class="fn">statesIndex</span> <span class="o">=</span> <span class="k">function</span>
+    <span class="pn">|</span> <span class="n">0</span> <span class="k">-&gt;</span> <span class="pn">[</span> <span class="s">&quot;start&quot;</span> <span class="pn">]</span>
+    <span class="pn">|</span> <span class="n">1</span> <span class="k">-&gt;</span> <span class="pn">[</span> <span class="s">&quot;middle&quot;</span> <span class="pn">]</span>
+    <span class="pn">|</span> <span class="id">_</span> <span class="k">-&gt;</span> <span class="pn">[</span><span class="pn">]</span>
+
+<span class="k">let</span> <span onmouseout="hideTip(event, 'fs118', 332)" onmouseover="showTip(event, 'fs118', 332)" class="fn">stateTime</span> <span onmouseout="hideTip(event, 'fs99', 333)" onmouseover="showTip(event, 'fs99', 333)" class="fn">state</span> <span onmouseout="hideTip(event, 'fs119', 334)" onmouseover="showTip(event, 'fs119', 334)" class="fn">time</span> <span class="o">=</span> 
+    <span onmouseout="hideTip(event, 'fs120', 335)" onmouseover="showTip(event, 'fs120', 335)" class="fn">sprintf</span> <span class="s">&quot;</span><span class="pf">%s</span><span class="s">_</span><span class="pf">%d</span><span class="s">&quot;</span> <span onmouseout="hideTip(event, 'fs99', 336)" onmouseover="showTip(event, 'fs99', 336)" class="fn">state</span> <span onmouseout="hideTip(event, 'fs119', 337)" onmouseover="showTip(event, 'fs119', 337)" class="fn">time</span>
+</code></pre>
+<p>The table key <code>stateTime "middle" 1</code> is the code-level name for the mathematical
+state-time question <span class="math">\(middle_1\)</span>: "what is the reusable future from <code>middle</code> at
+time 1?"</p>
+<p><p><span class='marginnote'>Significance of immutability will be covered shortly</span></p>
+Path histories are immutable vectors of action names. <code>remember</code> attaches the
+current action to a future suffix without mutating any other branch.
+<pre class="fssnip highlighted"><code lang="fsharp"><span class="k">let</span> <span onmouseout="hideTip(event, 'fs121', 338)" onmouseover="showTip(event, 'fs121', 338)" class="fn">remember</span> <span onmouseout="hideTip(event, 'fs122', 339)" onmouseover="showTip(event, 'fs122', 339)" class="fn">action</span> <span onmouseout="hideTip(event, 'fs123', 340)" onmouseover="showTip(event, 'fs123', 340)" class="fn">suffix</span> <span class="o">=</span>
+    <span onmouseout="hideTip(event, 'fs115', 341)" onmouseover="showTip(event, 'fs115', 341)" class="m">PersistentVector</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs124', 342)" onmouseover="showTip(event, 'fs124', 342)" class="id">append</span>
+        <span class="pn">(</span><span onmouseout="hideTip(event, 'fs115', 343)" onmouseover="showTip(event, 'fs115', 343)" class="m">PersistentVector</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs125', 344)" onmouseover="showTip(event, 'fs125', 344)" class="id">singleton</span> <span onmouseout="hideTip(event, 'fs122', 345)" onmouseover="showTip(event, 'fs122', 345)" class="fn">action</span><span class="pn">)</span>
+        <span onmouseout="hideTip(event, 'fs123', 346)" onmouseover="showTip(event, 'fs123', 346)" class="fn">suffix</span>
+
+<span class="k">let</span> <span onmouseout="hideTip(event, 'fs126', 347)" onmouseover="showTip(event, 'fs126', 347)" class="fn">transitionTable</span> <span onmouseout="hideTip(event, 'fs99', 348)" onmouseover="showTip(event, 'fs99', 348)" class="fn">state</span> <span onmouseout="hideTip(event, 'fs119', 349)" onmouseover="showTip(event, 'fs119', 349)" class="fn">time</span> <span class="o">=</span>
+    <span class="k">match</span> <span onmouseout="hideTip(event, 'fs99', 350)" onmouseover="showTip(event, 'fs99', 350)" class="fn">state</span><span class="pn">,</span> <span onmouseout="hideTip(event, 'fs119', 351)" onmouseover="showTip(event, 'fs119', 351)" class="fn">time</span> <span class="k">with</span>
+    <span class="pn">|</span> <span class="s">&quot;start&quot;</span><span class="pn">,</span> <span class="n">0</span> <span class="k">-&gt;</span>
+        <span onmouseout="hideTip(event, 'fs106', 352)" onmouseover="showTip(event, 'fs106', 352)" class="fn">tropical</span>
+            <span class="pn">[</span> <span class="pn">{</span> <span class="prop">Action</span> <span class="o">=</span> <span class="s">&quot;left&quot;</span><span class="pn">;</span> <span class="prop">NextState</span> <span class="o">=</span> <span class="s">&quot;middle&quot;</span> <span class="pn">}</span><span class="pn">,</span> <span onmouseout="hideTip(event, 'fs85', 353)" onmouseover="showTip(event, 'fs85', 353)" class="uc">Cost</span> <span class="n">2.0</span>
+              <span class="pn">{</span> <span class="prop">Action</span> <span class="o">=</span> <span class="s">&quot;right&quot;</span><span class="pn">;</span> <span class="prop">NextState</span> <span class="o">=</span> <span class="s">&quot;middle&quot;</span> <span class="pn">}</span><span class="pn">,</span> <span onmouseout="hideTip(event, 'fs85', 354)" onmouseover="showTip(event, 'fs85', 354)" class="uc">Cost</span> <span class="n">1.0</span> <span class="pn">]</span>
+    <span class="pn">|</span> <span class="s">&quot;middle&quot;</span><span class="pn">,</span> <span class="n">1</span> <span class="k">-&gt;</span>
+        <span onmouseout="hideTip(event, 'fs106', 355)" onmouseover="showTip(event, 'fs106', 355)" class="fn">tropical</span>
+            <span class="pn">[</span> <span class="pn">{</span> <span class="prop">Action</span> <span class="o">=</span> <span class="s">&quot;finish&quot;</span><span class="pn">;</span> <span class="prop">NextState</span> <span class="o">=</span> <span class="s">&quot;goal&quot;</span> <span class="pn">}</span><span class="pn">,</span> <span onmouseout="hideTip(event, 'fs85', 356)" onmouseover="showTip(event, 'fs85', 356)" class="uc">Cost</span> <span class="n">3.0</span> <span class="pn">]</span>
+    <span class="pn">|</span> <span class="id">_</span> <span class="k">-&gt;</span> <span onmouseout="hideTip(event, 'fs112', 357)" onmouseover="showTip(event, 'fs112', 357)" class="fn">fail</span> <span class="pn">(</span><span class="pn">)</span>
+
+<span class="k">let</span> <span onmouseout="hideTip(event, 'fs127', 358)" onmouseover="showTip(event, 'fs127', 358)" class="fn">reuse</span> <span onmouseout="hideTip(event, 'fs128', 359)" onmouseover="showTip(event, 'fs128', 359)" class="fn">table</span> <span onmouseout="hideTip(event, 'fs99', 360)" onmouseover="showTip(event, 'fs99', 360)" class="fn">state</span> <span onmouseout="hideTip(event, 'fs119', 361)" onmouseover="showTip(event, 'fs119', 361)" class="fn">time</span> <span class="o">=</span>
+    <span onmouseout="hideTip(event, 'fs62', 362)" onmouseover="showTip(event, 'fs62', 362)" class="m">Map</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs129', 363)" onmouseover="showTip(event, 'fs129', 363)" class="id">find</span> <span class="pn">(</span><span onmouseout="hideTip(event, 'fs118', 364)" onmouseover="showTip(event, 'fs118', 364)" class="fn">stateTime</span> <span onmouseout="hideTip(event, 'fs99', 365)" onmouseover="showTip(event, 'fs99', 365)" class="fn">state</span> <span onmouseout="hideTip(event, 'fs119', 366)" onmouseover="showTip(event, 'fs119', 366)" class="fn">time</span><span class="pn">)</span> <span onmouseout="hideTip(event, 'fs128', 367)" onmouseover="showTip(event, 'fs128', 367)" class="fn">table</span>
+</code></pre>
+<p>Now comes the Bellman step itself.</p>
+<p>For each state at a given time, <code>future</code> is the whole reusable suffix tree from
+that state-time. To build it, try one transition, reuse the suffix from the
+transition's next state at the next time, and remember the action that led there.</p>
+<p>The outer fold walks time backward, so by the time we build a future for
+<code>(state, time)</code>, the futures for time <code>time + 1</code> are already in the table.</p>
+<p><p><span class='marginnote'>A top-down version would instead start at <code>("start", 0)</code>, recursively ask for later futures as needed, and cache
+them when first discovered. Here we know the finite horizon, so we fill the table
+from the end to the beginning.</span></p>
+<p>This is dynamic programming as tabulation rather than top-down memoization. The
+path program itself reads forward:
+choose an action, move to the next state, then continue. But the table is built
+backward from the terminal state. We turn forward evaluation
+inside out so that "continue from the next state" becomes a lookup into an
+already-built table, instead of a fresh recursive expansion of the whole future.</p>
+<pre class="fssnip highlighted"><code lang="fsharp"><span class="k">let</span> <span onmouseout="hideTip(event, 'fs130', 368)" onmouseover="showTip(event, 'fs130', 368)" class="fn">buildSuffixTable</span> <span onmouseout="hideTip(event, 'fs131', 369)" onmouseover="showTip(event, 'fs131', 369)" class="fn">terminalState</span> <span onmouseout="hideTip(event, 'fs132', 370)" onmouseover="showTip(event, 'fs132', 370)" class="fn">horizon</span> <span onmouseout="hideTip(event, 'fs133', 371)" onmouseover="showTip(event, 'fs133', 371)" class="fn">statesAt</span> <span onmouseout="hideTip(event, 'fs134', 372)" onmouseover="showTip(event, 'fs134', 372)" class="fn">actionsFrom</span> <span class="o">=</span>
+    <span class="k">let</span> <span onmouseout="hideTip(event, 'fs135', 373)" onmouseover="showTip(event, 'fs135', 373)" class="fn">addState</span> <span onmouseout="hideTip(event, 'fs119', 374)" onmouseover="showTip(event, 'fs119', 374)" class="fn">time</span> <span onmouseout="hideTip(event, 'fs136', 375)" onmouseover="showTip(event, 'fs136', 375)" class="fn">table</span> <span onmouseout="hideTip(event, 'fs99', 376)" onmouseover="showTip(event, 'fs99', 376)" class="fn">state</span> <span class="o">=</span>
+        <span class="c">// `future` is J(state,time), but with paths instead of scalar values:</span>
+        <span class="c">// all suffixes starting from this state-time, weighted by tropical cost.</span>
+        <span class="k">let</span> <span onmouseout="hideTip(event, 'fs137', 377)" onmouseover="showTip(event, 'fs137', 377)" class="fn">future</span> <span class="o">=</span>
+            <span onmouseout="hideTip(event, 'fs110', 378)" onmouseover="showTip(event, 'fs110', 378)" class="k">dist</span> <span class="pn">{</span>
+                <span class="c">// The local model gives the legal next transitions.</span>
+                <span class="k">let!</span> <span onmouseout="hideTip(event, 'fs138', 379)" onmouseover="showTip(event, 'fs138', 379)" class="fn">transition</span> <span class="o">=</span> <span onmouseout="hideTip(event, 'fs134', 380)" onmouseover="showTip(event, 'fs134', 380)" class="fn">actionsFrom</span> <span onmouseout="hideTip(event, 'fs99', 381)" onmouseover="showTip(event, 'fs99', 381)" class="fn">state</span> <span onmouseout="hideTip(event, 'fs119', 382)" onmouseover="showTip(event, 'fs119', 382)" class="fn">time</span>
+
+                <span class="c">// Because we are sweeping backward, this suffix has already</span>
+                <span class="c">// been inserted into `table`. This line is the Bellman reuse.</span>
+                <span class="k">let!</span> <span onmouseout="hideTip(event, 'fs139', 383)" onmouseover="showTip(event, 'fs139', 383)" class="fn">suffix</span> <span class="o">=</span> <span onmouseout="hideTip(event, 'fs127', 384)" onmouseover="showTip(event, 'fs127', 384)" class="fn">reuse</span> <span onmouseout="hideTip(event, 'fs136', 385)" onmouseover="showTip(event, 'fs136', 385)" class="fn">table</span> <span onmouseout="hideTip(event, 'fs138', 386)" onmouseover="showTip(event, 'fs138', 386)" class="fn">transition</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs140', 387)" onmouseover="showTip(event, 'fs140', 387)" class="id">NextState</span> <span class="pn">(</span><span onmouseout="hideTip(event, 'fs119', 388)" onmouseover="showTip(event, 'fs119', 388)" class="fn">time</span> <span class="o">+</span> <span class="n">1</span><span class="pn">)</span>
+
+                <span class="c">// Keep the path visible: prepend the action that got us from</span>
+                <span class="c">// this state-time to that reusable future.</span>
+                <span class="k">return</span> <span onmouseout="hideTip(event, 'fs121', 389)" onmouseover="showTip(event, 'fs121', 389)" class="fn">remember</span> <span onmouseout="hideTip(event, 'fs138', 390)" onmouseover="showTip(event, 'fs138', 390)" class="fn">transition</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs141', 391)" onmouseover="showTip(event, 'fs141', 391)" class="id">Action</span> <span onmouseout="hideTip(event, 'fs139', 392)" onmouseover="showTip(event, 'fs139', 392)" class="fn">suffix</span>
+            <span class="pn">}</span>
+
+        <span class="c">// Insert the completed suffix tree for this state-time.</span>
+        <span onmouseout="hideTip(event, 'fs98', 393)" onmouseover="showTip(event, 'fs98', 393)" class="m">WeightedPaths</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs58', 394)" onmouseover="showTip(event, 'fs58', 394)" class="id">store</span> <span class="pn">(</span><span onmouseout="hideTip(event, 'fs118', 395)" onmouseover="showTip(event, 'fs118', 395)" class="fn">stateTime</span> <span onmouseout="hideTip(event, 'fs99', 396)" onmouseover="showTip(event, 'fs99', 396)" class="fn">state</span> <span onmouseout="hideTip(event, 'fs119', 397)" onmouseover="showTip(event, 'fs119', 397)" class="fn">time</span><span class="pn">)</span> <span onmouseout="hideTip(event, 'fs137', 398)" onmouseover="showTip(event, 'fs137', 398)" class="fn">future</span> <span onmouseout="hideTip(event, 'fs136', 399)" onmouseover="showTip(event, 'fs136', 399)" class="fn">table</span>
+
+    <span class="k">let</span> <span onmouseout="hideTip(event, 'fs142', 400)" onmouseover="showTip(event, 'fs142', 400)" class="fn">addTime</span> <span onmouseout="hideTip(event, 'fs136', 401)" onmouseover="showTip(event, 'fs136', 401)" class="fn">table</span> <span onmouseout="hideTip(event, 'fs119', 402)" onmouseover="showTip(event, 'fs119', 402)" class="fn">time</span> <span class="o">=</span>
+        <span class="c">// At a fixed time, fill one table entry for each state at that time.</span>
+        <span onmouseout="hideTip(event, 'fs133', 403)" onmouseover="showTip(event, 'fs133', 403)" class="fn">statesAt</span> <span onmouseout="hideTip(event, 'fs119', 404)" onmouseover="showTip(event, 'fs119', 404)" class="fn">time</span>
+        <span class="o">|&gt;</span> <span onmouseout="hideTip(event, 'fs44', 405)" onmouseover="showTip(event, 'fs44', 405)" class="m">List</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs143', 406)" onmouseover="showTip(event, 'fs143', 406)" class="id">fold</span> <span class="pn">(</span><span onmouseout="hideTip(event, 'fs135', 407)" onmouseover="showTip(event, 'fs135', 407)" class="fn">addState</span> <span onmouseout="hideTip(event, 'fs119', 408)" onmouseover="showTip(event, 'fs119', 408)" class="fn">time</span><span class="pn">)</span> <span onmouseout="hideTip(event, 'fs136', 409)" onmouseover="showTip(event, 'fs136', 409)" class="fn">table</span>
+
+    <span class="c">// Seed the table with the terminal state. The suffix from the terminal state</span>
+    <span class="c">// is the empty path with zero cost, then sweep time backward.</span>
+    <span class="pn">[</span> <span onmouseout="hideTip(event, 'fs132', 410)" onmouseover="showTip(event, 'fs132', 410)" class="fn">horizon</span> <span class="o">-</span> <span class="n">1</span> <span class="o">..</span> <span class="o">-</span><span class="n">1</span> <span class="o">..</span> <span class="n">0</span> <span class="pn">]</span>
+    <span class="o">|&gt;</span> <span onmouseout="hideTip(event, 'fs44', 411)" onmouseover="showTip(event, 'fs44', 411)" class="m">List</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs143', 412)" onmouseover="showTip(event, 'fs143', 412)" class="id">fold</span> <span onmouseout="hideTip(event, 'fs142', 413)" onmouseover="showTip(event, 'fs142', 413)" class="fn">addTime</span> <span class="pn">(</span><span onmouseout="hideTip(event, 'fs98', 414)" onmouseover="showTip(event, 'fs98', 414)" class="m">WeightedPaths</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs64', 415)" onmouseover="showTip(event, 'fs64', 415)" class="id">start</span> <span class="pn">(</span><span onmouseout="hideTip(event, 'fs118', 416)" onmouseover="showTip(event, 'fs118', 416)" class="fn">stateTime</span> <span onmouseout="hideTip(event, 'fs131', 417)" onmouseover="showTip(event, 'fs131', 417)" class="fn">terminalState</span> <span onmouseout="hideTip(event, 'fs132', 418)" onmouseover="showTip(event, 'fs132', 418)" class="fn">horizon</span><span class="pn">)</span> <span onmouseout="hideTip(event, 'fs114', 419)" onmouseover="showTip(event, 'fs114', 419)" class="id">terminalSuffix</span><span class="pn">)</span>
+
+<span class="k">let</span> <span onmouseout="hideTip(event, 'fs144', 420)" onmouseover="showTip(event, 'fs144', 420)" class="id">sharedSuffixTable</span> <span class="o">=</span>
+    <span onmouseout="hideTip(event, 'fs130', 421)" onmouseover="showTip(event, 'fs130', 421)" class="fn">buildSuffixTable</span> <span class="s">&quot;goal&quot;</span> <span class="n">2</span> <span onmouseout="hideTip(event, 'fs117', 422)" onmouseover="showTip(event, 'fs117', 422)" class="fn">statesIndex</span> <span onmouseout="hideTip(event, 'fs126', 423)" onmouseover="showTip(event, 'fs126', 423)" class="fn">transitionTable</span>
+</code></pre>
+<p>Read the table as a Bellman table for suffixes:</p>
+<ul>
+<li>the key <code>middle_1</code> means "the future path tree from <code>middle</code> at time 1";</li>
+<li>both <code>left</code> and <code>right</code> reach that same key;</li>
+<li>the table stores the suffix tree once, then both earlier histories point to it.</li>
+</ul>
+<p>This is where the dynamic programming enters. The computation expression still
+gives us a tree of possible paths, but <code>buildSuffixTable</code> builds those trees
+backward in state-time order. Each future is inserted into the table before any
+earlier state tries to use it. The repeated future goes through <code>reuse</code>; that
+table lookup is the Bellman move. Once the path has reached a state-time pair,
+ask for the already named suffix from that state-time instead of expanding the
+same future separately for every history that got there.</p>
+<p>While not strictly needed, the reason we've used immutable data structures here
+is to be safe under backtracking or reversible exploration. The table does not
+store the current branch's mutable history; it stores only pure future
+computations keyed by state-time. The branch-local history is a
+<code>PersistentVector</code>, so adding a step creates a new vector instead of changing the
+old one. Exploring a second branch cannot corrupt the first branch's path, and
+sharing a suffix changes only how much work we repeat, not which paths exist.
+This keeps the implementation ideologically pure from the perspective of
+exploring branching or nondeterministic structures.</p>
+<p>Now explore the Bellmanized path object:</p>
+<pre class="fssnip highlighted"><code lang="fsharp"><span class="k">let</span> <span onmouseout="hideTip(event, 'fs153', 461)" onmouseover="showTip(event, 'fs153', 461)" class="id">bellmanizedTinyPaths</span> <span class="o">=</span>
+    <span onmouseout="hideTip(event, 'fs127', 462)" onmouseover="showTip(event, 'fs127', 462)" class="fn">reuse</span> <span onmouseout="hideTip(event, 'fs144', 463)" onmouseover="showTip(event, 'fs144', 463)" class="id">sharedSuffixTable</span> <span class="s">&quot;start&quot;</span> <span class="n">0</span> 
+    <span class="o">|&gt;</span> <span onmouseout="hideTip(event, 'fs53', 464)" onmouseover="showTip(event, 'fs53', 464)" class="fn">explore</span> <span onmouseout="hideTip(event, 'fs54', 465)" onmouseover="showTip(event, 'fs54', 465)" class="uc">None</span>
+
+<span onmouseout="hideTip(event, 'fs153', 466)" onmouseover="showTip(event, 'fs153', 466)" class="id">bellmanizedTinyPaths</span>
+<span class="o">|&gt;</span> <span onmouseout="hideTip(event, 'fs150', 467)" onmouseover="showTip(event, 'fs150', 467)" class="fn">showBellmanizedPaths</span>
+</code></pre>
+<p><span class="math">\[\begin{array}{c} {left_{finish}} = 5 \\ {right_{finish}} = 4 \end{array}\]</span></p>
+<p>As before, the two visible answers are still paths, the work saving erased no history. The
+work saving comes from the shared suffix: the future from <code>middle</code> at time 1 is
+the same Bellman subproblem for both paths.</p>
+<p>And that completes our detour.</p>
+<h3><a name="Stochastic-Bellman" class="anchor" href="#Stochastic-Bellman">Stochastic Bellman</a></h3>
+<p>Now, in the stochastic Bellman equation mentioned before the detour, the inside
+of each control is an expected future cost rather than a single path length. But
+the outer <code>min</code> has the same semantics: several candidate controls arrive at the
+same state-time question, and the control problem keeps the cheapest one.</p>
+<p>Now we can start shaping the phrase "choose the control with smallest expected
+future cost" as a computation expression.</p>
+<p>First do one local stochastic calculation with no dynamic programming at all.
+Imagine we are already at one fixed state and time. The controller chooses a
+control input; chance chooses the next state according to the controlled
+dynamics; and the cost of that control is the expectation of</p>
+<p><span class="math">\[\text{immediate cost} + \text{future cost}.\]</span></p>
+<p>This is only a one-step example. Its job is to make the word <em>expected</em> honest
+before we reuse the tropical machinery for the word <em>smallest</em>.</p>
+<pre class="fssnip highlighted"><code lang="fsharp"><span class="k">type</span> <span class="rt">BellmanStep</span><span class="pn">&lt;</span><span class="ta">&#39;</span><span onmouseout="hideTip(event, 'fs154', 468)" onmouseover="showTip(event, 'fs154', 468)" class="id">Probability</span><span class="pn">,</span> <span class="ta">&#39;</span><span onmouseout="hideTip(event, 'fs85', 469)" onmouseover="showTip(event, 'fs85', 469)" class="id">Cost</span><span class="pn">&gt;</span> <span class="o">=</span>
+    <span class="pn">|</span> <span class="uc">NoStep</span>
+    <span class="pn">|</span> <span class="uc">ControlStep</span>
+    <span class="pn">|</span> <span class="uc">Outcome</span> <span class="k">of</span> <span class="prop">probability</span><span class="pn">:</span> <span class="ta">&#39;</span><span onmouseout="hideTip(event, 'fs155', 470)" onmouseover="showTip(event, 'fs155', 470)" class="id">Probability</span> <span class="pn">*</span> <span class="prop">cost</span><span class="pn">:</span> <span class="ta">&#39;</span><span onmouseout="hideTip(event, 'fs156', 471)" onmouseover="showTip(event, 'fs156', 471)" class="id">Cost</span>
+    <span class="k">static</span> <span class="k">member</span> <span class="fn">(*)</span> <span class="pn">(</span><span onmouseout="hideTip(event, 'fs157', 472)" onmouseover="showTip(event, 'fs157', 472)" class="fn">left</span><span class="pn">,</span> <span onmouseout="hideTip(event, 'fs158', 473)" onmouseover="showTip(event, 'fs158', 473)" class="fn">right</span><span class="pn">)</span> <span class="o">=</span>
+        <span class="k">match</span> <span onmouseout="hideTip(event, 'fs157', 474)" onmouseover="showTip(event, 'fs157', 474)" class="fn">left</span><span class="pn">,</span> <span onmouseout="hideTip(event, 'fs158', 475)" onmouseover="showTip(event, 'fs158', 475)" class="fn">right</span> <span class="k">with</span>
+        <span class="pn">|</span> <span onmouseout="hideTip(event, 'fs159', 476)" onmouseover="showTip(event, 'fs159', 476)" class="uc">NoStep</span><span class="pn">,</span> <span onmouseout="hideTip(event, 'fs160', 477)" onmouseover="showTip(event, 'fs160', 477)" class="fn">step</span> <span class="k">-&gt;</span> <span onmouseout="hideTip(event, 'fs160', 478)" onmouseover="showTip(event, 'fs160', 478)" class="fn">step</span>
+        <span class="pn">|</span> <span onmouseout="hideTip(event, 'fs160', 479)" onmouseover="showTip(event, 'fs160', 479)" class="fn">step</span><span class="pn">,</span> <span onmouseout="hideTip(event, 'fs159', 480)" onmouseover="showTip(event, 'fs159', 480)" class="uc">NoStep</span> <span class="k">-&gt;</span> <span onmouseout="hideTip(event, 'fs160', 481)" onmouseover="showTip(event, 'fs160', 481)" class="fn">step</span>
+        <span class="pn">|</span> <span onmouseout="hideTip(event, 'fs161', 482)" onmouseover="showTip(event, 'fs161', 482)" class="uc">ControlStep</span><span class="pn">,</span> <span onmouseout="hideTip(event, 'fs160', 483)" onmouseover="showTip(event, 'fs160', 483)" class="fn">step</span> <span class="k">-&gt;</span> <span onmouseout="hideTip(event, 'fs160', 484)" onmouseover="showTip(event, 'fs160', 484)" class="fn">step</span>
+        <span class="pn">|</span> <span class="id">_</span><span class="pn">,</span> <span onmouseout="hideTip(event, 'fs160', 485)" onmouseover="showTip(event, 'fs160', 485)" class="fn">step</span> <span class="k">-&gt;</span> <span onmouseout="hideTip(event, 'fs160', 486)" onmouseover="showTip(event, 'fs160', 486)" class="fn">step</span>
+</code></pre>
+<pre class="fssnip highlighted"><code lang="fsharp"><span class="k">let</span> <span onmouseout="hideTip(event, 'fs162', 487)" onmouseover="showTip(event, 'fs162', 487)" class="id">nextStates</span> <span class="o">=</span>
+    <span class="pn">[</span> <span class="s">&quot;on_track&quot;</span><span class="pn">;</span> <span class="s">&quot;off_track&quot;</span> <span class="pn">]</span>
+
+<span class="k">let</span> <span onmouseout="hideTip(event, 'fs163', 488)" onmouseover="showTip(event, 'fs163', 488)" class="fn">transitionProbability</span> <span onmouseout="hideTip(event, 'fs164', 489)" onmouseover="showTip(event, 'fs164', 489)" class="fn">control</span> <span onmouseout="hideTip(event, 'fs165', 490)" onmouseover="showTip(event, 'fs165', 490)" class="fn">nextState</span> <span class="o">=</span>
+    <span onmouseout="hideTip(event, 'fs166', 491)" onmouseover="showTip(event, 'fs166', 491)" class="id">p</span><span class="pn">[</span><span class="pn">[</span> <span onmouseout="hideTip(event, 'fs21', 492)" onmouseover="showTip(event, 'fs21', 492)" class="fn">V</span> <span onmouseout="hideTip(event, 'fs164', 493)" onmouseover="showTip(event, 'fs164', 493)" class="fn">control</span><span class="pn">;</span> <span onmouseout="hideTip(event, 'fs21', 494)" onmouseover="showTip(event, 'fs21', 494)" class="fn">V</span> <span onmouseout="hideTip(event, 'fs165', 495)" onmouseover="showTip(event, 'fs165', 495)" class="fn">nextState</span> <span class="pn">]</span><span class="pn">]</span>
+
+<span class="k">let</span> <span onmouseout="hideTip(event, 'fs167', 496)" onmouseover="showTip(event, 'fs167', 496)" class="fn">stageCost</span> <span onmouseout="hideTip(event, 'fs164', 497)" onmouseover="showTip(event, 'fs164', 497)" class="fn">control</span> <span onmouseout="hideTip(event, 'fs165', 498)" onmouseover="showTip(event, 'fs165', 498)" class="fn">nextState</span> <span class="o">=</span>
+    <span onmouseout="hideTip(event, 'fs69', 499)" onmouseover="showTip(event, 'fs69', 499)" class="id">R</span><span class="pn">[</span><span class="pn">[</span> <span onmouseout="hideTip(event, 'fs65', 500)" onmouseover="showTip(event, 'fs65', 500)" class="id">x</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs66', 501)" onmouseover="showTip(event, 'fs66', 501)" class="id">t</span><span class="pn">]</span><span class="pn">;</span> <span onmouseout="hideTip(event, 'fs21', 502)" onmouseover="showTip(event, 'fs21', 502)" class="fn">V</span> <span onmouseout="hideTip(event, 'fs164', 503)" onmouseover="showTip(event, 'fs164', 503)" class="fn">control</span><span class="pn">;</span> <span onmouseout="hideTip(event, 'fs21', 504)" onmouseover="showTip(event, 'fs21', 504)" class="fn">V</span> <span onmouseout="hideTip(event, 'fs165', 505)" onmouseover="showTip(event, 'fs165', 505)" class="fn">nextState</span><span class="pn">;</span> <span onmouseout="hideTip(event, 'fs66', 506)" onmouseover="showTip(event, 'fs66', 506)" class="id">t</span> <span class="pn">]</span><span class="pn">]</span>
+
+<span class="k">let</span> <span onmouseout="hideTip(event, 'fs168', 507)" onmouseover="showTip(event, 'fs168', 507)" class="fn">costToGo</span> <span onmouseout="hideTip(event, 'fs165', 508)" onmouseover="showTip(event, 'fs165', 508)" class="fn">nextState</span> <span class="o">=</span>
+    <span onmouseout="hideTip(event, 'fs68', 509)" onmouseover="showTip(event, 'fs68', 509)" class="id">J</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs21', 510)" onmouseover="showTip(event, 'fs21', 510)" class="fn">V</span> <span onmouseout="hideTip(event, 'fs165', 511)" onmouseover="showTip(event, 'fs165', 511)" class="fn">nextState</span><span class="pn">,</span> <span onmouseout="hideTip(event, 'fs66', 512)" onmouseover="showTip(event, 'fs66', 512)" class="id">t</span> <span class="o">+</span> <span class="m">1Q</span><span class="pn">]</span>
+
+<span class="k">let</span> <span onmouseout="hideTip(event, 'fs169', 513)" onmouseover="showTip(event, 'fs169', 513)" class="fn">expectedControlCostExpression</span> <span onmouseout="hideTip(event, 'fs164', 514)" onmouseover="showTip(event, 'fs164', 514)" class="fn">control</span> <span class="o">=</span>
+    <span onmouseout="hideTip(event, 'fs78', 515)" onmouseover="showTip(event, 'fs78', 515)" class="fn">expectation</span>
+        <span class="pn">(</span><span onmouseout="hideTip(event, 'fs73', 516)" onmouseover="showTip(event, 'fs73', 516)" class="fn">probcn</span> <span class="s">&quot;p&quot;</span> <span onmouseout="hideTip(event, 'fs80', 517)" onmouseover="showTip(event, 'fs80', 517)" class="id">y</span> <span class="pn">(</span><span onmouseout="hideTip(event, 'fs20', 518)" onmouseover="showTip(event, 'fs20', 518)" class="id">xu</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs66', 519)" onmouseover="showTip(event, 'fs66', 519)" class="id">t</span><span class="pn">,</span> <span onmouseout="hideTip(event, 'fs21', 520)" onmouseover="showTip(event, 'fs21', 520)" class="fn">V</span> <span onmouseout="hideTip(event, 'fs164', 521)" onmouseover="showTip(event, 'fs164', 521)" class="fn">control</span><span class="pn">]</span><span class="pn">)</span><span class="pn">)</span>
+        <span class="pn">(</span><span onmouseout="hideTip(event, 'fs69', 522)" onmouseover="showTip(event, 'fs69', 522)" class="id">R</span><span class="pn">[</span><span class="pn">[</span> <span onmouseout="hideTip(event, 'fs65', 523)" onmouseover="showTip(event, 'fs65', 523)" class="id">x</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs66', 524)" onmouseover="showTip(event, 'fs66', 524)" class="id">t</span><span class="pn">]</span><span class="pn">;</span> <span onmouseout="hideTip(event, 'fs21', 525)" onmouseover="showTip(event, 'fs21', 525)" class="fn">V</span> <span onmouseout="hideTip(event, 'fs164', 526)" onmouseover="showTip(event, 'fs164', 526)" class="fn">control</span><span class="pn">;</span> <span onmouseout="hideTip(event, 'fs80', 527)" onmouseover="showTip(event, 'fs80', 527)" class="id">y</span><span class="pn">;</span> <span onmouseout="hideTip(event, 'fs66', 528)" onmouseover="showTip(event, 'fs66', 528)" class="id">t</span> <span class="pn">]</span><span class="pn">]</span> <span class="o">+</span> <span onmouseout="hideTip(event, 'fs68', 529)" onmouseover="showTip(event, 'fs68', 529)" class="id">J</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs80', 530)" onmouseover="showTip(event, 'fs80', 530)" class="id">y</span><span class="pn">,</span> <span onmouseout="hideTip(event, 'fs66', 531)" onmouseover="showTip(event, 'fs66', 531)" class="id">t</span> <span class="o">+</span> <span class="m">1Q</span><span class="pn">]</span><span class="pn">)</span>
+
+<span class="k">let</span> <span onmouseout="hideTip(event, 'fs170', 532)" onmouseover="showTip(event, 'fs170', 532)" class="fn">outcome</span> <span onmouseout="hideTip(event, 'fs164', 533)" onmouseover="showTip(event, 'fs164', 533)" class="fn">control</span> <span onmouseout="hideTip(event, 'fs165', 534)" onmouseover="showTip(event, 'fs165', 534)" class="fn">nextState</span> <span class="o">=</span>
+    <span onmouseout="hideTip(event, 'fs171', 535)" onmouseover="showTip(event, 'fs171', 535)" class="uc">Outcome</span><span class="pn">(</span>
+        <span onmouseout="hideTip(event, 'fs163', 536)" onmouseover="showTip(event, 'fs163', 536)" class="fn">transitionProbability</span> <span onmouseout="hideTip(event, 'fs164', 537)" onmouseover="showTip(event, 'fs164', 537)" class="fn">control</span> <span onmouseout="hideTip(event, 'fs165', 538)" onmouseover="showTip(event, 'fs165', 538)" class="fn">nextState</span><span class="pn">,</span>
+        <span onmouseout="hideTip(event, 'fs167', 539)" onmouseover="showTip(event, 'fs167', 539)" class="fn">stageCost</span> <span onmouseout="hideTip(event, 'fs164', 540)" onmouseover="showTip(event, 'fs164', 540)" class="fn">control</span> <span onmouseout="hideTip(event, 'fs165', 541)" onmouseover="showTip(event, 'fs165', 541)" class="fn">nextState</span> <span class="o">+</span> <span onmouseout="hideTip(event, 'fs168', 542)" onmouseover="showTip(event, 'fs168', 542)" class="fn">costToGo</span> <span onmouseout="hideTip(event, 'fs165', 543)" onmouseover="showTip(event, 'fs165', 543)" class="fn">nextState</span><span class="pn">)</span>
+
+<span class="k">let</span> <span onmouseout="hideTip(event, 'fs172', 544)" onmouseover="showTip(event, 'fs172', 544)" class="id">controlCostVisual</span> <span class="o">=</span>
+    <span onmouseout="hideTip(event, 'fs173', 545)" onmouseover="showTip(event, 'fs173', 545)" class="m">VisualProb</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs174', 546)" onmouseover="showTip(event, 'fs174', 546)" class="id">paths</span> <span class="pn">{</span>
+        <span class="k">let!</span> <span onmouseout="hideTip(event, 'fs164', 547)" onmouseover="showTip(event, 'fs164', 547)" class="fn">control</span> <span class="o">=</span>
+            <span onmouseout="hideTip(event, 'fs173', 548)" onmouseover="showTip(event, 'fs173', 548)" class="m">VisualProb</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs175', 549)" onmouseover="showTip(event, 'fs175', 549)" class="id">weighted</span>
+                <span class="pn">[</span> <span class="s">&quot;coast&quot;</span><span class="pn">,</span> <span onmouseout="hideTip(event, 'fs161', 550)" onmouseover="showTip(event, 'fs161', 550)" class="uc">ControlStep</span>
+                  <span class="s">&quot;correct&quot;</span><span class="pn">,</span> <span onmouseout="hideTip(event, 'fs161', 551)" onmouseover="showTip(event, 'fs161', 551)" class="uc">ControlStep</span> <span class="pn">]</span>
+
+        <span class="k">let!</span> <span onmouseout="hideTip(event, 'fs165', 552)" onmouseover="showTip(event, 'fs165', 552)" class="fn">nextState</span> <span class="o">=</span>
+            <span class="k">match</span> <span onmouseout="hideTip(event, 'fs164', 553)" onmouseover="showTip(event, 'fs164', 553)" class="fn">control</span> <span class="k">with</span>
+            <span class="pn">|</span> <span class="s">&quot;coast&quot;</span> <span class="k">-&gt;</span>
+                <span onmouseout="hideTip(event, 'fs173', 554)" onmouseover="showTip(event, 'fs173', 554)" class="m">VisualProb</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs175', 555)" onmouseover="showTip(event, 'fs175', 555)" class="id">weighted</span>
+                    <span class="pn">[</span> <span class="s">&quot;on_track&quot;</span><span class="pn">,</span> <span onmouseout="hideTip(event, 'fs170', 556)" onmouseover="showTip(event, 'fs170', 556)" class="fn">outcome</span> <span class="s">&quot;coast&quot;</span> <span class="s">&quot;on_track&quot;</span>
+                      <span class="s">&quot;off_track&quot;</span><span class="pn">,</span> <span onmouseout="hideTip(event, 'fs170', 557)" onmouseover="showTip(event, 'fs170', 557)" class="fn">outcome</span> <span class="s">&quot;coast&quot;</span> <span class="s">&quot;off_track&quot;</span> <span class="pn">]</span>
+            <span class="pn">|</span> <span class="s">&quot;correct&quot;</span> <span class="k">-&gt;</span>
+                <span onmouseout="hideTip(event, 'fs173', 558)" onmouseover="showTip(event, 'fs173', 558)" class="m">VisualProb</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs175', 559)" onmouseover="showTip(event, 'fs175', 559)" class="id">weighted</span>
+                    <span class="pn">[</span> <span class="s">&quot;on_track&quot;</span><span class="pn">,</span> <span onmouseout="hideTip(event, 'fs170', 560)" onmouseover="showTip(event, 'fs170', 560)" class="fn">outcome</span> <span class="s">&quot;correct&quot;</span> <span class="s">&quot;on_track&quot;</span>
+                      <span class="s">&quot;off_track&quot;</span><span class="pn">,</span> <span onmouseout="hideTip(event, 'fs170', 561)" onmouseover="showTip(event, 'fs170', 561)" class="fn">outcome</span> <span class="s">&quot;correct&quot;</span> <span class="s">&quot;off_track&quot;</span> <span class="pn">]</span>
+            <span class="pn">|</span> <span class="id">_</span> <span class="k">-&gt;</span> <span onmouseout="hideTip(event, 'fs173', 562)" onmouseover="showTip(event, 'fs173', 562)" class="m">VisualProb</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs176', 563)" onmouseover="showTip(event, 'fs176', 563)" class="id">fail</span> <span class="pn">(</span><span class="pn">)</span>
+
+        <span class="k">return</span> <span class="pn">[</span> <span onmouseout="hideTip(event, 'fs164', 564)" onmouseover="showTip(event, 'fs164', 564)" class="fn">control</span><span class="pn">;</span> <span onmouseout="hideTip(event, 'fs165', 565)" onmouseover="showTip(event, 'fs165', 565)" class="fn">nextState</span> <span class="pn">]</span>
+    <span class="pn">}</span>
+</code></pre>
+<p>The computation above is not an ordinary probability tree. It is a visual path
+computation. Each returned path has two visible nodes: the chosen control and the
+next state. The edge into the next state carries exactly the information needed
+for the expectation: a transition probability and the branch cost.</p>
+<p><span class="math">\[\mathbb{E}[R + J] = \sum_y p(y \mid x,u)(R(x,u,y) + J(y,t+1)).\]</span></p>
+<p>For the coast control, the visual computation contains two paths, so its
+expected cost is</p>
+<p><span class="math">\[p_{\text{coast},\text{on_track}}
+(R_{x_t,\text{coast},\text{on_track},t}+J_{\text{on_track},t+1})
++p_{\text{coast},\text{off_track}}
+(R_{x_t,\text{coast},\text{off_track},t}+J_{\text{off_track},t+1}).\]</span></p>
+<p>The corrective control has the same shape with <code>correct</code> in place of <code>coast</code>.
+The numbers have disappeared; the structure is the lesson.</p>
+<p>Now write the expectation as the actual finite sum over our two possible next
+states:</p>
+<pre class="fssnip highlighted"><code lang="fsharp"><span class="k">let</span> <span onmouseout="hideTip(event, 'fs177', 566)" onmouseover="showTip(event, 'fs177', 566)" class="fn">expectedControlCostSum</span> <span onmouseout="hideTip(event, 'fs164', 567)" onmouseover="showTip(event, 'fs164', 567)" class="fn">control</span> <span class="o">=</span>
+    <span onmouseout="hideTip(event, 'fs162', 568)" onmouseover="showTip(event, 'fs162', 568)" class="id">nextStates</span>
+    <span class="o">|&gt;</span> <span onmouseout="hideTip(event, 'fs44', 569)" onmouseover="showTip(event, 'fs44', 569)" class="m">List</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs178', 570)" onmouseover="showTip(event, 'fs178', 570)" class="id">sumBy</span> <span class="pn">(</span><span class="k">fun</span> <span onmouseout="hideTip(event, 'fs165', 571)" onmouseover="showTip(event, 'fs165', 571)" class="fn">nextState</span> <span class="k">-&gt;</span>
+        <span onmouseout="hideTip(event, 'fs163', 572)" onmouseover="showTip(event, 'fs163', 572)" class="fn">transitionProbability</span> <span onmouseout="hideTip(event, 'fs164', 573)" onmouseover="showTip(event, 'fs164', 573)" class="fn">control</span> <span onmouseout="hideTip(event, 'fs165', 574)" onmouseover="showTip(event, 'fs165', 574)" class="fn">nextState</span>
+        <span class="o">*</span> <span class="pn">(</span><span onmouseout="hideTip(event, 'fs167', 575)" onmouseover="showTip(event, 'fs167', 575)" class="fn">stageCost</span> <span onmouseout="hideTip(event, 'fs164', 576)" onmouseover="showTip(event, 'fs164', 576)" class="fn">control</span> <span onmouseout="hideTip(event, 'fs165', 577)" onmouseover="showTip(event, 'fs165', 577)" class="fn">nextState</span> <span class="o">+</span> <span onmouseout="hideTip(event, 'fs168', 578)" onmouseover="showTip(event, 'fs168', 578)" class="fn">costToGo</span> <span onmouseout="hideTip(event, 'fs165', 579)" onmouseover="showTip(event, 'fs165', 579)" class="fn">nextState</span><span class="pn">)</span><span class="pn">)</span>
+
+<span onmouseout="hideTip(event, 'fs169', 580)" onmouseover="showTip(event, 'fs169', 580)" class="fn">expectedControlCostExpression</span> <span class="s">&quot;coast&quot;</span> <span class="o">&lt;=&gt;</span> <span onmouseout="hideTip(event, 'fs177', 581)" onmouseover="showTip(event, 'fs177', 581)" class="fn">expectedControlCostSum</span> <span class="s">&quot;coast&quot;</span>
+</code></pre>
+<p><span class="math">\[\mathbb{E}_{p\left(y | {xu}_{t, {coast}}\right)}\left[ J_{y, t + 1} + R_{x_{t}, {coast}, y, t} \right] = \left(J_{{off_{track}}, t + 1} + R_{x_{t}, {coast}, {off_{track}}, t}\right)p_{{coast}, {off_{track}}} + \left(J_{{on_{track}}, t + 1} + R_{x_{t}, {coast}, {on_{track}}, t}\right)p_{{coast}, {on_{track}}}\]</span></p>
+<p>That is the whole expectation rule in this tiny world: multiply each possible
+next state's branch cost by its probability, then add the branches.</p>
+<p>To make the trace concrete, suppose the <code>coast</code> control has this local model:</p>
+<ul>
+<li>
+with probability <span class="math">\(3/4\)</span>, the next state is <code>on_track</code>, the immediate cost is
+<span class="math">\(2\)</span>, and the future cost is <span class="math">\(4\)</span>;
+</li>
+<li>
+with probability <span class="math">\(1/4\)</span>, the next state is <code>off_track</code>, the immediate cost is
+<span class="math">\(6\)</span>, and the future cost is <span class="math">\(10\)</span>.
+</li>
+</ul>
+<p>Substituting those numbers into the sum gives:</p>
+<pre class="fssnip highlighted"><code lang="fsharp"><span class="k">let</span> <span onmouseout="hideTip(event, 'fs183', 596)" onmouseover="showTip(event, 'fs183', 596)" class="id">coastExpectedCostTrace</span> <span class="o">=</span>
+    <span class="pn">[</span> <span onmouseout="hideTip(event, 'fs169', 597)" onmouseover="showTip(event, 'fs169', 597)" class="fn">expectedControlCostExpression</span> <span class="s">&quot;coast&quot;</span> <span class="o">&lt;=&gt;</span> <span onmouseout="hideTip(event, 'fs180', 598)" onmouseover="showTip(event, 'fs180', 598)" class="id">coastExpectedCostExpanded</span>
+      <span onmouseout="hideTip(event, 'fs169', 599)" onmouseover="showTip(event, 'fs169', 599)" class="fn">expectedControlCostExpression</span> <span class="s">&quot;coast&quot;</span> <span class="o">&lt;=&gt;</span> <span onmouseout="hideTip(event, 'fs181', 600)" onmouseover="showTip(event, 'fs181', 600)" class="id">coastExpectedCostSubstituted</span>
+      <span onmouseout="hideTip(event, 'fs169', 601)" onmouseover="showTip(event, 'fs169', 601)" class="fn">expectedControlCostExpression</span> <span class="s">&quot;coast&quot;</span> <span class="o">&lt;=&gt;</span> <span onmouseout="hideTip(event, 'fs31', 602)" onmouseover="showTip(event, 'fs31', 602)" class="m">Expression</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs184', 603)" onmouseover="showTip(event, 'fs184', 603)" class="id">simplify</span> <span onmouseout="hideTip(event, 'fs181', 604)" onmouseover="showTip(event, 'fs181', 604)" class="id">coastExpectedCostSubstituted</span> <span class="pn">]</span>
+
+<span onmouseout="hideTip(event, 'fs183', 605)" onmouseover="showTip(event, 'fs183', 605)" class="id">coastExpectedCostTrace</span>
+</code></pre>
+<p><span class="math">\[\begin{array}{c} \mathbb{E}_{p\left(y | {xu}_{t, {coast}}\right)}\left[ J_{y, t + 1} + R_{x_{t}, {coast}, y, t} \right] = \left(J_{{off_{track}}, t + 1} + R_{x_{t}, {coast}, {off_{track}}, t}\right)p_{{coast}, {off_{track}}} + \left(J_{{on_{track}}, t + 1} + R_{x_{t}, {coast}, {on_{track}}, t}\right)p_{{coast}, {on_{track}}} \\ \mathbb{E}_{p\left(y | {xu}_{t, {coast}}\right)}\left[ J_{y, t + 1} + R_{x_{t}, {coast}, y, t} \right] = \left(2 + 4\right)\frac{3}{4} + \frac{6 + 10}{4} \\ \mathbb{E}_{p\left(y | {xu}_{t, {coast}}\right)}\left[ J_{y, t + 1} + R_{x_{t}, {coast}, y, t} \right] = \frac{17}{2} \end{array}\]</span></p>
+<p>Read the trace line by line:</p>
+<ul>
+<li>first, expectation became a two-branch sum;</li>
+<li>
+then each probability, immediate cost, and future cost was replaced by a
+number;
+</li>
+<li>finally the library did the arithmetic, giving an expected cost of <span class="math">\(17/2\)</span>.</li>
+</ul>
+<p>Now compute the same expectation with a computation expression. Here the branch
+value is the branch cost, and the branch weight is its probability:</p>
+<pre class="fssnip highlighted"><code lang="fsharp"><span class="k">let</span> <span onmouseout="hideTip(event, 'fs185', 606)" onmouseover="showTip(event, 'fs185', 606)" class="id">coastExpectationCE</span> <span class="o">=</span>
+    <span onmouseout="hideTip(event, 'fs110', 607)" onmouseover="showTip(event, 'fs110', 607)" class="k">dist</span> <span class="pn">{</span>
+        <span class="k">let!</span> <span onmouseout="hideTip(event, 'fs186', 608)" onmouseover="showTip(event, 'fs186', 608)" class="fn">branchCost</span> <span class="o">=</span>
+            <span onmouseout="hideTip(event, 'fs108', 609)" onmouseover="showTip(event, 'fs108', 609)" class="fn">distribution</span><span class="pn">&lt;</span><span onmouseout="hideTip(event, 'fs31', 610)" onmouseover="showTip(event, 'fs31', 610)" class="rt">Expression</span><span class="pn">,</span> <span onmouseout="hideTip(event, 'fs31', 611)" onmouseover="showTip(event, 'fs31', 611)" class="rt">Expression</span><span class="pn">&gt;</span>
+                <span class="pn">[</span> <span class="m">2Q</span> <span class="o">+</span> <span class="m">4Q</span><span class="pn">,</span> <span class="m">3Q</span> <span class="o">/</span> <span class="m">4Q</span>
+                  <span class="m">6Q</span> <span class="o">+</span> <span class="m">10Q</span><span class="pn">,</span> <span class="m">1Q</span> <span class="o">/</span> <span class="m">4Q</span> <span class="pn">]</span>
+
+        <span class="k">return</span> <span onmouseout="hideTip(event, 'fs186', 612)" onmouseover="showTip(event, 'fs186', 612)" class="fn">branchCost</span>
+    <span class="pn">}</span>
+
+<span class="k">let</span> <span onmouseout="hideTip(event, 'fs187', 613)" onmouseover="showTip(event, 'fs187', 613)" class="id">coastExpectedCostFromCE</span> <span class="o">=</span>
+    <span onmouseout="hideTip(event, 'fs185', 614)" onmouseover="showTip(event, 'fs185', 614)" class="id">coastExpectationCE</span>
+    <span class="o">|&gt;</span> <span onmouseout="hideTip(event, 'fs98', 615)" onmouseover="showTip(event, 'fs98', 615)" class="m">WeightedPaths</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs51', 616)" onmouseover="showTip(event, 'fs51', 616)" class="id">expectedValue</span>
+    <span class="o">|&gt;</span> <span onmouseout="hideTip(event, 'fs31', 617)" onmouseover="showTip(event, 'fs31', 617)" class="m">Expression</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs184', 618)" onmouseover="showTip(event, 'fs184', 618)" class="id">simplify</span>
+
+<span onmouseout="hideTip(event, 'fs169', 619)" onmouseover="showTip(event, 'fs169', 619)" class="fn">expectedControlCostExpression</span> <span class="s">&quot;coast&quot;</span> <span class="o">&lt;=&gt;</span> <span onmouseout="hideTip(event, 'fs187', 620)" onmouseover="showTip(event, 'fs187', 620)" class="id">coastExpectedCostFromCE</span>
+</code></pre>
+<p><span class="math">\[\mathbb{E}_{p\left(y | {xu}_{t, {coast}}\right)}\left[ J_{y, t + 1} + R_{x_{t}, {coast}, y, t} \right] = \frac{17}{2}\]</span></p>
+<p>The computation expression has the same accounting as the sum. Each branch says:
+"if this case happens, this is the cost." The weight says how likely that case
+is. <code>WeightedPaths.expectedValue</code> multiplies each branch value by its weight and
+adds the results.</p>
+<p>Now render the earlier visual path computation as a graph:</p>
+<pre class="fssnip highlighted"><code lang="fsharp"><span onmouseout="hideTip(event, 'fs195', 644)" onmouseover="showTip(event, 'fs195', 644)" class="id">controlCostGraphDisplay</span>
+</code></pre>
+﻿
+<div class="dagre-graph">
+<svg id="control-cost-graph" width=760 height=360></svg>
+</div>
+
+<script> 
+
+// Create the input graph
+var g = new dagreD3.graphlib.Graph({ multigraph: true })
+  .setGraph({nodesep: 70,
+    ranksep: 50,
+    rankdir: "LR",
+    marginx: 20,
+    marginy: 20})
+  .setDefaultEdgeLabel(function() { return {}; });
+  
+g.setNode("root", {label:"root", width:110, height:40});
+g.setNode("coast", {label:"coast", width:110, height:40});
+g.setNode("on_track", {label:"on_track", width:110, height:40});
+g.setNode("off_track", {label:"off_track", width:110, height:40});
+g.setNode("correct", {label:"correct", width:110, height:40});
+ 
+g.setEdge("root", "coast", {label: "choose"}, "e0")
+g.setEdge("root", "correct", {label: "choose"}, "e1")
+g.setEdge("coast", "on_track", {label: "p_{{coast}, {on_{track}}} * (J_{{on_{track}}, t \u002B 1} \u002B R_{x_{t}, {coast}, {on_{track}}, t})"}, "e2")
+g.setEdge("coast", "off_track", {label: "p_{{coast}, {off_{track}}} * (J_{{off_{track}}, t \u002B 1} \u002B R_{x_{t}, {coast}, {off_{track}}, t})"}, "e3")
+g.setEdge("correct", "on_track", {label: "p_{{correct}, {on_{track}}} * (J_{{on_{track}}, t \u002B 1} \u002B R_{x_{t}, {correct}, {on_{track}}, t})"}, "e4")
+g.setEdge("correct", "off_track", {label: "p_{{correct}, {off_{track}}} * (J_{{off_{track}}, t \u002B 1} \u002B R_{x_{t}, {correct}, {off_{track}}, t})"}, "e5") 
+
+function tryRenderKatex(tex, displayMode) {
+  if (!window.katex) return null;
+
+  try {
+    var html = katex.renderToString(tex, {
+      throwOnError: false,
+      displayMode: displayMode,
+      output: "html"
+    });
+
+    return '<span class="dagre-math-label">' + html + '</span>';
+  } catch (err) {
+    return null;
+  }
+}
+
+function renderMathMarkup(label) {
+  if (typeof label !== "string") return null;
+
+  var rendered = label;
+  var changed = false;
+
+  function replaceMarkup(pattern, displayMode) {
+    rendered = rendered.replace(pattern, function(match, p1, p2) {
+      var prefix = p2 !== undefined ? p1 : "";
+      var tex = p2 !== undefined ? p2 : p1;
+      var html = tryRenderKatex(tex, displayMode);
+      if (!html) return match;
+      changed = true;
+      return prefix + html;
+    });
+  }
+
+  replaceMarkup(/\$\$([\s\S]+?)\$\$/g, true);
+  replaceMarkup(/\\\[([\s\S]+?)\\\]/g, true);
+  replaceMarkup(/(^|[^$])\$([^$\n]+?)\$(?!\$)/g, false);
+  replaceMarkup(/\\\(([\s\S]+?)\\\)/g, false);
+
+  return changed ? rendered : null;
+}
+
+function applyMathLabelsToGraph(graph) {
+  graph.nodes().forEach(function(nodeId) {
+    var node = graph.node(nodeId);
+    if (!node || typeof node.label !== "string") return;
+
+    var rendered = renderMathMarkup(node.label);
+    if (rendered === null) return;
+
+    node.label = rendered;
+    node.labelType = "html";
+  });
+
+  graph.edges().forEach(function(edgeId) {
+    var edge = graph.edge(edgeId);
+    if (!edge || typeof edge.label !== "string") return;
+
+    var rendered = renderMathMarkup(edge.label);
+    if (rendered === null) return;
+
+    edge.label = rendered;
+    edge.labelType = "html";
+  });
+}
+
+applyMathLabelsToGraph(g);
+
+// Create the renderer
+var render = new dagreD3.render();
+
+// Set up an SVG group so that we can translate the final graph.
+var svg = d3.select("#control-cost-graph"),
+svgGroup = svg.append("g");
+
+// Set up zoom support
+var zoom = d3.zoom().on("zoom", function() {
+      svgGroup.attr("transform", d3.event.transform);
+    });
+svg.call(zoom);
+
+// Run the renderer. This is what draws the final graph.
+render(d3.select("#control-cost-graph g"), g);
+
+// Center the graph
+var xCenterOffset = (svg.attr("width") - g.graph().width) / 2;
+svgGroup.attr("transform", "translate(" + xCenterOffset + ", 20)");
+svg.attr("height", g.graph().height + 40);
+
+</script>
+
+<p>The first edge chooses a control. The second edge is the chance step. Its label is
+the branch's contribution to the expectation:</p>
+<p><span class="math">\[p(y\mid x,u)(R(x,u,y)+J(y,t+1)).\]</span></p>
+<p>This is still an unnormalized graph, so it uses <code>GraphBuilder.render</code>, not
+<code>GraphBuilder.renderNormalized</code>. Nothing in this picture asks for division.</p>
+<pre class="fssnip highlighted"><code lang="fsharp"><span class="k">let</span> <span onmouseout="hideTip(event, 'fs208', 664)" onmouseover="showTip(event, 'fs208', 664)" class="fn">expectedControlCost</span> <span onmouseout="hideTip(event, 'fs164', 665)" onmouseover="showTip(event, 'fs164', 665)" class="fn">control</span> <span class="o">=</span>
+    <span onmouseout="hideTip(event, 'fs172', 666)" onmouseover="showTip(event, 'fs172', 666)" class="id">controlCostVisual</span>
+    <span class="o">|&gt;</span> <span onmouseout="hideTip(event, 'fs209', 667)" onmouseover="showTip(event, 'fs209', 667)" class="m">VisualBellman</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs200', 668)" onmouseover="showTip(event, 'fs200', 668)" class="id">expectedValue</span> <span onmouseout="hideTip(event, 'fs164', 669)" onmouseover="showTip(event, 'fs164', 669)" class="fn">control</span>
+
+<span class="k">let</span> <span onmouseout="hideTip(event, 'fs210', 670)" onmouseover="showTip(event, 'fs210', 670)" class="id">expectedControlCostEquations</span> <span class="o">=</span>
+    <span class="pn">[</span> <span class="s">&quot;coast&quot;</span><span class="pn">;</span> <span class="s">&quot;correct&quot;</span> <span class="pn">]</span>
+    <span class="o">|&gt;</span> <span onmouseout="hideTip(event, 'fs44', 671)" onmouseover="showTip(event, 'fs44', 671)" class="m">List</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs45', 672)" onmouseover="showTip(event, 'fs45', 672)" class="id">map</span> <span class="pn">(</span><span class="k">fun</span> <span onmouseout="hideTip(event, 'fs164', 673)" onmouseover="showTip(event, 'fs164', 673)" class="fn">control</span> <span class="k">-&gt;</span> <span onmouseout="hideTip(event, 'fs169', 674)" onmouseover="showTip(event, 'fs169', 674)" class="fn">expectedControlCostExpression</span> <span onmouseout="hideTip(event, 'fs164', 675)" onmouseover="showTip(event, 'fs164', 675)" class="fn">control</span> <span class="o">&lt;=&gt;</span> <span onmouseout="hideTip(event, 'fs208', 676)" onmouseover="showTip(event, 'fs208', 676)" class="fn">expectedControlCost</span> <span onmouseout="hideTip(event, 'fs164', 677)" onmouseover="showTip(event, 'fs164', 677)" class="fn">control</span><span class="pn">)</span>
+
+<span onmouseout="hideTip(event, 'fs210', 678)" onmouseover="showTip(event, 'fs210', 678)" class="id">expectedControlCostEquations</span>
+</code></pre>
+<p><span class="math">\[\begin{array}{c} \mathbb{E}_{p\left(y | {xu}_{t, {coast}}\right)}\left[ J_{y, t + 1} + R_{x_{t}, {coast}, y, t} \right] = \left(J_{{off_{track}}, t + 1} + R_{x_{t}, {coast}, {off_{track}}, t}\right)p_{{coast}, {off_{track}}} + \left(J_{{on_{track}}, t + 1} + R_{x_{t}, {coast}, {on_{track}}, t}\right)p_{{coast}, {on_{track}}} \\ \mathbb{E}_{p\left(y | {xu}_{t, {correct}}\right)}\left[ J_{y, t + 1} + R_{x_{t}, {correct}, y, t} \right] = \left(J_{{off_{track}}, t + 1} + R_{x_{t}, {correct}, {off_{track}}, t}\right)p_{{correct}, {off_{track}}} + \left(J_{{on_{track}}, t + 1} + R_{x_{t}, {correct}, {on_{track}}, t}\right)p_{{correct}, {on_{track}}} \end{array}\]</span></p>
+<p>The left side uses the library's <code>expectation</code> notation. The right side is
+computed from the visual paths. Nothing in the expansion step depends on numeric
+probabilities or numeric costs; the only requirement is that the probability can
+multiply the cost and that the resulting terms can be summed.</p>
+<p>This is still not dynamic programming. It handles one decision point. Dynamic
+programming begins when the <code>costToGo nextState</code> term is itself replaced by
+another reusable state-time question.</p>
+<p>This detour also prepares the control-as-inference move. Later we will keep the
+same path-building shape, but change the meaning of the weights. Tropical
+weights make the best path win. Inference-style weights will make many good
+paths add up.</p>
+<h3><a name="How-this-relates-to-reinforcement-learning" class="anchor" href="#How-this-relates-to-reinforcement-learning">How this relates to reinforcement learning</a></h3>
+<p>If you have seen reinforcement learning before, this should feel familiar rather
+than new. Bellman equations are one of the shared languages between control and
+RL. Both fields talk about states, actions, future consequences, and a value
+function that summarizes "how good it is to be here."</p>
+<p>In the finite-horizon, known-model case, the overlap can be exact. If RL uses
+reward where control uses cost, set reward equal to negative cost:</p>
+<pre class="fssnip highlighted"><code lang="fsharp"><span onmouseout="hideTip(event, 'fs22', 679)" onmouseover="showTip(event, 'fs22', 679)" class="id">r</span><span class="pn">[</span><span class="pn">[</span> <span onmouseout="hideTip(event, 'fs65', 680)" onmouseover="showTip(event, 'fs65', 680)" class="id">x</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs66', 681)" onmouseover="showTip(event, 'fs66', 681)" class="id">t</span><span class="pn">]</span><span class="pn">;</span> <span onmouseout="hideTip(event, 'fs70', 682)" onmouseover="showTip(event, 'fs70', 682)" class="id">u</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs66', 683)" onmouseover="showTip(event, 'fs66', 683)" class="id">t</span><span class="pn">]</span><span class="pn">;</span> <span onmouseout="hideTip(event, 'fs80', 684)" onmouseover="showTip(event, 'fs80', 684)" class="id">y</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs81', 685)" onmouseover="showTip(event, 'fs81', 685)" class="id">i</span><span class="pn">]</span><span class="pn">;</span> <span onmouseout="hideTip(event, 'fs66', 686)" onmouseover="showTip(event, 'fs66', 686)" class="id">t</span> <span class="pn">]</span><span class="pn">]</span> <span class="o">&lt;=&gt;</span> <span class="o">-</span><span onmouseout="hideTip(event, 'fs69', 687)" onmouseover="showTip(event, 'fs69', 687)" class="id">R</span><span class="pn">[</span><span class="pn">[</span> <span onmouseout="hideTip(event, 'fs65', 688)" onmouseover="showTip(event, 'fs65', 688)" class="id">x</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs66', 689)" onmouseover="showTip(event, 'fs66', 689)" class="id">t</span><span class="pn">]</span><span class="pn">;</span> <span onmouseout="hideTip(event, 'fs70', 690)" onmouseover="showTip(event, 'fs70', 690)" class="id">u</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs66', 691)" onmouseover="showTip(event, 'fs66', 691)" class="id">t</span><span class="pn">]</span><span class="pn">;</span> <span onmouseout="hideTip(event, 'fs80', 692)" onmouseover="showTip(event, 'fs80', 692)" class="id">y</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs81', 693)" onmouseover="showTip(event, 'fs81', 693)" class="id">i</span><span class="pn">]</span><span class="pn">;</span> <span onmouseout="hideTip(event, 'fs66', 694)" onmouseover="showTip(event, 'fs66', 694)" class="id">t</span> <span class="pn">]</span><span class="pn">]</span>
+</code></pre>
+<p><span class="math">\[r_{x_{t}, u_{t}, y_{i}, t} = -R_{x_{t}, u_{t}, y_{i}, t}\]</span></p>
+<p>Then maximizing expected total reward chooses the same actions as minimizing
+expected total cost. The value functions differ only by the same sign:</p>
+<pre class="fssnip highlighted"><code lang="fsharp"><span onmouseout="hideTip(event, 'fs23', 695)" onmouseover="showTip(event, 'fs23', 695)" class="id">Vrl</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs65', 696)" onmouseover="showTip(event, 'fs65', 696)" class="id">x</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs66', 697)" onmouseover="showTip(event, 'fs66', 697)" class="id">t</span><span class="pn">]</span><span class="pn">,</span> <span onmouseout="hideTip(event, 'fs66', 698)" onmouseover="showTip(event, 'fs66', 698)" class="id">t</span><span class="pn">]</span> <span class="o">&lt;=&gt;</span> <span class="o">-</span><span onmouseout="hideTip(event, 'fs68', 699)" onmouseover="showTip(event, 'fs68', 699)" class="id">J</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs65', 700)" onmouseover="showTip(event, 'fs65', 700)" class="id">x</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs66', 701)" onmouseover="showTip(event, 'fs66', 701)" class="id">t</span><span class="pn">]</span><span class="pn">,</span> <span onmouseout="hideTip(event, 'fs66', 702)" onmouseover="showTip(event, 'fs66', 702)" class="id">t</span><span class="pn">]</span>
+</code></pre>
+<p><span class="math">\[{V_{RL}}_{x_{t}, t} = -J_{x_{t}, t}\]</span></p>
+<p>So the Bellman recurrence above is not merely similar to the finite-horizon RL
+Bellman equation. With the same transition model, the same horizon, and matching
+cost/reward signs, it is the same dynamic-programming idea written in a different
+vocabulary. If an RL presentation includes a discount factor, the exact match
+requires the same discounting to be included in the control objective too.</p>
+<p>In the regular control problem above, we write down the transition model
+<span class="math">\(p(y_i\mid xu_t)\)</span> and the cost <span class="math">\(R\)</span> as if they are given. Then the job is to solve
+for the best actions.</p>
+<p>In <strong>model-based RL</strong>, the agent may not be given that transition model at the
+start, but it tries to learn one from experience. After that, it can plan with
+the learned model in a control-like way: predict what actions will do, look
+ahead, and improve the policy.</p>
+<p>In <strong>model-free RL</strong>, the agent does not build an explicit transition model for
+planning. Instead, it gives up the exact Bellman backup and replaces parts of it
+with sampled experience. Monte Carlo methods give up summing over known next
+states and use whole sampled trajectories instead. Temporal-difference methods
+give up waiting for a complete trajectory and update from one step plus the
+current value estimate. Q-learning learns action-values directly, so it can
+choose actions without first learning a model. REINFORCE gives up value-function
+backups altogether and adjusts the policy directly from sampled returns.</p>
+<p>So Bellman is a major bridge, but not the whole map. These methods are related
+because they are all trying to choose actions with good long-run consequences;
+they differ in which exact pieces of the model-based calculation they replace
+with samples, learned estimates, or direct policy updates.</p>
+<h2><a name="2-Free-dynamics" class="anchor" href="#2-Free-dynamics">2. Free dynamics</a></h2>
+<p>The paper's key move starts by separating two ideas:</p>
+<ul>
+<li>how the system behaves on its own;</li>
+<li>how the controller bends that behavior.</li>
+</ul>
+<p>Call the system's uncontrolled behavior <span class="math">\(q\)</span>. If the system is in state <span class="math">\(x_t\)</span>,
+then the free dynamics gives the probability of the next state <span class="math">\(x_{t+1}\)</span>:</p>
+<pre class="fssnip highlighted"><code lang="fsharp"><span onmouseout="hideTip(event, 'fs73', 703)" onmouseover="showTip(event, 'fs73', 703)" class="fn">probcn</span> <span class="s">&quot;q&quot;</span> <span onmouseout="hideTip(event, 'fs65', 704)" onmouseover="showTip(event, 'fs65', 704)" class="id">x</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs66', 705)" onmouseover="showTip(event, 'fs66', 705)" class="id">t</span> <span class="o">+</span> <span class="m">1Q</span><span class="pn">]</span> <span onmouseout="hideTip(event, 'fs65', 706)" onmouseover="showTip(event, 'fs65', 706)" class="id">x</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs66', 707)" onmouseover="showTip(event, 'fs66', 707)" class="id">t</span><span class="pn">]</span>
+</code></pre>
+<p><span class="math">\[q\left(x_{t + 1} | x_{t}\right)\]</span></p>
+<p>This is the "natural" transition model. It is not necessarily good or bad. It
+is just what happens before the controller intervenes.</p>
+<p>A future path is a list of future states:</p>
+<pre class="fssnip highlighted"><code lang="fsharp"><span onmouseout="hideTip(event, 'fs5', 708)" onmouseover="showTip(event, 'fs5', 708)" class="m">Vars</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs76', 709)" onmouseover="showTip(event, 'fs76', 709)" class="id">tau</span> <span class="o">&lt;=&gt;</span> <span onmouseout="hideTip(event, 'fs65', 710)" onmouseover="showTip(event, 'fs65', 710)" class="id">x</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs21', 711)" onmouseover="showTip(event, 'fs21', 711)" class="fn">V</span><span class="s">&quot;1:T&quot;</span><span class="pn">]</span>
+</code></pre>
+<p><span class="math">\[{\tau} = x_{{1:T}}\]</span></p>
+<p>If the system is Markovian, the probability of a whole path is a product of
+one-step probabilities. "Markovian" means the next state depends on the current
+state, not on the entire earlier history.</p>
+<p>So the free path probability is the product of all the one-step free transition
+probabilities along the path:</p>
+<pre class="fssnip highlighted"><code lang="fsharp"><span onmouseout="hideTip(event, 'fs73', 712)" onmouseover="showTip(event, 'fs73', 712)" class="fn">probcn</span> <span class="s">&quot;q&quot;</span> <span onmouseout="hideTip(event, 'fs5', 713)" onmouseover="showTip(event, 'fs5', 713)" class="m">Vars</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs76', 714)" onmouseover="showTip(event, 'fs76', 714)" class="id">tau</span> <span onmouseout="hideTip(event, 'fs72', 715)" onmouseover="showTip(event, 'fs72', 715)" class="id">x0</span> <span class="o">&lt;=&gt;</span> <span onmouseout="hideTip(event, 'fs211', 716)" onmouseover="showTip(event, 'fs211', 716)" class="fn">products</span> <span onmouseout="hideTip(event, 'fs66', 717)" onmouseover="showTip(event, 'fs66', 717)" class="id">t</span> <span class="m">0Q</span> <span class="pn">(</span><span onmouseout="hideTip(event, 'fs74', 718)" onmouseover="showTip(event, 'fs74', 718)" class="id">T</span> <span class="o">-</span> <span class="m">1Q</span><span class="pn">)</span> <span class="pn">(</span><span onmouseout="hideTip(event, 'fs73', 719)" onmouseover="showTip(event, 'fs73', 719)" class="fn">probcn</span> <span class="s">&quot;q&quot;</span> <span onmouseout="hideTip(event, 'fs65', 720)" onmouseover="showTip(event, 'fs65', 720)" class="id">x</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs66', 721)" onmouseover="showTip(event, 'fs66', 721)" class="id">t</span> <span class="o">+</span> <span class="m">1Q</span><span class="pn">]</span> <span onmouseout="hideTip(event, 'fs65', 722)" onmouseover="showTip(event, 'fs65', 722)" class="id">x</span><span class="pn">[</span><span onmouseout="hideTip(event, 'fs66', 723)" onmouseover="showTip(event, 'fs66', 723)" class="id">t</span><span class="pn">]</span><span class="pn">)</span>
+</code></pre>
+<p><span class="math">\[q\left({\tau} | {x_{0}}\right) = \displaystyle \prod_{t=0}^{T - 1}{q\left(x_{t + 1} | x_{t}\right)}\]</span></p>
+<p>This equation is the baseline for everything that follows.</p>
+<p>Regular control began with controlled transitions <span class="math">\(p(x_{t+1}\mid x_t,u_t)\)</span>.
+The control-as-inference paper asks a more special question:</p>
+<blockquote>
+<p>what if control effort is exactly the cost of changing the path distribution
+away from this free path distribution <span class="math">\(q\)</span>?</p>
+</blockquote>
+<p>That is the bridge into the KL-control restriction. The next section will add
+that restriction carefully, because it is also where the method stops being
+universal.</p>
+<p><strong>Visualization note:</strong> a simple chain diagram is enough here:</p>
+<table class="pre"><tr><td class="snippet"><pre class="fssnip"><code lang="text">x_0 —q—&gt; x_1 —q—&gt; x_2 —q—&gt; ... —q—&gt; x_T
+</code></pre></td></tr></table>
+<p>Each arrow is one factor in the product above. This should probably stay static.</p>
+<div class="fsdocs-tip" id="fs1">namespace MathNet</div>
+<div class="fsdocs-tip" id="fs2">namespace MathNet.Symbolics</div>
+<div class="fsdocs-tip" id="fs3">module Utils
+
+from MathNet.Symbolics</div>
+<div class="fsdocs-tip" id="fs4">Multiple items<br>module Core
+
+from MathNet.Symbolics<br><br>——————————<br>namespace Microsoft.FSharp.Core</div>
+<div class="fsdocs-tip" id="fs5">Multiple items<br>module Vars
+
+from MathNet.Symbolics.Core<br><br>——————————<br>type Vars =
+  new: unit -&gt; Vars
+  static member D: Expression
+  static member Delta: Expression
+  static member Gamma: Expression
+  static member Lambda: Expression
+  static member Omega: Expression
+  static member Phi: Expression
+  static member Theta: Expression
+  static member V: Expression
+  static member Xi: Expression
+  ...<br><br>——————————<br>new: unit -&gt; Vars</div>
+<div class="fsdocs-tip" id="fs6">module Equations
+
+from MathNet.Symbolics</div>
+<div class="fsdocs-tip" id="fs7">namespace Hansei</div>
+<div class="fsdocs-tip" id="fs8">namespace Hansei.Generic</div>
+<div class="fsdocs-tip" id="fs9">module Prob
+
+from Hansei.Generic</div>
+<div class="fsdocs-tip" id="fs10">namespace LiterateUtils</div>
+<div class="fsdocs-tip" id="fs11">module Types
+
+from LiterateUtils</div>
+<div class="fsdocs-tip" id="fs12">namespace Prelude</div>
+<div class="fsdocs-tip" id="fs13">module GraphVisualization
+
+from Prelude</div>
+<div class="fsdocs-tip" id="fs14">val setLatex: unit -&gt; unit</div>
+<div class="fsdocs-tip" id="fs15">type PersistentVector&lt;&#39;T&gt; = FSharpx.Collections.PersistentVector&lt;&#39;T&gt;</div>
+<div class="fsdocs-tip" id="fs16">&#39;T</div>
+<div class="fsdocs-tip" id="fs17">namespace FSharpx</div>
+<div class="fsdocs-tip" id="fs18">namespace FSharpx.Collections</div>
+<div class="fsdocs-tip" id="fs19">Multiple items<br>module PersistentVector
+
+from FSharpx.Collections<br><em>&lt;summary&gt;
+ Defines functions which allow to access and manipulate PersistentVectors.
+&lt;/summary&gt;</em><br><br>——————————<br>type PersistentVector&lt;&#39;T&gt; =
+  interface IReadOnlyCollection&lt;&#39;T&gt;
+  interface IEnumerable&lt;&#39;T&gt;
+  interface IEnumerable
+  member Conj: &#39;T -&gt; PersistentVector&lt;&#39;T&gt;
+  member Rev: unit -&gt; PersistentVector&lt;&#39;T&gt;
+  member TryUpdate: int * &#39;T -&gt; PersistentVector&lt;&#39;T&gt; option
+  member Update: int * &#39;T -&gt; PersistentVector&lt;&#39;T&gt;
+  static member Empty: unit -&gt; PersistentVector&lt;&#39;T&gt;
+  member Initial: PersistentVector&lt;&#39;T&gt;
+  member IsEmpty: bool
+  ...<br><em>&lt;summary&gt;
+ PersistentVector is an ordered linear structure implementing the inverse of the List signature,
+ (last, initial, conj) in place of (head, tail, cons). Length is O(1). Indexed lookup or update
+ (returning a new immutable instance of Vector) of any element is O(log32n), which is close enough
+ to O(1) as to make no practical difference: a PersistentVector containing 4 billion items can
+ lookup or update any item in at most 7 steps.
+ Ordering is by insertion history. The original idea can be found in [Clojure](http://clojure.org/data_structures).
+&lt;/summary&gt;</em></div>
+<div class="fsdocs-tip" id="fs20">val xu: Expression</div>
+<div class="fsdocs-tip" id="fs21">val V: (string -&gt; Expression)</div>
+<div class="fsdocs-tip" id="fs22">val r: Expression</div>
+<div class="fsdocs-tip" id="fs23">val Vrl: Expression</div>
+<div class="fsdocs-tip" id="fs24">val check: label: string -&gt; condition: bool -&gt; unit</div>
+<div class="fsdocs-tip" id="fs25">val label: string</div>
+<div class="fsdocs-tip" id="fs26">val condition: bool</div>
+<div class="fsdocs-tip" id="fs27">val printfn: format: Printf.TextWriterFormat&lt;&#39;T&gt; -&gt; &#39;T</div>
+<div class="fsdocs-tip" id="fs28">val failwithf: format: Printf.StringFormat&lt;&#39;T,&#39;Result&gt; -&gt; &#39;T</div>
+<div class="fsdocs-tip" id="fs29">val minOver: action: Expression -&gt; fx: Expression -&gt; Expression</div>
+<div class="fsdocs-tip" id="fs30">val action: Expression</div>
+<div class="fsdocs-tip" id="fs31">Multiple items<br>module Expression
+
+from MathNet.Symbolics.Core<br><br>——————————<br>type Expression =
+  | Number of BigRational
+  | IntervalF of Interval
+  | Interval of Expression * Expression
+  | Approximation of Approximation
+  | Identifier of Symbol
+  | Constant of Constant
+  | Sum of Expression list
+  | Product of Expression list
+  | Power of Expression * Expression
+  | Function of Function * Expression
+  ...
+  member Equals: Expression * IEqualityComparer -&gt; bool
+  static member ( * ) : x: Expression * y: Expression -&gt; Expression + 6 overloads
+  static member (+) : x: Expression * y: Expression -&gt; Expression + 6 overloads
+  static member (-) : x: Expression * y: Expression -&gt; Expression + 6 overloads
+  static member (/) : x: Expression * y: Expression -&gt; Expression + 6 overloads
+  static member Abs: x: Expression -&gt; Expression
+  static member AiryAi: x: Expression -&gt; Expression
+  static member AiryAiPrime: x: Expression -&gt; Expression
+  static member AiryBi: x: Expression -&gt; Expression
+  static member AiryBiPrime: x: Expression -&gt; Expression
+  ...</div>
+<div class="fsdocs-tip" id="fs32">val fx: Expression</div>
+<div class="fsdocs-tip" id="fs33">union case Expression.FunctionN: Function * Expression list -&gt; Expression</div>
+<div class="fsdocs-tip" id="fs34">Multiple items<br>union case Expression.Function: Function * Expression -&gt; Expression<br><br>——————————<br>type Function =
+  | Abs
+  | Ln
+  | Log
+  | Exp
+  | Sin
+  | Cos
+  | Tan
+  | Csc
+  | Sec
+  | Cot
+  ...
+  member Equals: Function * IEqualityComparer -&gt; bool
+  member IsAbs: bool
+  member IsAcos: bool
+  member IsAcosh: bool
+  member IsAcot: bool
+  member IsAcoth: bool
+  member IsAcsc: bool
+  member IsAcsch: bool
+  member IsAiryAi: bool
+  member IsAiryAiPrime: bool
+  ...</div>
+<div class="fsdocs-tip" id="fs35">union case Function.Func: Function</div>
+<div class="fsdocs-tip" id="fs36">val map: f: (&#39;T -&gt; &#39;W -&gt; &#39;R) -&gt; paths: GenericProbabilitySpace&lt;&#39;T,&#39;W&gt; -&gt; &#39;R list (requires member Zero and member One and member (+) and member ( * ))</div>
+<div class="fsdocs-tip" id="fs37">&#39;W</div>
+<div class="fsdocs-tip" id="fs38">&#39;R</div>
+<div class="fsdocs-tip" id="fs39">type Semiring&lt;&#39;W (requires member Zero and member One and member (+) and member ( * ))&gt; = &#39;W</div>
+<div class="fsdocs-tip" id="fs40">val f: (&#39;T -&gt; &#39;W -&gt; &#39;R) (requires member Zero and member One and member (+) and member ( * ))</div>
+<div class="fsdocs-tip" id="fs41">val paths: GenericProbabilitySpace&lt;&#39;T,&#39;W&gt; (requires member Zero and member One and member (+) and member ( * ))</div>
+<div class="fsdocs-tip" id="fs42">Multiple items<br>module GenericProbabilitySpace
+
+from Hansei.Generic.Prob<br><br>——————————<br>type GenericProbabilitySpace&lt;&#39;T,&#39;W (requires member Zero and member One and member (+) and member ( * ))&gt; = (GenericWeightedTree&lt;&#39;T,&#39;W&gt; * &#39;W) list</div>
+<div class="fsdocs-tip" id="fs43">type &#39;T list = List&lt;&#39;T&gt;</div>
+<div class="fsdocs-tip" id="fs44">Multiple items<br>module List
+
+from MathNet.Symbolics.Utils<br><br>——————————<br>module List
+
+from Microsoft.FSharp.Collections<br><br>——————————<br>type List&lt;&#39;T&gt; =
+  | op_Nil
+  | op_ColonColon of Head: &#39;T * Tail: &#39;T list
+  interface IReadOnlyList&lt;&#39;T&gt;
+  interface IReadOnlyCollection&lt;&#39;T&gt;
+  interface IEnumerable
+  interface IEnumerable&lt;&#39;T&gt;
+  member Equals: List&lt;&#39;T&gt; * IEqualityComparer -&gt; bool
+  member GetReverseIndex: rank: int * offset: int -&gt; int
+  member GetSlice: startIndex: int option * endIndex: int option -&gt; &#39;T list
+  static member Cons: head: &#39;T * tail: &#39;T list -&gt; &#39;T list
+  member Head: &#39;T
+  member IsEmpty: bool
+  ...</div>
+<div class="fsdocs-tip" id="fs45">val map: mapping: (&#39;T -&gt; &#39;U) -&gt; list: &#39;T list -&gt; &#39;U list</div>
+<div class="fsdocs-tip" id="fs46">Multiple items<br>union case GenericWeightedTree.Value: &#39;T -&gt; GenericWeightedTree&lt;&#39;T,&#39;W&gt;<br><br>——————————<br>module Value
+
+from MathNet.Symbolics<br><br>——————————<br>type Value =
+  | Number of BigRational
+  | Approximation of Approximation
+  | ComplexInfinity
+  | PositiveInfinity
+  | NegativeInfinity
+  | IntervalF of Interval
+  | Undefined
+  member Equals: Value * IEqualityComparer -&gt; bool
+  member IsApproximation: bool
+  member IsComplexInfinity: bool
+  member IsIntervalF: bool
+  member IsNegativeInfinity: bool
+  member IsNumber: bool
+  member IsPositiveInfinity: bool
+  member IsUndefined: bool</div>
+<div class="fsdocs-tip" id="fs47">val value: &#39;T</div>
+<div class="fsdocs-tip" id="fs48">val weight: &#39;W (requires member Zero and member One and member (+) and member ( * ))</div>
+<div class="fsdocs-tip" id="fs49">union case GenericWeightedTree.ContinuedSubTree: Hansei.Utils.Memo&lt;GenericProbabilitySpace&lt;&#39;T,&#39;W&gt;&gt; -&gt; GenericWeightedTree&lt;&#39;T,&#39;W&gt;</div>
+<div class="fsdocs-tip" id="fs50">val failwith: message: string -&gt; &#39;T</div>
+<div class="fsdocs-tip" id="fs51">val expectedValue: computation: GenericProbabilitySpace&lt;&#39;a,&#39;b&gt; -&gt; &#39;c (requires equality and member ( * ) and member Zero and member One and member (+) and member ( * ) and member (+) and member Zero)</div>
+<div class="fsdocs-tip" id="fs52">val computation: GenericProbabilitySpace&lt;&#39;a,&#39;b&gt; (requires equality and member ( * ) and member Zero and member One and member (+) and member ( * ) and member (+) and member Zero)</div>
+<div class="fsdocs-tip" id="fs53">val explore: maxdepth: int option -&gt; choices: GenericProbabilitySpace&lt;&#39;T,&#39;W&gt; -&gt; GenericProbabilitySpace&lt;&#39;T,&#39;W&gt; (requires equality and member Zero and member One and member (+) and member ( * ))</div>
+<div class="fsdocs-tip" id="fs54">union case Option.None: Option&lt;&#39;T&gt;</div>
+<div class="fsdocs-tip" id="fs55">val value: &#39;a (requires equality and member ( * ) and member Zero and member One and member (+) and member ( * ) and member (+) and member Zero)</div>
+<div class="fsdocs-tip" id="fs56">val weight: &#39;b (requires member Zero and member One and member (+) and member ( * ) and member ( * ) and equality and member (+) and member Zero)</div>
+<div class="fsdocs-tip" id="fs57">val sum: list: &#39;T list -&gt; &#39;T (requires member (+) and member Zero)</div>
+<div class="fsdocs-tip" id="fs58">val store: key: &#39;a -&gt; value: &#39;b -&gt; table: Map&lt;&#39;a,&#39;b&gt; -&gt; Map&lt;&#39;a,&#39;b&gt; (requires comparison)</div>
+<div class="fsdocs-tip" id="fs59">val key: &#39;a (requires comparison)</div>
+<div class="fsdocs-tip" id="fs60">val value: &#39;b</div>
+<div class="fsdocs-tip" id="fs61">val table: Map&lt;&#39;a,&#39;b&gt; (requires comparison)</div>
+<div class="fsdocs-tip" id="fs62">Multiple items<br>module Map
+
+from Microsoft.FSharp.Collections<br><br>——————————<br>type Map&lt;&#39;Key,&#39;Value (requires comparison)&gt; =
+  interface IReadOnlyDictionary&lt;&#39;Key,&#39;Value&gt;
+  interface IReadOnlyCollection&lt;KeyValuePair&lt;&#39;Key,&#39;Value&gt;&gt;
+  interface IEnumerable
+  interface IStructuralEquatable
+  interface IComparable
+  interface IEnumerable&lt;KeyValuePair&lt;&#39;Key,&#39;Value&gt;&gt;
+  interface ICollection&lt;KeyValuePair&lt;&#39;Key,&#39;Value&gt;&gt;
+  interface IDictionary&lt;&#39;Key,&#39;Value&gt;
+  new: elements: (&#39;Key * &#39;Value) seq -&gt; Map&lt;&#39;Key,&#39;Value&gt;
+  member Add: key: &#39;Key * value: &#39;Value -&gt; Map&lt;&#39;Key,&#39;Value&gt;
+  ...<br><br>——————————<br>new: elements: (&#39;Key * &#39;Value) seq -&gt; Map&lt;&#39;Key,&#39;Value&gt;</div>
+<div class="fsdocs-tip" id="fs63">val add: key: &#39;Key -&gt; value: &#39;T -&gt; table: Map&lt;&#39;Key,&#39;T&gt; -&gt; Map&lt;&#39;Key,&#39;T&gt; (requires comparison)</div>
+<div class="fsdocs-tip" id="fs64">val start: key: &#39;a -&gt; value: &#39;b -&gt; Map&lt;&#39;a,&#39;b&gt; (requires comparison)</div>
+<div class="fsdocs-tip" id="fs65">val x: Expression</div>
+<div class="fsdocs-tip" id="fs66">val t: Expression</div>
+<div class="fsdocs-tip" id="fs67">val a: Expression</div>
+<div class="fsdocs-tip" id="fs68">val J: Expression</div>
+<div class="fsdocs-tip" id="fs69">val R: Expression</div>
+<div class="fsdocs-tip" id="fs70">val u: Expression</div>
+<div class="fsdocs-tip" id="fs71">val C: Expression</div>
+<div class="fsdocs-tip" id="fs72">val x0: Expression</div>
+<div class="fsdocs-tip" id="fs73">val probcn: n: string -&gt; x: Expression -&gt; theta: Expression -&gt; Expression</div>
+<div class="fsdocs-tip" id="fs74">val T: Expression</div>
+<div class="fsdocs-tip" id="fs75">val G: Expression</div>
+<div class="fsdocs-tip" id="fs76">property Vars.tau: Expression with get</div>
+<div class="fsdocs-tip" id="fs77">val summation: var: Expression -&gt; start: Expression -&gt; stop: Expression -&gt; fx: Expression -&gt; Expression</div>
+<div class="fsdocs-tip" id="fs78">val expectation: distr: Expression -&gt; x: Expression -&gt; Expression</div>
+<div class="fsdocs-tip" id="fs79">union case TraceExplain.Instr: (&#39;a -&gt; &#39;a) * string -&gt; TraceExplain&lt;&#39;a&gt;</div>
+<div class="fsdocs-tip" id="fs80">val y: Expression</div>
+<div class="fsdocs-tip" id="fs81">val i: Expression</div>
+<div class="fsdocs-tip" id="fs82">val n: Expression</div>
+<div class="fsdocs-tip" id="fs83">val expressionTrace: (Expression -&gt; TraceExplain&lt;Expression&gt; list -&gt; Expression * StepTrace)</div>
+<div class="fsdocs-tip" id="fs84">Multiple items<br>val float: value: &#39;T -&gt; float (requires member op_Explicit)<br><br>——————————<br>type float = System.Double<br><br>——————————<br>type float&lt;&#39;Measure&gt; =
+  float</div>
+<div class="fsdocs-tip" id="fs85">union case TropicalCost.Cost: float -&gt; TropicalCost</div>
+<div class="fsdocs-tip" id="fs86">val a: float</div>
+<div class="fsdocs-tip" id="fs87">val b: float</div>
+<div class="fsdocs-tip" id="fs88">val min: e1: &#39;T -&gt; e2: &#39;T -&gt; &#39;T (requires comparison)</div>
+<div class="fsdocs-tip" id="fs89">namespace System</div>
+<div class="fsdocs-tip" id="fs90">[&lt;Struct&gt;]
+type Double =
+  member CompareTo: value: float -&gt; int + 1 overload
+  member Equals: obj: float -&gt; bool + 1 overload
+  member GetHashCode: unit -&gt; int
+  member GetTypeCode: unit -&gt; TypeCode
+  member ToString: unit -&gt; string + 3 overloads
+  member TryFormat: utf8Destination: Span&lt;byte&gt; * bytesWritten: byref&lt;int&gt; * ?format: ReadOnlySpan&lt;char&gt; * ?provider: IFormatProvider -&gt; bool + 1 overload
+  static member (&lt;) : left: float * right: float -&gt; bool
+  static member (&lt;=) : left: float * right: float -&gt; bool
+  static member (&lt;&gt;) : left: float * right: float -&gt; bool
+  static member (=) : left: float * right: float -&gt; bool
+  ...<br><em>&lt;summary&gt;Represents a double-precision floating-point number.&lt;/summary&gt;</em></div>
+<div class="fsdocs-tip" id="fs91">field System.Double.PositiveInfinity: float = Infinity<br><em>&lt;summary&gt;Represents positive infinity. This field is constant.&lt;/summary&gt;</em></div>
+<div class="fsdocs-tip" id="fs92">val tropicalCost: TropicalCost -&gt; float</div>
+<div class="fsdocs-tip" id="fs93">val x: float</div>
+<div class="fsdocs-tip" id="fs94">val showTropicalPaths: paths: GenericProbabilitySpace&lt;string,TropicalCost&gt; -&gt; Equation list</div>
+<div class="fsdocs-tip" id="fs95">val paths: GenericProbabilitySpace&lt;string,TropicalCost&gt;</div>
+<div class="fsdocs-tip" id="fs96">Multiple items<br>val string: value: &#39;T -&gt; string<br><br>——————————<br>type string = System.String</div>
+<div class="fsdocs-tip" id="fs97">type TropicalCost =
+  | Cost of float
+  static member ( * ) : TropicalCost * TropicalCost -&gt; TropicalCost
+  static member (+) : TropicalCost * TropicalCost -&gt; TropicalCost
+  static member One: TropicalCost
+  static member Zero: TropicalCost</div>
+<div class="fsdocs-tip" id="fs98">module WeightedPaths
+
+from Control-as-inference</div>
+<div class="fsdocs-tip" id="fs99">val state: string</div>
+<div class="fsdocs-tip" id="fs100">val weight: TropicalCost</div>
+<div class="fsdocs-tip" id="fs101">val sortBy: projection: (&#39;T -&gt; &#39;Key) -&gt; list: &#39;T list -&gt; &#39;T list (requires comparison)</div>
+<div class="fsdocs-tip" id="fs102">val fst: tuple: (&#39;T1 * &#39;T2) -&gt; &#39;T1</div>
+<div class="fsdocs-tip" id="fs103">val cost: float</div>
+<div class="fsdocs-tip" id="fs104">static member Expression.FromInt32: x: int -&gt; Expression</div>
+<div class="fsdocs-tip" id="fs105">Multiple items<br>val int: value: &#39;T -&gt; int (requires member op_Explicit)<br><br>——————————<br>type int = int32<br><br>——————————<br>type int&lt;&#39;Measure&gt; =
+  int</div>
+<div class="fsdocs-tip" id="fs106">val tropical: ws: (&#39;T * TropicalCost) list -&gt; GenericProbabilitySpace&lt;&#39;T,TropicalCost&gt;</div>
+<div class="fsdocs-tip" id="fs107">val ws: (&#39;T * TropicalCost) list</div>
+<div class="fsdocs-tip" id="fs108">val distribution: weightedlist: (&#39;T * &#39;W) list -&gt; GenericProbabilitySpace&lt;&#39;T,&#39;W&gt; (requires member Zero and member One and member (+) and member ( * ))</div>
+<div class="fsdocs-tip" id="fs109">val tinyControlPath: (GenericWeightedTree&lt;string,TropicalCost&gt; * TropicalCost) list</div>
+<div class="fsdocs-tip" id="fs110">val dist: GenericProbabilitySpaceBuilder</div>
+<div class="fsdocs-tip" id="fs111">val firstStep: string</div>
+<div class="fsdocs-tip" id="fs112">val fail: unit -&gt; GenericProbabilitySpace&lt;&#39;a,&#39;b&gt; (requires member Zero and member One and member (+) and member ( * ))</div>
+<div class="fsdocs-tip" id="fs113">type Transition =
+  {
+    Action: string
+    NextState: string
+  }</div>
+<div class="fsdocs-tip" id="fs114">val terminalSuffix: GenericProbabilitySpace&lt;PersistentVector&lt;string&gt;,TropicalCost&gt;</div>
+<div class="fsdocs-tip" id="fs115">Multiple items<br>module PersistentVector
+
+from FSharpx.Collections<br><em>&lt;summary&gt;
+ Defines functions which allow to access and manipulate PersistentVectors.
+&lt;/summary&gt;</em><br><br>——————————<br>type PersistentVector&lt;&#39;T&gt; = FSharpx.Collections.PersistentVector&lt;&#39;T&gt;</div>
+<div class="fsdocs-tip" id="fs116">val empty&lt;&#39;T&gt; : FSharpx.Collections.PersistentVector&lt;&#39;T&gt;<br><em>&lt;summary&gt;
+ O(1). Returns vector of no elements.
+&lt;/summary&gt;</em></div>
+<div class="fsdocs-tip" id="fs117">val statesIndex: _arg1: int -&gt; string list</div>
+<div class="fsdocs-tip" id="fs118">val stateTime: state: string -&gt; time: int -&gt; string</div>
+<div class="fsdocs-tip" id="fs119">val time: int</div>
+<div class="fsdocs-tip" id="fs120">val sprintf: format: Printf.StringFormat&lt;&#39;T&gt; -&gt; &#39;T</div>
+<div class="fsdocs-tip" id="fs121">val remember: action: &#39;a -&gt; suffix: FSharpx.Collections.PersistentVector&lt;&#39;a&gt; -&gt; FSharpx.Collections.PersistentVector&lt;&#39;a&gt;</div>
+<div class="fsdocs-tip" id="fs122">val action: &#39;a</div>
+<div class="fsdocs-tip" id="fs123">val suffix: FSharpx.Collections.PersistentVector&lt;&#39;a&gt;</div>
+<div class="fsdocs-tip" id="fs124">val append: FSharpx.Collections.PersistentVector&lt;&#39;T&gt; -&gt; FSharpx.Collections.PersistentVector&lt;&#39;T&gt; -&gt; FSharpx.Collections.PersistentVector&lt;&#39;T&gt;<br><em>&lt;summary&gt;
+ O(n). Returns a new vector with the elements of the second vector added at the end.
+&lt;/summary&gt;</em></div>
+<div class="fsdocs-tip" id="fs125">val singleton: &#39;T -&gt; FSharpx.Collections.PersistentVector&lt;&#39;T&gt;<br><em>&lt;summary&gt;
+ O(1). Returns a new vector of one element.
+&lt;/summary&gt;</em></div>
+<div class="fsdocs-tip" id="fs126">val transitionTable: state: string -&gt; time: int -&gt; GenericProbabilitySpace&lt;Transition,TropicalCost&gt;</div>
+<div class="fsdocs-tip" id="fs127">val reuse: table: Map&lt;string,&#39;a&gt; -&gt; state: string -&gt; time: int -&gt; &#39;a</div>
+<div class="fsdocs-tip" id="fs128">val table: Map&lt;string,&#39;a&gt;</div>
+<div class="fsdocs-tip" id="fs129">val find: key: &#39;Key -&gt; table: Map&lt;&#39;Key,&#39;T&gt; -&gt; &#39;T (requires comparison)</div>
+<div class="fsdocs-tip" id="fs130">val buildSuffixTable: terminalState: string -&gt; horizon: int -&gt; statesAt: (int -&gt; string list) -&gt; actionsFrom: (string -&gt; int -&gt; GenericProbabilitySpace&lt;Transition,TropicalCost&gt;) -&gt; Map&lt;string,GenericProbabilitySpace&lt;FSharpx.Collections.PersistentVector&lt;string&gt;,TropicalCost&gt;&gt;</div>
+<div class="fsdocs-tip" id="fs131">val terminalState: string</div>
+<div class="fsdocs-tip" id="fs132">val horizon: int</div>
+<div class="fsdocs-tip" id="fs133">val statesAt: (int -&gt; string list)</div>
+<div class="fsdocs-tip" id="fs134">val actionsFrom: (string -&gt; int -&gt; GenericProbabilitySpace&lt;Transition,TropicalCost&gt;)</div>
+<div class="fsdocs-tip" id="fs135">val addState: time: int -&gt; table: Map&lt;string,GenericProbabilitySpace&lt;FSharpx.Collections.PersistentVector&lt;string&gt;,TropicalCost&gt;&gt; -&gt; state: string -&gt; Map&lt;string,(GenericWeightedTree&lt;FSharpx.Collections.PersistentVector&lt;string&gt;,TropicalCost&gt; * TropicalCost) list&gt;</div>
+<div class="fsdocs-tip" id="fs136">val table: Map&lt;string,GenericProbabilitySpace&lt;FSharpx.Collections.PersistentVector&lt;string&gt;,TropicalCost&gt;&gt;</div>
+<div class="fsdocs-tip" id="fs137">val future: (GenericWeightedTree&lt;FSharpx.Collections.PersistentVector&lt;string&gt;,TropicalCost&gt; * TropicalCost) list</div>
+<div class="fsdocs-tip" id="fs138">val transition: Transition</div>
+<div class="fsdocs-tip" id="fs139">val suffix: FSharpx.Collections.PersistentVector&lt;string&gt;</div>
+<div class="fsdocs-tip" id="fs140">Transition.NextState: string</div>
+<div class="fsdocs-tip" id="fs141">Transition.Action: string</div>
+<div class="fsdocs-tip" id="fs142">val addTime: table: Map&lt;string,GenericProbabilitySpace&lt;FSharpx.Collections.PersistentVector&lt;string&gt;,TropicalCost&gt;&gt; -&gt; time: int -&gt; Map&lt;string,GenericProbabilitySpace&lt;FSharpx.Collections.PersistentVector&lt;string&gt;,TropicalCost&gt;&gt;</div>
+<div class="fsdocs-tip" id="fs143">val fold&lt;&#39;T,&#39;State&gt; : folder: (&#39;State -&gt; &#39;T -&gt; &#39;State) -&gt; state: &#39;State -&gt; list: &#39;T list -&gt; &#39;State</div>
+<div class="fsdocs-tip" id="fs144">val sharedSuffixTable: Map&lt;string,GenericProbabilitySpace&lt;FSharpx.Collections.PersistentVector&lt;string&gt;,TropicalCost&gt;&gt;</div>
+<div class="fsdocs-tip" id="fs145">val pathLabel: path: PersistentVector&lt;string&gt; -&gt; string</div>
+<div class="fsdocs-tip" id="fs146">val path: PersistentVector&lt;string&gt;</div>
+<div class="fsdocs-tip" id="fs147">val toSeq: FSharpx.Collections.PersistentVector&lt;&#39;T&gt; -&gt; &#39;T seq<br><em>&lt;summary&gt;
+ O(n). Views the given vector as a sequence.
+&lt;/summary&gt;</em></div>
+<div class="fsdocs-tip" id="fs148">module String
+
+from Microsoft.FSharp.Core</div>
+<div class="fsdocs-tip" id="fs149">val concat: sep: string -&gt; strings: string seq -&gt; string</div>
+<div class="fsdocs-tip" id="fs150">val showBellmanizedPaths: paths: GenericProbabilitySpace&lt;PersistentVector&lt;string&gt;,TropicalCost&gt; -&gt; Equation list</div>
+<div class="fsdocs-tip" id="fs151">val paths: GenericProbabilitySpace&lt;PersistentVector&lt;string&gt;,TropicalCost&gt;</div>
+<div class="fsdocs-tip" id="fs152">val path: string</div>
+<div class="fsdocs-tip" id="fs153">val bellmanizedTinyPaths: GenericProbabilitySpace&lt;FSharpx.Collections.PersistentVector&lt;string&gt;,TropicalCost&gt;</div>
+<div class="fsdocs-tip" id="fs154">union case Function.Probability: Function</div>
+<div class="fsdocs-tip" id="fs155">Multiple items<br>union case Function.Probability: Function<br><br>——————————<br>&#39;Probability</div>
+<div class="fsdocs-tip" id="fs156">Multiple items<br>union case TropicalCost.Cost: float -&gt; TropicalCost<br><br>——————————<br>&#39;Cost</div>
+<div class="fsdocs-tip" id="fs157">val left: BellmanStep&lt;&#39;a,&#39;b&gt;</div>
+<div class="fsdocs-tip" id="fs158">val right: BellmanStep&lt;&#39;a,&#39;b&gt;</div>
+<div class="fsdocs-tip" id="fs159">union case BellmanStep.NoStep: BellmanStep&lt;&#39;Probability,&#39;Cost&gt;</div>
+<div class="fsdocs-tip" id="fs160">val step: BellmanStep&lt;&#39;a,&#39;b&gt;</div>
+<div class="fsdocs-tip" id="fs161">union case BellmanStep.ControlStep: BellmanStep&lt;&#39;Probability,&#39;Cost&gt;</div>
+<div class="fsdocs-tip" id="fs162">val nextStates: string list</div>
+<div class="fsdocs-tip" id="fs163">val transitionProbability: control: string -&gt; nextState: string -&gt; Expression</div>
+<div class="fsdocs-tip" id="fs164">val control: string</div>
+<div class="fsdocs-tip" id="fs165">val nextState: string</div>
+<div class="fsdocs-tip" id="fs166">val p: Expression</div>
+<div class="fsdocs-tip" id="fs167">val stageCost: control: string -&gt; nextState: string -&gt; Expression</div>
+<div class="fsdocs-tip" id="fs168">val costToGo: nextState: string -&gt; Expression</div>
+<div class="fsdocs-tip" id="fs169">val expectedControlCostExpression: control: string -&gt; Expression</div>
+<div class="fsdocs-tip" id="fs170">val outcome: control: string -&gt; nextState: string -&gt; BellmanStep&lt;Expression,Expression&gt;</div>
+<div class="fsdocs-tip" id="fs171">union case BellmanStep.Outcome: probability: &#39;Probability * cost: &#39;Cost -&gt; BellmanStep&lt;&#39;Probability,&#39;Cost&gt;</div>
+<div class="fsdocs-tip" id="fs172">val controlCostVisual: (string list * BellmanStep&lt;Expression,Expression&gt; list) list</div>
+<div class="fsdocs-tip" id="fs173">module VisualProb
+
+from Hansei.Generic.Prob</div>
+<div class="fsdocs-tip" id="fs174">val paths: VisualProb.PathBuilder</div>
+<div class="fsdocs-tip" id="fs175">val weighted: items: (&#39;a * &#39;b) list -&gt; (&#39;a * &#39;b list) list</div>
+<div class="fsdocs-tip" id="fs176">val fail: unit -&gt; &#39;a list</div>
+<div class="fsdocs-tip" id="fs177">val expectedControlCostSum: control: string -&gt; Expression</div>
+<div class="fsdocs-tip" id="fs178">val sumBy: projection: (&#39;T -&gt; &#39;U) -&gt; list: &#39;T list -&gt; &#39;U (requires member (+) and member Zero)</div>
+<div class="fsdocs-tip" id="fs179">val coastTraceValues: (Expression * Expression) list</div>
+<div class="fsdocs-tip" id="fs180">val coastExpectedCostExpanded: Expression</div>
+<div class="fsdocs-tip" id="fs181">val coastExpectedCostSubstituted: Expression</div>
+<div class="fsdocs-tip" id="fs182">val replaceNoSimplify: expressionsToFind: (Expression * Expression) list -&gt; formula: Expression -&gt; Expression</div>
+<div class="fsdocs-tip" id="fs183">val coastExpectedCostTrace: Equation list</div>
+<div class="fsdocs-tip" id="fs184">val simplify: e: Expression -&gt; Expression</div>
+<div class="fsdocs-tip" id="fs185">val coastExpectationCE: (GenericWeightedTree&lt;Expression,Expression&gt; * Expression) list</div>
+<div class="fsdocs-tip" id="fs186">val branchCost: Expression</div>
+<div class="fsdocs-tip" id="fs187">val coastExpectedCostFromCE: Expression</div>
+<div class="fsdocs-tip" id="fs188">val bellmanStepLabel: _arg1: BellmanStep&lt;Expression,Expression&gt; -&gt; string</div>
+<div class="fsdocs-tip" id="fs189">val probability: Expression</div>
+<div class="fsdocs-tip" id="fs190">val cost: Expression</div>
+<div class="fsdocs-tip" id="fs191">val fmt: e: Expression -&gt; string</div>
+<div class="fsdocs-tip" id="fs192">val controlCostGraph: Prelude.SimpleDirectedGraphs.DirectedMultiGraph&lt;string,(BellmanStep&lt;Expression,Expression&gt; * BellmanStep&lt;Expression,Expression&gt;)&gt;</div>
+<div class="fsdocs-tip" id="fs193">Multiple items<br>type GraphBuilder =
+  new: unit -&gt; GraphBuilder
+  static member Render: paths: (&#39;a list * &#39;b list) seq * zero: &#39;b * ?MergeNodes: bool * ?TrackHistory: bool * ?SoleLast: bool * ?tostring: (&#39;a -&gt; string) * ?normalizeJoint: bool * ?keepJointProbOnSameSide: bool -&gt; DirectedMultiGraph&lt;string,(&#39;b * &#39;b)&gt; (requires member (+) and member Zero and member (/) and member ( * ) and equality)
+  static member RenderPaths: paths: (&#39;a list * &#39;b list) seq * zero: &#39;b * ?MergeNodes: bool * ?TrackHistory: bool * ?SoleLast: bool * ?tostring: (&#39;a -&gt; string) * ?normalizeJoint: bool * ?keepJointProbOnSameSide: bool -&gt; DirectedMultiGraph&lt;string,(&#39;b * &#39;b)&gt; (requires member (+) and member Zero and member (/) and member ( * ) and equality)
+  static member render: paths: (&#39;a list * &#39;b list) seq * zero: &#39;b * ?TrackHistory: bool * ?SoleLast: bool * ?tostring: (&#39;a -&gt; string) * ?keepJointProbOnSameSide: bool -&gt; DirectedMultiGraph&lt;string,(&#39;b * &#39;b)&gt; (requires member ( * ) and equality)
+  static member renderNormalized: paths: (&#39;a list * &#39;b list) seq * zero: &#39;b * ?MergeNodes: bool * ?TrackHistory: bool * ?SoleLast: bool * ?tostring: (&#39;a -&gt; string) * ?keepJointProbOnSameSide: bool -&gt; DirectedMultiGraph&lt;string,(&#39;b * &#39;b)&gt; (requires member ( * ) and member (/) and member Zero and member (+) and equality)<br><br>——————————<br>new: unit -&gt; VisualProb.GraphBuilder</div>
+<div class="fsdocs-tip" id="fs194">static member VisualProb.GraphBuilder.render: paths: (&#39;a list * &#39;b list) seq * zero: &#39;b * ?TrackHistory: bool * ?SoleLast: bool * ?tostring: (&#39;a -&gt; string) * ?keepJointProbOnSameSide: bool -&gt; Prelude.SimpleDirectedGraphs.DirectedMultiGraph&lt;string,(&#39;b * &#39;b)&gt; (requires member ( * ) and equality)</div>
+<div class="fsdocs-tip" id="fs195">val controlCostGraphDisplay: OutputType</div>
+<div class="fsdocs-tip" id="fs196">Multiple items<br>type DagreRenderer =
+  new: unit -&gt; DagreRenderer
+  static member DrawGraph: g: IGraph&lt;&#39;a&gt; * svgid: string * ?maxwidth: int * ?height: int * ?canvaswidth: int * ?canvasheight: int * ?isleftright: bool * ?maxstrlen: int * ?nodetostr: (&#39;a -&gt; string) * ?lenfix: (string -&gt; string) * ?flexwidth: (&#39;a -&gt; int) * ?isHtmlLabel: bool -&gt; string
+  static member DrawWeightedGraph: g: IWeightedGraph&lt;&#39;a,&#39;b&gt; * svgid: string * ?maxwidth: int * ?height: int * ?canvaswidth: int * ?canvasheight: int * ?isleftright: bool * ?maxstrlen: int * ?weighttostr: (&#39;b -&gt; string) * ?nodetostr: (&#39;a -&gt; string) * ?lenfix: (string -&gt; string) * ?flexwidth: (&#39;a -&gt; int) * ?isHtmlLabel: bool -&gt; string<br><br>——————————<br>new: unit -&gt; DagreRenderer</div>
+<div class="fsdocs-tip" id="fs197">static member DagreRenderer.DrawWeightedGraph: g: Prelude.SimpleGraphs.IWeightedGraph&lt;&#39;a,&#39;b&gt; * svgid: string * ?maxwidth: int * ?height: int * ?canvaswidth: int * ?canvasheight: int * ?isleftright: bool * ?maxstrlen: int * ?weighttostr: (&#39;b -&gt; string) * ?nodetostr: (&#39;a -&gt; string) * ?lenfix: (string -&gt; string) * ?flexwidth: (&#39;a -&gt; int) * ?isHtmlLabel: bool -&gt; string</div>
+<div class="fsdocs-tip" id="fs198">val edgeLabel: BellmanStep&lt;Expression,Expression&gt;</div>
+<div class="fsdocs-tip" id="fs199">union case OutputType.Graph: string -&gt; OutputType</div>
+<div class="fsdocs-tip" id="fs200">val expectedValue: control: &#39;a -&gt; visualPaths: (&#39;a list * BellmanStep&lt;&#39;b,&#39;c&gt; list) list -&gt; &#39;d (requires equality and member ( * ) and member (+) and member Zero)</div>
+<div class="fsdocs-tip" id="fs201">val control: &#39;a (requires equality)</div>
+<div class="fsdocs-tip" id="fs202">val visualPaths: (&#39;a list * BellmanStep&lt;&#39;b,&#39;c&gt; list) list (requires equality and member ( * ) and member (+) and member Zero)</div>
+<div class="fsdocs-tip" id="fs203">val choose: chooser: (&#39;T -&gt; &#39;U option) -&gt; list: &#39;T list -&gt; &#39;U list</div>
+<div class="fsdocs-tip" id="fs204">val selectedControl: &#39;a (requires equality)</div>
+<div class="fsdocs-tip" id="fs205">val probability: &#39;b (requires member ( * ) and member (+) and member Zero)</div>
+<div class="fsdocs-tip" id="fs206">val cost: &#39;c (requires member ( * ) and member (+) and member Zero)</div>
+<div class="fsdocs-tip" id="fs207">union case Option.Some: Value: &#39;T -&gt; Option&lt;&#39;T&gt;</div>
+<div class="fsdocs-tip" id="fs208">val expectedControlCost: control: string -&gt; Expression</div>
+<div class="fsdocs-tip" id="fs209">module VisualBellman
+
+from Control-as-inference</div>
+<div class="fsdocs-tip" id="fs210">val expectedControlCostEquations: Equation list</div>
+<div class="fsdocs-tip" id="fs211">val products: var: Expression -&gt; start: Expression -&gt; stop: Expression -&gt; fx: Expression -&gt; Expression</div>
+<div class="fsdocs-tip" id="fs212">val expectedCostCheck: Expression</div>
+<div class="fsdocs-tip" id="fs213">val expectedCostEquationCheck: Equation</div>
+<div class="fsdocs-tip" id="fs214">val bellmanEquationCheck: Equation</div>
+<div class="fsdocs-tip" id="fs215">val freePathEquationCheck: Equation</div>
+<div class="fsdocs-tip" id="fs216">val tropicalPathCollapseCheck: Equation list</div>
+<div class="fsdocs-tip" id="fs217">val bellmanizedTinyPathCheck: Equation list</div>
+<div class="fsdocs-tip" id="fs218">val visualControlPathShapeCheck: int</div>
+<div class="fsdocs-tip" id="fs219">val length: list: &#39;T list -&gt; int</div>
+<div class="fsdocs-tip" id="fs220">val expectedControlEquationShapeCheck: Expression list</div>
+<div class="fsdocs-tip" id="fs221">val equation: Equation</div>
+<div class="fsdocs-tip" id="fs222">property Equation.Left: Expression with get</div>
+<div class="fsdocs-tip" id="fs223">val coastExpectedCostTraceCheck: Expression</div>
+<div class="fsdocs-tip" id="fs224">val last: list: &#39;T list -&gt; &#39;T</div>
+<div class="fsdocs-tip" id="fs225">val coastExpectedCostCECheck: Expression</div>
+<div class="fsdocs-tip" id="fs226">property Equation.Right: Expression with get</div>
+<div class="fsdocs-tip" id="fs227">member Map.ContainsKey: key: &#39;Key -&gt; bool</div>
+
+<h2>Referenced</h2>No References Linked to.</section></article></body>

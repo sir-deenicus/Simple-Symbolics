@@ -1,6 +1,7 @@
 ﻿open System
-open SimpleSymbolics.Parser
+open SimpleSymbolics.MathLang.Parser
 open System.Collections.Generic
+open SimpleSymbolics.MathLang.Eval
 
 let previousMsgs = ResizeArray([""])
 

@@ -19,6 +19,9 @@ let diceParams rollsUpper take nobonus
         let lower, upper = roll + bonus, roll * dice + bonus
         let average = (lower + upper) / 2
         match (lowerBound, upperBound, averageBound) with
+        | Some lb, Some ub, Some ab ->
+            do! guard (lower = lb && upper = ub && average = ab)
+            return (dice, roll, bonus, average, $"{roll}d{dice}+{bonus}")
         | Some lb, Some ub, _ -> 
             do! guard (lower = lb && upper = ub)
             return (dice, roll, bonus, average, $"{roll}d{dice}+{bonus}")
@@ -30,6 +33,12 @@ let diceParams rollsUpper take nobonus
             return (dice, roll, bonus, average, $"{roll}d{dice}+{bonus}")
         | _, _, Some ab -> 
             do! guard (average = ab)
+            return (dice, roll, bonus, average, $"{roll}d{dice}+{bonus}")
+        | _, Some ub, None ->
+            do! guard (upper = ub)
+            return (dice, roll, bonus, average, $"{roll}d{dice}+{bonus}")
+        | Some lb, None, None ->
+            do! guard (lower = lb)
             return (dice, roll, bonus, average, $"{roll}d{dice}+{bonus}")
         | _, _, _ -> return! fail()
     }
@@ -52,6 +61,11 @@ let (|AveragePattern|_|) (input: string) =
     else
         None
 
+let (|MinPattern|_|) (input: string) =
+    let m = Regex.Match(input, @"^min (\d+)$")
+    if m.Success then Some (int m.Groups.[1].Value)
+    else None
+
 let (|MinAveragePattern|_|) (input: string) =
     let m = Regex.Match(input, @"^(?:min (\d+), avg (\d+))|(?:avg (\d+), min (\d+))$")
     if m.Success then
@@ -61,6 +75,20 @@ let (|MinAveragePattern|_|) (input: string) =
     else
         None
 
+let (|MinMaxPattern|_|) (input: string) =
+    let m = Regex.Match(input, @"^(?:min (\d+), max (\d+))|(?:max (\d+), min (\d+))$")
+    if m.Success then
+        let minVal = if m.Groups.[1].Success then int m.Groups.[1].Value else int m.Groups.[4].Value
+        let maxVal = if m.Groups.[2].Success then int m.Groups.[2].Value else int m.Groups.[3].Value
+        Some (minVal, maxVal)
+    else
+        None
+
+let (|MaxPattern|_|) (input: string) =
+    let m = Regex.Match(input, @"^max (\d+)$")
+    if m.Success then Some (int m.Groups.[1].Value)
+    else None
+
 let (|MaxAveragePattern|_|) (input: string) =
     let m = Regex.Match(input, @"^(?:max (\d+), avg (\d+))|(?:avg (\d+), max (\d+))$")
     if m.Success then
@@ -69,15 +97,47 @@ let (|MaxAveragePattern|_|) (input: string) =
         Some (maxVal, avgVal)
     else
         None
+
+let (|MinMaxAveragePattern|_|) (input: string) =
+    let m = Regex.Match(input, @"^(?:min (\d+), max (\d+), avg (\d+))|(?:min (\d+), avg (\d+), max (\d+))|(?:max (\d+), min (\d+), avg (\d+))|(?:max (\d+), avg (\d+), min (\d+))|(?:avg (\d+), min (\d+), max (\d+))|(?:avg (\d+), max (\d+), min (\d+))$")
+    if m.Success then
+        let minVal =
+            if m.Groups.[1].Success then int m.Groups.[1].Value
+            elif m.Groups.[4].Success then int m.Groups.[4].Value
+            elif m.Groups.[8].Success then int m.Groups.[8].Value
+            elif m.Groups.[12].Success then int m.Groups.[12].Value
+            elif m.Groups.[14].Success then int m.Groups.[14].Value
+            else int m.Groups.[18].Value
+        let maxVal =
+            if m.Groups.[2].Success then int m.Groups.[2].Value
+            elif m.Groups.[6].Success then int m.Groups.[6].Value
+            elif m.Groups.[7].Success then int m.Groups.[7].Value
+            elif m.Groups.[15].Success then int m.Groups.[15].Value
+            elif m.Groups.[17].Success then int m.Groups.[17].Value
+            else int m.Groups.[11].Value
+        let avgVal =
+            if m.Groups.[3].Success then int m.Groups.[3].Value
+            elif m.Groups.[5].Success then int m.Groups.[5].Value
+            elif m.Groups.[9].Success then int m.Groups.[9].Value
+            elif m.Groups.[13].Success then int m.Groups.[13].Value
+            elif m.Groups.[16].Success then int m.Groups.[16].Value
+            else int m.Groups.[10].Value
+        Some (minVal, maxVal, avgVal)
+    else
+        None
         
 let parseDiceParamsInput (input: string) =
     match input with
+    | MinMaxAveragePattern (lb, ub, ab) -> (Some lb, Some ub, Some ab)
     | RangePattern (lb, ub) -> (Some lb, Some ub, None)
-    | AveragePattern avg -> (None, None, Some avg)
+    | MinMaxPattern (lb, ub) -> (Some lb, Some ub, None)
     | MinAveragePattern (lb, avg) -> (Some lb, None, Some avg)
     | MaxAveragePattern (ub, avg) -> (None, Some ub, Some avg)
+    | AveragePattern avg -> (None, None, Some avg)
+    | MinPattern lb -> (Some lb, None, None)
+    | MaxPattern ub -> (None, Some ub, None)
     | _ -> (None, None, None)
-        
+
 type DiceExpr =
     | Dice of int * int * int
     | Mult of DiceExpr * int
@@ -170,7 +230,10 @@ let statsQuery =
         printfn "Bounds: %A" bounds
         match diceParams None 20 false bounds with
         | [] -> failwith "No dice combination found"
-        | (dice,rolls,bonus,_,_)::_ -> Dice(rolls,dice,bonus))
+        | ((dice,rolls,bonus,_,_)::_) as res ->
+            res |> List.iter (fun (d, r, b, _, _) ->
+                printfn "%s" (DiceExpr.InfoString (Dice(r, d, b))))
+            Dice(rolls,dice,bonus))
 
 // Modify factor to include statsQuery
 let factor = parens <|> statsQuery <|> diceOrNumber 
@@ -198,8 +261,18 @@ let runParser input =
     | Failure(errorMsg, _, _) -> Result.Error errorMsg
 
 
-runParser "2d6 + \\s min 3, avg 5"  // Finds dice combo with range 3-8
+"max 8"
+|> parseDiceParamsInput
+|> diceParams None 20 false
+
+runParser "\\s max 8, avg 6"  
+
+runParser "2d6 + \\s min 3, avg 5"   
 |> Result.map (fun d -> d.Eval() |> DiceExpr.InfoString)
+
+runParser "\\s avg 60"   
+|> Result.map (fun d -> d.Eval() |> DiceExpr.InfoString)
+
 
 runParser "6d6" //Ok (Dice (2, 6))
 runParser "2d6*3" // Ok (Mult (Dice (2, 6), 3))

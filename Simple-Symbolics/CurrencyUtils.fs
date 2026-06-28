@@ -50,19 +50,19 @@ let checkCurrency eps c =
     | None -> nan
     | Some v -> v + eps
 
-//type WorldBankHelper() =
-//    let data = WorldBankData.GetDataContext()
-//    member t.Countries = data.Countries
+type WorldBankHelper() =
+   let data = WorldBankData.GetDataContext()
+   member t.Countries = data.Countries
 
-//let getGDPperCapita (c:WorldBankData.ServiceTypes.Country) =
-//    c.Indicators
-//        .``GDP per capita, PPP (current international $)`` 
-//        |> Seq.last
+let getGDPperCapita (c:WorldBankData.ServiceTypes.Country) =
+   c.Indicators
+       .``GDP per capita (current US$)``
+       |> Seq.last
 
-//let getGDPperCapitaPP (c:WorldBankData.ServiceTypes.Country) =
-//    c.Indicators
-//        .``GDP per capita, PPP (current international $)`` 
-//        |> Seq.last
+let getGDPperCapitaPP (c:WorldBankData.ServiceTypes.Country) =
+   c.Indicators
+       .``GDP per capita, PPP (current international $)`` 
+       |> Seq.last
 
 module Units =
     open Units
@@ -83,9 +83,27 @@ module Units =
         gbp <- setCurrency 8e-03 "GBP"
         eur <- setCurrency currencyFriction "EUR"
 
-    //let convertCurrencyWeightedByGDPPCPP (sourcecountry:WorldBankData.ServiceTypes.Country) (targetcountry:WorldBankData.ServiceTypes.Country) (s:Units) =
-    //    if s.Unit = usd.Unit then 
-    //        let _, gdpsource = getGDPperCapitaPP sourcecountry  
-    //        let _, gdptarget = getGDPperCapitaPP targetcountry 
-    //        s.Quantity/gdpsource * gdptarget * usd
-    //    else failwith "Not a currency"
+    /// Re-expresses a USD `amount` as the equivalent *share of average per-capita
+    /// output*, carried from `fromCountry`'s economic frame into `toCountry`'s:
+    ///
+    ///     amount * (gdp_to / gdp_from)
+    ///
+    /// Both sides use GDP per capita, PPP (current international $), so the scaling
+    /// is a real living-standard ratio: the common price level cancels, making the
+    /// ratio inflation-invariant (the absolute result is still in the data-year's
+    /// dollars, and `* usd` is only exact when one side is the US/PPP numeraire).
+    ///
+    /// Direction is the foot-gun — read it as "from -> to":
+    ///   equivalentOutputShare us nigeria (100 * usd) ~= 10.59 usd
+    ///     "$100 is the same slice of average output to an American as $10.59 to a Nigerian."
+    ///   equivalentOutputShare nigeria us (100 * usd) ~= 945 usd
+    ///     "$100 held in Nigeria is as significant as $945 in the US."
+    let equivalentOutputShare (fromCountry:WorldBankData.ServiceTypes.Country) (toCountry:WorldBankData.ServiceTypes.Country) (amount:Units) =
+       if amount.Unit <> usd.Unit then failwith "Not a currency (expected USD)"
+       let _, gdpFrom = getGDPperCapitaPP fromCountry
+       let _, gdpTo   = getGDPperCapitaPP toCountry
+       amount.Quantity / gdpFrom * gdpTo * usd
+
+    [<System.Obsolete("Renamed to equivalentOutputShare; same math, clearer 'from -> to' direction.")>]
+    let convertCurrencyWeightedByGDPPCPP sourcecountry targetcountry (s:Units) =
+       equivalentOutputShare sourcecountry targetcountry s

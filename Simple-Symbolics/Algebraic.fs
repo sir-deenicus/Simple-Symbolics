@@ -4,21 +4,25 @@ open Prelude.Common
 open Core
 open MathNet.Numerics
 
+/// <summary>Rational expression surgery: reciprocal and cancellation of common factors in divisions.
+/// Augments the main Rational module from Core.fs with additional fine-grained manipulations.</summary>
 module Rational =
-    /// <summary>Computes the reciprocal of an expression.</summary>
-    /// <param name="e">The expression.</param> 
+    /// <summary>Computes the reciprocal of an expression: 1/(n/d) → d/n.</summary>
     let reciprocal e = 
         Rational.denominator e / Rational.numerator e 
 
-    /// <summary>Cancels out common factors in a division expression.</summary>
-    /// <param name="e">The expression to simplify.</param>
+    /// <summary>Cancels out common variable factors between numerator and denominator in a product.
+    /// Identifies variables appearing as both positive and negative powers and removes them from both sides.
+    /// Use to simplify a division expression by eliminating shared variable factors.</summary>
     let cancelDivision =
+        /// <summary>Extracts variables from negative-power expressions (denominator side).</summary>
         let getNegProducts =
             function
             | Power(Identifier(Symbol _) as v, _) -> [ v ]
             | Power(Product l, _) -> List.filter Expression.isVariable l
             | _ -> []
 
+        /// <summary>Extracts variables from positive-power expressions (numerator side).</summary>
         let getPosProducts =
             function
             | Identifier(Symbol _) as v -> [ v ]
@@ -29,6 +33,7 @@ module Rational =
                 |> List.filter Expression.isVariable
             | _ -> []
 
+        /// <summary>Filters out cancelled variables from a product term, replacing them with 1.</summary>
         let filterProducts f =
             function
             | Identifier(Symbol _) as v ->
@@ -56,16 +61,15 @@ module Rational =
         | f -> f
 
 
+/// <summary>Algebraic expression surgery: factoring common terms out of sums, consolidating by shared variables, and intersecting products.
+/// Fine-grained tools for step-by-step algebraic manipulation without a black-box "simplify".</summary>
 module Algebraic =
     open Core
     open NumberProperties
-    
-    /// <summary>
-    /// Groups together expressions in a sum that contain a given variable.
-    /// </summary>
-    /// <param name="var">The variable to group by.</param>
-    /// <param name="expr">The expression to group.</param>
-    /// <returns>The grouped expression.</returns>
+
+    /// <summary>Groups sum terms that contain a given variable, factoring out the variable.
+    /// Example: a*x + b*x + c → x*(a + b) + c.
+    /// Use when you want to isolate the coefficient of a specific variable in a sum.</summary>
     let groupInSumWith var expr =
         match expr with
         | Sum l -> 
@@ -73,12 +77,10 @@ module Algebraic =
             Product[var; haves |> List.sumBy (fun x -> x/var)] + Sum nots
         | f -> f
  
-    /// <summary>
-    /// Consolidates sums eg a * b + a * c = a * (b + c) in an expression by extracting the common factor.
-    /// </summary>
-    /// <param name="chooser">A function that chooses the common factor to divide out.</param>
-    /// <param name="expr">The expression to consolidate.</param>
-    /// <returns>The consolidated expression.</returns>
+    /// <summary>Factors out a common divisor from a subset of a sum's terms.
+    /// Uses pairwise division to detect common factors, then chooses one via `chooser` and factors it out.
+    /// Example: a*b + a*c + d → a*(b + c) + d.
+    /// Use when you want to pull out a common algebraic factor without fully factoring.</summary>
     let consolidateSumsBy chooser = function
         | Sum l as s ->
             let exprlist = List.toArray l
@@ -114,18 +116,18 @@ module Algebraic =
                 divisor * divided + nondivisibles            
         | x -> x
 
-    /// <summary>
-    /// Consolidates sums eg a * b + a * c = a * (b + c) in an expression by extracting the common factor.
-    /// </summary>  
-    /// <returns>The consolidated expression.</returns>
+    /// <summary>Consolidates sums by extracting a common factor, automatically choosing the widest (most structured) divisor.
+    /// Same as consolidateSumsBy with Structure.width as the default chooser.
+    /// Example: a*b + a*c → a*(b + c).</summary>
     let consolidateSums = consolidateSumsBy (Array.maxBy Structure.width)
 
-    /// <summary>
-    /// Intersects all products in a sum and returns the list of intersected products or common factors and also attempts to compute a rational representing gcd of expression coeffecients.
-    /// </summary>
-    /// <param name="l">The list of products to intersect.</param>
-    /// <returns>A tuple containing the list of intersected products and the common factor.</returns>
+    /// <summary>Intersects all terms in a sum to find common factors and a common numeric coefficient (gcd).
+    /// Iterates through the terms, building the intersection of their product children, and computing
+    /// the gcd of any numeric coefficients.
+    /// Returns (listOfCommonFactors, commonNumericCoefficient).
+    /// Used internally by consolidateSums2.</summary>
     let intersectAll l =
+        /// <summary>Extracts the absolute numeric coefficient from a product or number expression.</summary>
         let getNumber =
             function
             | Product(Number n :: _) -> abs n
@@ -134,6 +136,7 @@ module Algebraic =
 
         let curset = Hashset(List.head l |> Structure.listOfProduct)
 
+        /// <summary>Recursively intersects terms, tracking the numeric gcd in cnum.</summary>
         let rec loop (cnum : BigRational) =
             function
             | Product ps :: rest ->
@@ -161,10 +164,9 @@ module Algebraic =
             | [] -> Seq.toList curset, cnum
         loop (getNumber (List.head l)) (List.tail l)
 
-    /// <summary>
-    /// Alternate Consolidates sums eg a * b + a * c = a * (b + c) in an expression by extracting the common factor.
-    /// </summary>  
-    /// <returns>The consolidated expression.</returns>
+    /// <summary>Alternate factoring strategy: uses intersectAll to find common factors and a gcd coefficient,
+    /// then factors them out, expanding the remainder. Handles pure numeric gcd, single-factor, and multi-factor cases.
+    /// Example: 2*a + 2*b → 2*(a + b), a*b + a*c → a*(b + c).</summary>
     let consolidateSums2 =
         function
         | Sum l as s ->
@@ -196,11 +198,9 @@ module Algebraic =
                 Product [ p ; s / p |> Algebraic.expand ]
         | f -> f
 
-    /// <summary>
-    /// Intersects all products in a sum and returns the list of intersected products.
-    /// </summary>
-    /// <param name="l">The list of products to intersect.</param>
-    /// <returns>A list containing the intersected products.</returns>
+    /// <summary>Simpler version of intersectAll: finds common factors across sum terms without computing numeric gcd.
+    /// Builds the intersection of product children across all terms.
+    /// Use when you only care about common variable factors, not numeric coefficients.</summary>
     let intersectAllSimple l =
          let curset = Hashset(List.head l |> Structure.listOfProduct) 
          let rec loop = function
@@ -213,6 +213,7 @@ module Algebraic =
                 | [] -> Seq.toList curset
          loop (List.tail l)
 
+    /// <summary>Generic factoring helper: uses intersectAllSimple to find common factors, then applies a function `f` (usually expand) to the divided sum.</summary>
     let internal consolidateSumsSimpleGen f = 
         function
         | Sum l as s -> 
@@ -224,7 +225,10 @@ module Algebraic =
                 let p = Product product
                 Product[p ; f p s ] 
         | f -> f
-    
+
+    /// <summary>Simplifies a sum by extracting common variable factors and expanding the remainder.
+    /// Example: a*b + a*c → a*(b + c).
+    /// Unlike consolidateSums, uses intersectAllSimple (no numeric gcd) and always expands the quotient.</summary>
     let consolidateSumsSimple =
         consolidateSumsSimpleGen (fun p s -> Algebraic.expand (s / p))
 

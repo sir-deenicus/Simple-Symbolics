@@ -226,7 +226,7 @@ let rec integrateByParts expr =
         let dv = b 
         let v = evalIntegral (integral dx dv) 
         let res = u * v - evalIntegral (integral dx (v * du)) 
-        if Structure.existsRecursive (Expression.isIntegral) res then
+        if Structure.exists (Expression.isIntegral) res then
            match prev with 
            | None -> res, false
            | Some ex -> if Structure.width ex > Structure.width res then res, false else ex,false
@@ -408,9 +408,7 @@ module Integral =
     let ofDefinite = function
         | IsDefiniteIntegral(f, dx, _, _) -> integral dx f
         | f -> f
- 
-///The module for computing entropy and related quantities, the N stands for Nested as it expands distributions of multiple variables into nested integrals
-module EntropyN = 
+
     ///<summary>Computes the relative entropy or KL divergence between two probability distributions. D(p||q) = \int p(x) log(p(x)/q(x)) dx</summary>
     /// <param name="px">The first probability distribution</param>
     /// <param name="qx">The second probability distribution</param>
@@ -444,6 +442,11 @@ module EntropyN =
         | (Product l as px), qx when List.forall Prob.isProb l -> 
             calc px qx 
         | _ -> undefined
+
+    let rewriteAsKLDivergence = function
+        | (IsExpectation(IsLogRatio(px, qx), p) as f) when p = px -> define (klDivergence px qx) f
+        | IsIntegral(IsRelativeEntropyTerm(px, qx), _) as f -> define (klDivergence px qx) f
+        | f -> f
 
     ///<summary>
     /// Computes the mutual information between X and Y. I(X;Y) = \int \int p(x,y) log(p(x,y)/(p(x)p(y))) dx dy
@@ -489,87 +492,6 @@ module EntropyN =
             | None -> undefined   
         | _ -> undefined
 
-/// A module for computing the entropies of distributions. It does not perform nesting of integrals
-module Entropy =
-    let relativeEntropy px qx = 
-        //KL divergace D(p||q) = \int p(x) log(p(x)/q(x)) dx
-        match px, qx with
-        | (IsProb _) as px, (IsProb _ as qx) -> 
-            match Prob.getVariable px with
-            | Some v -> integral v (px * log (px / qx))
-            | None -> undefined
-        | (Definition(IsProb _ as px, inner, s1), Definition(IsProb _ as qx, inner2, s2)) -> 
-            match Prob.getVariable px with
-            | Some v -> Definition(integral v (px * log (px / qx)), integral v (inner * log (inner / inner2)), $"Relative entropy of {s1} and {s2}")
-            | None -> undefined
-        | _ -> undefined
-            
-    let mutualInformation px py pxy =
-        //I(X;Y) = \int \int p(x,y) log(p(x,y)/(p(x)p(y))) dx dy
-        //It is also the KL divergence between the joint distribution and the product of the marginals
-        relativeEntropy pxy (px * py)
-
-    ///<summary>
-    /// Computes the (discrete) conditional entropy of Y given X. H(Y|X) = \sum_x \sum_y p(x,y) log(p(x,y)/p(x))
-    /// </summary>
-    /// <param name="cpyx">The conditional distribution of Y given X</param>
-    /// <returns>The conditional entropy of Y given X</returns>
-    let conditionalEntropy cpyx =
-        //H(Y|X) = \sum_x \sum_y p(x,y) log(p(x,y)/p(x))
-        match cpyx with
-        | IsCondProb _ ->
-            let jp = Prob.condToJoint cpyx
-            match Prob.getVariable cpyx with
-            | Some v -> Summations.Σ(v, Rational.numerator jp * log jp)
-            | None -> undefined  
-        | _ -> undefined
-
-    ///<summary>
-    /// An alternate way of computing the (discrete) conditional entropy of Y given X. H(Y|X) = \sum_x \sum_y p(x,y) log(p(x,y)/p(x))
-    /// </summary>
-    /// <param name="jpxy">The joint distribution of X and Y</param>
-    /// <param name="py">The marginal distribution of Y</param>
-    /// <param name="px">The marginal distribution of X</param>
-    /// <returns>The conditional entropy of Y given X</returns>
-    let conditionalEntropy2 jpxy py px =
-        //H(Y|X) = \sum_x \sum_y p(x,y) log(p(x,y)/p(x))
-        match jpxy, py, px with
-        | (IsProb _ as jpxy), (IsProb _ as py), (IsProb _ as px) ->
-            match Prob.getVariable jpxy with 
-            | Some v -> Summations.Σ(v, jpxy * log (jpxy / (px * py)))
-            | None -> undefined   
-        | Definition(IsProb _ as jpxy, jpinner, s1), Definition(IsProb _ as py, pyinner, s2), Definition(IsProb _ as px, pxinner, s3) ->
-                match Prob.getVariable jpxy with 
-                | Some v -> Definition(Summations.Σ(v, jpxy * log (jpxy / (px * py))), Summations.Σ(v, jpinner * log (jpinner / (pyinner * pxinner))), $"Conditional entropy of {s1} given {s2} and {s3}")
-                | None -> undefined
-        | _ -> undefined
-
-    let entropy p = 
-        //H(X) = -\sum_x p(x) log(p(x))
-        match p with
-        | IsProb _ as p -> 
-            match Prob.getVariable p with
-            | Some v -> Summations.Σ(v, p * log p)
-            | None -> undefined   
-        | Definition(IsProb _ as p, inner, s) -> 
-            match Prob.getVariable p with
-            | Some v -> Definition(Summations.Σ(v, p * log p), Summations.Σ(v, inner * log inner), $"Entropy of {s}")
-            | None -> undefined   
-        | _ -> undefined
-
-    let crossentropy p q = 
-        //H(P,Q) = -\sum_x p(x) log(q(x))
-        match p, q with
-        | (IsProb _ as p), (IsProb _ as q) -> 
-            match Prob.getVariable p with
-            | Some v -> -Summations.Σ(v, p * log q)
-            | None -> undefined
-        | (Definition(IsProb _ as p, inner, s1), Definition(IsProb _ as q, inner2, s2)) ->
-            match Prob.getVariable p with
-            | Some v -> Definition(-Summations.Σ(v, p * log q), -Summations.Σ(v, inner * log inner2), $"Cross entropy of {s1} and {s2}")
-            | None -> undefined
-        | _ -> undefined
-            
 module DefiniteIntegral = 
     let makeInDefinite = function
         | IsDefiniteIntegral(f, dx, _, _) -> integral dx f

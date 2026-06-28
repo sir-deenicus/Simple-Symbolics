@@ -117,6 +117,6 @@ c * d
 
 !"cut in Q" <=> (["pair of subsets A, B of Q"; "A ∪ B = Q"; "A = ∅, B = ∅"; "A ∩ B = ∅" ; "If a ∈ A and b ∈ B then a<b." ; "A contains no largest element"] |> List.map (Symb)  |> And)
 
-And kkk 
+And 
 
 "real number" <==> "cut in Q"

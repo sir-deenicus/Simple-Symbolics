@@ -4,10 +4,15 @@ open Utils
 open NumberProperties 
 open MathNet.Numerics
 
+/// <summary>Logarithmic identities as composable expression surgery tools.
+/// Expand, contract, change base, apply power rules — each is a named transformation
+/// for step-by-step reasoning rather than a monolithic simplify.</summary>
 module Logarithm =
     open MathNet.Symbolics.Operators 
     open NumberProperties 
-    
+
+    /// <summary>Changes the base of a logarithm to a target base.
+    /// Use when you need a specific base for matching a known identity or form.</summary>
     let changeOfBaseRule targetBase =
         function
         | FunctionN(Log, [ b; x ]) ->
@@ -25,8 +30,9 @@ module Logarithm =
             | _ -> log targetBase x / log targetBase b
         | x -> x
 
-
-    ///log (a * b) -> log a + log b
+    /// <summary>Expands log(a*b) into log a + log b. Also handles log(1/x) → -log x, log(a/b) → log a - log b,
+    /// and log of a product-sum over an index variable into a summation of logs.
+    /// Use to break apart products inside logs into simpler pieces.</summary>
     let expand =
         function
         | Function (Ln,Power (x,n)) when n = -1Q -> -ln x
@@ -45,7 +51,8 @@ module Logarithm =
                     | x -> log b x) l)
         | f -> f
 
-    ///log a + log b + ... -> log (a*b...)
+    /// <summary>Contracts a sum of log terms into a single log of a product: log a + log b → log(a*b).
+    /// Use to combine scattered log terms back into one expression (reverse of expand).</summary>
     let contract =
         function
         | Sum l as f ->
@@ -67,20 +74,23 @@ module Logarithm =
             | _ -> ln (Product logs') + Sum rest
         | f -> f
 
+    /// <summary>Applies log(x^n) → n*log(x) to a single log expression.</summary>
     let private powerRuleSingle =
         function
         | Function(Ln, Power(x, n)) -> n * Function(Ln, x)
         | FunctionN(Log, [b; Power(x, n)]) -> n * FunctionN(Log, [b;x])
         | f -> f
 
-    ///log (x**n) -> n * log x
+    /// <summary>Applies log(x^n) → n*log(x) recursively through products and sums.
+    /// Use to move exponents out of logs, converting multiplicative structure into additive structure.</summary>
     let rec powerRule =
         function
         | Product l -> Product(List.map powerRule l)
         | Sum l -> Sum(List.map powerRule l)
         | f -> powerRuleSingle f
 
-    ///a * log x -> log(x^a)
+    /// <summary>Reverses the power rule: a*log(x) → log(x^a), distributing the coefficient into the log.
+    /// Use to collapse a scalar multiple back into the log argument (reverse of powerRule).</summary>
     let powerRuleReverse vx =
         match vx with
         | Product[a; Function(Ln, x)] -> Function(Ln, (x**a))
@@ -93,6 +103,8 @@ module Logarithm =
             | _ -> f 
         | f -> f 
 
+    /// <summary>Simplifies basic logarithmic identities: ln(e^x)=x, log_a(a^x)=x, log_a(a)=1, log_a(1)=0.
+    /// Use as a final cleanup step after applying other log rules to collapse trivial log forms.</summary>
     let Simplify = function
         | Function(Ln, Power(Constant Constant.E, x))
         | Function(Ln, Function(Exp, x)) -> x
@@ -106,25 +118,39 @@ module Logarithm =
         | Power(Constant Constant.E, Function(Ln,x))
         | Function(Exp, Function(Ln, x)) -> x
         | x -> x 
-    
+
+    /// <summary>Evaluates log/ln of numeric arguments to BigRational approximations.
+    /// Use when all arguments are known numbers and you want the result as a rational value.</summary>
     let eval = function 
         | Function(Ln, Number n) -> Number (BigRational.log n)
         | FunctionN(Log, [Number b; Number n]) -> Number (BigRational.log n / BigRational.log b)
         | x -> x    
 
+/// <summary>Exponent rules as composable expression surgery tools.
+/// Unlike a black-box "simplify", each function applies a single named algebraic transformation
+/// so you can compose them step-by-step to solve equations, prepare for integration, or build proofs.</summary>
 module Exponents =
+    /// <summary>Peels off a known numeric power from a symbolic exponent: b^r → b^n * hold(b^(r-n)).
+    /// Use when solving exponential equations (e.g. 2^(x+3)=16 → factor out 2^3 to isolate x)
+    /// or simplifying before differentiation (e.g. e^(x+5) → e^5 * e^x, then diff the e^x part).</summary>
+    let shiftPowerLeft (n:Expression) =
+        function
+        | Power(b, r) ->
+             (b ** n * hold(Power(b, r - n)))
+        | f -> f
+
+    /// <summary>Like shiftPowerLeft but wraps r in hold before subtracting.
+    /// b^r → b^n * hold(b^(hold(r) - n)). The exponent subtraction stays as an unsimplified expression tree.
+    /// Use when you want to preserve the original exponent structure for later manipulation.</summary>
     let shiftPowerLeftRaw (n:Expression) =
         function
         | Power(b, r) ->
              (b ** n * hold(Power(b, hold r - n)))
         | f -> f
 
-    let shiftPowerLeft (n:Expression) =
-        function
-        | Power(b, r) ->
-             (b ** n * hold(Power(b, r - n)))
-        | f -> f
-         
+    /// <summary>Distributes power over a sum: e^(a+b) → e^a * e^b, b^(a+b) → b^a * b^b.
+    /// Use when an exponent is a sum and you want to decompose into separate factors
+    /// (e.g. before integrating each part separately, or simplifying a product of exponentials).</summary>
     let splitPower =
         function
         | Function(Exp, Sum l) ->
@@ -133,16 +159,20 @@ module Exponents =
             Core.Expression.simplifyLite (List.map (fun e -> hold(b ** e)) l |> Product)
         | f -> f
 
+    /// <summary>Normalizes exp(x) to Power(E, x). Use before applying power rules that match on Power patterns.</summary>
     let replaceExpToE = function
         | Function(Exp, x) -> 
             Power(Constant (Constant.E),x)
         | f -> f
 
+    /// <summary>Normalizes Power(E, x) to exp(x). Use before applying rules that match on Function(Exp, _) patterns.</summary>
     let replaceEtoExp = function
         | Power(Constant (Constant.E),x) -> 
             Function(Exp, x)
         | f -> f 
 
+    /// <summary>Collapses nested powers: (x^a)^b → x^(a*b). Also distributes exponent over a product: (a*b)^p → a^p * b^p.
+    /// Use to simplify nested power expressions, or expand a power over a product into individual powers.</summary>
     let powerRule = function
         | Power(Power(x, a), b) -> Power(x, (a * b))
         | Power(Product l, b) ->   
@@ -153,6 +183,10 @@ module Exponents =
             loop [] l 
         | x -> x 
 
+    /// <summary>Groups a product exponent into a nested power: a^(x*y) → (a^x)^y.
+    /// Use when you want to factor out a symbolic component of an exponent for substitution
+    /// (e.g. a^(2x) → (a^2)^x, then substitute u = a^2).
+    /// When dohold=true, wraps the inner power in hold to prevent immediate simplification.</summary>
     let powerRuleRev dohold = function
         | Power(a,Product[Number _ as n;x;y]) ->
             let res = a**(n*x)
@@ -162,6 +196,8 @@ module Exponents =
             if dohold then (hold res)**y else res**y
         | x -> x
 
+    /// <summary>Alternate reverse power rule: a^(x*y) → (a^y)^x. Swaps which factor is grouped first.
+    /// Use when the other grouping is more convenient (e.g. a^(2x) → (a^x)^2).</summary>
     let powerRuleRevAlt dohold = function
         | Power(a,Product[Number _ as n;x;y]) ->
             let res = a**(n*y)
@@ -171,8 +207,10 @@ module Exponents =
             if dohold then (hold res)**x else res**x
         | x -> x
 
-    // To apply the product rule of exponents, first I want to take a product and extract all which qualify.
+    /// <summary>Combines products of like bases by summing exponents: a^2 * a^3 → a^5, a * a^2 → a^3.
+    /// Use to collect scattered powers of the same base into a single term (forward direction of the product rule).</summary>
     let productRule =
+        // To apply the product rule of exponents, first I want to take a product and extract all which qualify.
         function
         | Product ls ->
             let qualify, rest =
@@ -194,7 +232,7 @@ module Exponents =
             let groupedPowers =
                 grouped
                 |> List.map (fun (x, xs) ->
-                    let exponents = // sum exponrnyd
+                    let exponents =
                         xs
                         |> List.sumBy (function
                             | Identifier _ -> 1Q
@@ -206,6 +244,8 @@ module Exponents =
             Product(rest @ groupedPowers)
         | x -> x
 
+    /// <summary>Distributes a power over a fraction: (a/b)^n → a^n / b^n.
+    /// Use when a rational expression is raised to a power and you want to simplify each part independently.</summary>
     let expandRationalPower = function
         | Power(a,b) as x ->
             let den = Rational.denominator a 
@@ -215,8 +255,11 @@ module Exponents =
                 num**b/(den**b) 
         | x -> x
 
-    //sometimes it's necessary to gather exponents back into parentheses.
-    ///This process is essentially the reverse of applying the **Power of a Product Rule** (which states that `(a * b)^n = a^n * b^n`).
+    /// <summary>Reverse of the power-of-a-product rule: a^n * b^n → (a*b)^n.
+    /// Groups terms in a product by their exponent (ignoring sign), divides out the common exponent
+    /// from each term's power, multiplies the resulting bases, then raises to the common exponent.
+    /// Examples: a^2 * b^2 → (a*b)^2, a^2 * b^-2 → (a/b)^2, 2^x * 3^x → 6^x.
+    /// Use to consolidate like exponents before taking a root, or to factor a common power out of a product.</summary>
     let gatherProductPowers x = 
         match Expression.simplifyLite x with //collapse any nested products
         | Product ls -> //only for products
@@ -252,14 +295,19 @@ module Exponents =
             | _ -> Product (groupedProduct @ rest)
         | x -> x
 
-//carry around enforced equalities, eg b > 0
+/// <summary>Radical expression surgery: splitting fractions under radicals and extracting powers from under radicals.</summary>
 module SquareRoot =
+    /// <summary>Splits a division inside a square root: sqrt(a/b) → sqrt(a)/sqrt(b).
+    /// Also handles negative exponents: sqrt(1/(a/b)) → sqrt(b)/sqrt(a).
+    /// Use to separate a compound radical into simpler parts.</summary>
     let splitDivisionInRadical = function
         | Power(Number x, Number n) when n = (1N/2N) && x.Denominator <> 0I -> sqrt (ofBigInteger x.Numerator) / sqrt (ofBigInteger x.Denominator)
         | Power(Divide(a,b), Number n) when n = (1N/2N) && b <> 0Q -> sqrt a / sqrt b
         | Power(Number x, Number n) when n = (-1N/2N) && x.Denominator <> 0I -> sqrt (ofBigInteger x.Denominator) / sqrt (ofBigInteger x.Numerator) 
         | Power(Divide(a,b), Number n) when n = (-1N/2N) && b <> 0Q -> sqrt b/sqrt a
         | x -> x
+    /// <summary>Extracts a power from under a radical: sqrt(a^n) → (sqrt(a))^n.
+    /// Use to pull the exponent outside the square root for further simplification.</summary>
     let bringPowerOutsideRadical = function
         | Power(Power(a,n), Number m) when m = (1N/2N) -> (sqrt a)**n
         | x -> x 

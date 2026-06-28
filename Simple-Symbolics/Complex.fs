@@ -120,35 +120,27 @@ type Complex(r: Expression, i: Expression) =
     /// </summary>
     /// <param name="c">The complex number to raise to a power.</param>
     /// <param name="n">The expression power to raise the complex number to.</param>
-    /// <returns>The complex number raised to the specified expression power.</returns>
+    /// <returns>The complex number raised to the specified expression power. Non-integer powers use the principal value.</returns>
     static member Pow(c: Complex, n: Expression) =
-        let imaginaryPower n =
-            let effectiveN = n % 4
+        let integerPower exponent =
+            let rec loop acc factor exponent =
+                if exponent = 0I then
+                    acc
+                else
+                    let acc' = if exponent % 2I = 0I then acc else acc * factor
+                    loop acc' (factor * factor) (exponent / 2I)
 
-            match effectiveN with
-            | 0 -> Complex(1Q, 0Q)
-            | 1 -> Complex(0Q, 1Q)
-            | 2 -> Complex(-1Q, 0Q)
-            | 3 -> Complex(0Q, -1Q)
-            | _ -> Complex(1Q, 0Q)
+            if exponent < 0I then
+                Complex.One / loop Complex.One c (-exponent)
+            else
+                loop Complex.One c exponent
 
-        if
-            c.Imaginary = 0Q
-            && (Expression.isInteger n
-                || Expression.isCertainlyEven (Rational.numerator n)
-                || Expression.isPositive c.Real = Some true)
-        then
+        if Complex.IsZero c then
             Complex(c.Real ** n)
-        elif
-            c.Real = 0Q && Expression.isInteger n
-           // || Expression.isCertainlyEven (Rational.numerator n)
-        then
-            //if Expression.isRationalNumber n then
-            //    let p, q = Rational.numerator n, Rational.denominator n
-            //    let r = c.Imaginary ** p * imaginaryPower (Expression.toInt p)
-            //    r ** (1Q / q)
-            //else
-                c.Imaginary ** n * imaginaryPower (Expression.toInt n)
+        elif Expression.isInteger n then
+            integerPower (Expression.toBigInt n |> Option.get)
+        elif c.Imaginary = 0Q && Expression.isPositive c.Real = Some true then
+            Complex(c.Real ** n)
         else
             let r = Expression.simplify c.Magnitude
             let angle = c.Phase

@@ -156,6 +156,97 @@ let rewriteExpectationAsSum = function
         | None -> FunctionN(SumOver, [(distr * expr)])
     | f -> f
 
+let addBounds support =
+    function
+    | FunctionN(SumOver, [ term; summed ]) ->
+        support
+        |> List.sumBy (fun value -> replaceSymbolWith value summed term)
+    | FunctionN(SumOver, [ term ]) -> term
+    | other -> other
+
+//computing entropies of discrete distributions with summation.
+let relativeEntropy px qx = 
+    //KL divergence D(p||q) = sum_x p(x) log(p(x)/q(x))
+    match px, qx with
+    | (IsProb _) as px, (IsProb _ as qx) -> 
+        match Prob.getVariable px with
+        | Some v -> Summations.Σ(v, px * ln (px / qx))
+        | None -> undefined
+    | (Definition(IsProb _ as px, inner, s1), Definition(IsProb _ as qx, inner2, s2)) -> 
+        match Prob.getVariable px with
+        | Some v -> Definition(Summations.Σ(v, px * ln (px / qx)), Summations.Σ(v, inner * ln (inner / inner2)), $"Relative entropy of {s1} and {s2}")
+        | None -> undefined
+    | _ -> undefined
+
+let rewriteAsKLDivergence = function
+    | (IsExpectation(IsLogRatio(px, qx), p) as f) when p = px -> define (klDivergence px qx) f
+    | (FunctionN(SumOver, [IsRelativeEntropyTerm(px, qx); _]) as f)
+    | (FunctionN(SumOver, [IsRelativeEntropyTerm(px, qx); _; _; _]) as f) -> define (klDivergence px qx) f
+    | f -> f
+        
+let mutualInformation px py pxy =
+    //I(X;Y) is the KL divergence between the joint distribution and the product of the marginals.
+    relativeEntropy pxy (px * py)
+
+///<summary>
+/// Computes the discrete conditional entropy of Y given X. H(Y|X) = sum_x sum_y p(x,y) log(p(x,y)/p(x))
+/// </summary>
+/// <param name="cpyx">The conditional distribution of Y given X</param>
+/// <returns>The conditional entropy of Y given X</returns>
+let conditionalEntropy cpyx =
+    match cpyx with
+    | IsCondProb _ ->
+        let jp = Prob.condToJoint cpyx
+        match Prob.getVariable cpyx with
+        | Some v -> Summations.Σ(v, Rational.numerator jp * ln jp)
+        | None -> undefined  
+    | _ -> undefined
+
+///<summary>
+/// An alternate way of computing discrete conditional entropy from joint and marginal distributions.
+/// </summary>
+/// <param name="jpxy">The joint distribution of X and Y</param>
+/// <param name="py">The marginal distribution of Y</param>
+/// <param name="px">The marginal distribution of X</param>
+/// <returns>The conditional entropy of Y given X</returns>
+let conditionalEntropy2 jpxy py px =
+    match jpxy, py, px with
+    | (IsProb _ as jpxy), (IsProb _ as py), (IsProb _ as px) ->
+        match Prob.getVariable jpxy with 
+        | Some v -> Summations.Σ(v, jpxy * ln (jpxy / (px * py)))
+        | None -> undefined   
+    | Definition(IsProb _ as jpxy, jpinner, s1), Definition(IsProb _ as py, pyinner, s2), Definition(IsProb _ as px, pxinner, s3) ->
+            match Prob.getVariable jpxy with 
+            | Some v -> Definition(Summations.Σ(v, jpxy * ln (jpxy / (px * py))), Summations.Σ(v, jpinner * ln (jpinner / (pyinner * pxinner))), $"Conditional entropy of {s1} given {s2} and {s3}")
+            | None -> undefined
+    | _ -> undefined
+
+let entropy p = 
+    //H(X) = -sum_x p(x) log(p(x))
+    match p with
+    | IsProb _ as p -> 
+        match Prob.getVariable p with
+        | Some v -> Summations.Σ(v, p * ln p)
+        | None -> undefined   
+    | Definition(IsProb _ as p, inner, s) -> 
+        match Prob.getVariable p with
+        | Some v -> Definition(Summations.Σ(v, p * ln p), Summations.Σ(v, inner * ln inner), $"Entropy of {s}")
+        | None -> undefined   
+    | _ -> undefined
+
+let crossentropy p q = 
+    //H(P,Q) = -sum_x p(x) log(q(x))
+    match p, q with
+    | (IsProb _ as p), (IsProb _ as q) -> 
+        match Prob.getVariable p with
+        | Some v -> -Summations.Σ(v, p * ln q)
+        | None -> undefined
+    | (Definition(IsProb _ as p, inner, s1), Definition(IsProb _ as q, inner2, s2)) ->
+        match Prob.getVariable p with
+        | Some v -> Definition(-Summations.Σ(v, p * ln q), -Summations.Σ(v, inner * ln inner2), $"Cross entropy of {s1} and {s2}")
+        | None -> undefined
+    | _ -> undefined
+
 let expandVarianceExpectation = function
     | IsExpectation
         (Power (Sum [Product [Number n; IsExpectation(x1, p1)]; x2], p),p2) when n = -1N && p = 2Q ->

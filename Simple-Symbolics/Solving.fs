@@ -221,70 +221,6 @@ module Polynomial =
          | _ -> Some(Product fs)),
         List.filter ((<>) Operators.undefined) zs
 
-let internal reArrangeExprInequality silent focusVar (left, right) =
-    let rec iter doflip fx ops =
-        match fx with
-        | f when f = focusVar -> doflip, f, ops
-        | Power(b, x) when containsVar focusVar x -> iter doflip x ((fun x -> log b x) :: ops)
-        | Sum []
-        | Sum [ _ ]
-        | Product []
-        | Product [ _ ] -> doflip, fx, ops
-        | Product l ->
-            if not silent then
-                printfn "divide"
-
-            let matched, novar = List.partition (containsVar focusVar) l
-
-            match novar with
-            | [ v ] when Expression.isNumber v || Expression.isPositive v = Some true ->
-                let doflip = if Expression.isNegativeNumber v = Some true then not doflip else doflip
-
-                let ops' =
-                    match novar with
-                    | [] -> ops
-                    | _ -> (fun x -> x / (Product novar)) :: ops
-
-                match matched with
-                | [] -> doflip, fx, ops'
-                | [ h ] -> iter doflip h ops'
-                | hs -> doflip, Product hs, ops'
-            | _ -> doflip, Undefined, ops
-        | Sum l ->
-            if not silent then
-                printfn "subtract"
-
-            let matched, novar = List.partition (containsVar focusVar) l
-
-            let ops' =
-                match novar with
-                | [] -> ops
-                | _ -> (fun x -> x - (Sum novar)) :: ops
-
-            match matched with
-            | [] -> doflip, fx, ops'
-            | [ h ] -> iter doflip h ops'
-            | hs -> doflip, Sum hs, ops'
-        | FunctionN(Log, [ b; x ]) ->
-            if not silent then
-                printfn "exponentiate"
-
-            iter doflip x ((fun x -> b ** x) :: ops)
-        | Function(Ln, x) ->
-            if not silent then
-                printfn "exponentiate"
-
-            iter doflip x (exp :: ops)
-        | Function(Exp, x) ->
-            if not silent then
-                printfn "log"
-
-            iter doflip x (ln :: ops)
-        | _ -> doflip, Undefined, ops //failwith "err"
-
-    let doflip, f, ops = iter false left []
-    doflip, f, ops |> List.rev |> List.fold (fun e f -> f e) right |> Expression.simplify
-     
 let internal reArrangeExprEquation previnstr prevops focusVar (left, right) =
      let rec iter fx instrs ops =
          match fx with
@@ -483,9 +419,193 @@ let solveForWithTrace targetVar (eq: Equation) =
 let solveFor targetVar (eq:Equation) = solveForWithTrace targetVar eq |> fst
 
 let reArrangeInEquality focusVar (e: InEquality) =
-    let f, l, r = reArrangeExprInequality true focusVar (e.Left, e.Right)
-    let c' = if f then InEquality.flipComparer e.Comparer else e.Comparer
-    InEquality(c', l, r)
+    let simplify expr = Expression.simplify expr
+
+    let requireDomain predicate message expression =
+        if not (predicate e.Assumptions expression) then
+            invalidArg "expression" message
+
+    let rec removeMonotonicFunctions (current: InEquality) =
+        let preserve left right =
+            current.OfExpr(left, right)
+            |> removeMonotonicFunctions
+
+        match current.Left, current.Right with
+        | Function(Exp, left), Function(Exp, right) ->
+            preserve left right
+        | Function(Ln, left), Function(Ln, right) ->
+            requireDomain
+                InEquality.isStrictlyPositive
+                "The argument of ln must be known to be strictly positive."
+                left
+
+            requireDomain
+                InEquality.isStrictlyPositive
+                "The argument of ln must be known to be strictly positive."
+                right
+
+            preserve left right
+        | SquareRoot left, SquareRoot right ->
+            requireDomain
+                InEquality.isNonnegative
+                "The argument of sqrt must be known to be nonnegative."
+                left
+
+            requireDomain
+                InEquality.isNonnegative
+                "The argument of sqrt must be known to be nonnegative."
+                right
+
+            preserve left right
+        | FunctionN(Log, [ leftBase; left ]),
+          FunctionN(Log, [ rightBase; right ])
+            when leftBase = rightBase ->
+            requireDomain
+                InEquality.isStrictlyPositive
+                "The argument of log must be known to be strictly positive."
+                left
+
+            requireDomain
+                InEquality.isStrictlyPositive
+                "The argument of log must be known to be strictly positive."
+                right
+
+            match
+                InEquality.logBaseIsIncreasing
+                    current.Assumptions
+                    leftBase
+            with
+            | Some true ->
+                preserve left right
+            | Some false ->
+                current.OfExpr(
+                    InEquality.flipComparer current.Comparer,
+                    left,
+                    right
+                )
+                |> removeMonotonicFunctions
+            | None ->
+                invalidArg
+                    "baseExpression"
+                    "The log base must be known to be greater than 1 or strictly between 0 and 1."
+        | _ ->
+            current
+
+    let monotonicNormalized = removeMonotonicFunctions e
+
+    let expressionTerms =
+        function
+        | Sum terms -> terms
+        | expression -> [ expression ]
+
+    let denominators =
+        [ monotonicNormalized.Left; monotonicNormalized.Right ]
+        |> List.collect expressionTerms
+        |> List.map Rational.denominator
+        |> List.filter (containsVar focusVar)
+        |> List.distinct
+
+    let normalized =
+        match denominators with
+        | [] ->
+            monotonicNormalized
+        | _ ->
+            let multiplier =
+                denominators
+                |> List.fold (fun product denominator ->
+                    product * denominator) 1Q
+                |> simplify
+
+            let comparer =
+                InEquality.comparisonAfterScaling
+                    monotonicNormalized.Assumptions
+                    monotonicNormalized.Comparer
+                    multiplier
+
+            let clearTerm term =
+                term * multiplier
+                |> simplify
+                |> Algebraic.expand
+                |> simplify
+
+            let clearSide expression =
+                expression
+                |> expressionTerms
+                |> List.map clearTerm
+                |> Sum
+                |> simplify
+
+            monotonicNormalized.OfExpr(
+                comparer,
+                clearSide monotonicNormalized.Left,
+                clearSide monotonicNormalized.Right
+            )
+
+    let rec affineParts expr =
+        if expr = focusVar then
+            1Q, 0Q
+        elif not (containsVar focusVar expr) then
+            0Q, expr
+        else
+            match expr with
+            | Sum terms ->
+                terms
+                |> List.fold
+                    (fun (coefficient, constant) term ->
+                        let termCoefficient, termConstant =
+                            affineParts term
+
+                        simplify (coefficient + termCoefficient),
+                        simplify (constant + termConstant))
+                    (0Q, 0Q)
+            | Product factors ->
+                let variableFactors, constants =
+                    List.partition (containsVar focusVar) factors
+
+                match variableFactors with
+                | [ variableFactor ] ->
+                    let coefficient, constant =
+                        affineParts variableFactor
+
+                    let scale = simplify (Product constants)
+                    simplify (scale * coefficient),
+                    simplify (scale * constant)
+                | _ ->
+                    invalidOp
+                        "Only affine expressions in the focus variable can currently be rearranged safely."
+            | _ ->
+                invalidOp
+                    "Only affine expressions in the focus variable can currently be rearranged safely."
+
+    if not (containsVar focusVar normalized.Left)
+       && not (containsVar focusVar normalized.Right) then
+        invalidArg
+            "focusVar"
+            "The focus variable is not present in the inequality."
+    else
+        let leftCoefficient, leftConstant =
+            affineParts normalized.Left
+
+        let rightCoefficient, rightConstant =
+            affineParts normalized.Right
+
+        let coefficient =
+            simplify (leftCoefficient - rightCoefficient)
+
+        if coefficient = 0Q then
+            invalidOp
+                "The focus variable cancels from the inequality."
+
+        let comparer =
+            InEquality.comparisonAfterScaling
+                normalized.Assumptions
+                normalized.Comparer
+                coefficient
+
+        let right =
+            simplify ((rightConstant - leftConstant) / coefficient)
+
+        normalized.OfExpr(comparer, focusVar, right)
 
 let invertFunction x expression = 
     let rec iter instrs opslist e = 

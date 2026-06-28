@@ -16,11 +16,17 @@ open Prelude.Math
 open Prelude.Common
 open MathNet.Numerics
 
+/// <summary>
+/// Represents a traced explanation of operations on a value, either as a string, an operation, or an instruction with a description.
+/// </summary>
 type TraceExplain<'a> =
      | Str of string
      | Op of ('a -> 'a)
      | Instr of ('a -> 'a) * string
 
+/// <summary>
+/// Additional list utility functions including filterMap, product, removeDuplicates, and ofExpressionSum.
+/// </summary>
 module List =
     let filterMap filter map xs =
         [ for x in xs do
@@ -33,15 +39,28 @@ module List =
 
     let removeDuplicates (xs:_ list) = List.ofSeq (Hashset(xs))
 
+    let ofExpressionSum = function
+        | Sum l -> l
+        | x -> [x]
+
+/// <summary>
+/// Hashset utility extending with a union function that mutates and returns the first set.
+/// </summary>
 module Hashset =
     let union (h1:Hashset<_>) h2 = h1.UnionWith(h2); h1
 
+/// <summary>
+/// Option utility with mapOrAdd for optional default values.
+/// </summary>
 module Option =
     let mapOrAdd def f =
         function
         | None -> Some def
         | Some y -> Some(f y)
 
+/// <summary>
+/// Common mathematical constants: pi, e, and the imaginary unit i.
+/// </summary>
 module Constants =
     open Operators
     let π = pi
@@ -53,22 +72,34 @@ let ⅈ = Constants.i
 let ⅇ = Constants.e
 let π = pi
 
+/// <summary>Safely evaluates a function, returning the input unchanged on exception.</summary>
 let safeEval f x = try f x with _ -> x
+/// <summary>Flips the argument order of a two-argument function.</summary>
 let flip f a b = f b a
+/// <summary>Swaps the elements of a tuple.</summary>
 let swap (a,b) = (b,a)
+/// <summary>Returns the first element of a triple.</summary>
 let fst3 (a, _, _) = a
+/// <summary>Applies a function to both elements of a pair.</summary>
 let pairmap f (x, y) = f x, f y
+/// <summary>Returns the maximum of two values.</summary>
 let max2 (a,b) = max a b
+/// <summary>Ignores the second argument and returns the first function.</summary>
 let ignoreFirst f _ = f
+/// <summary>Returns "-" for negative numbers, "" otherwise.</summary>
 let signstr x = if x < 0. then "-" else ""
 
 
+/// <summary>Merges two lists of lists by concatenating corresponding inner lists.</summary>
 let mergeTwoListOfLists (l1:List<List<_>>) (l2:List<List<_>>) = List.map2 (fun a b -> a @ b) l1 l2
 
+/// <summary>Merges two arrays of arrays by concatenating corresponding inner arrays.</summary>
 let mergeTwoArrayOfArrays (l1:_[][]) (l2:_[][]) = Array.map2 (fun a b -> Array.append a b) l1 l2
 
+/// <summary>Logical exclusive-or operation.</summary>
 let xor a b = (a && not b) || (not a && b)
 
+/// <summary>Computes successive differences between adjacent elements in a sequence.</summary>
 let inline pairwiseDiff sequence = sequence |> Seq.pairwise |> Seq.map (fun (a,b) -> b - a)
 
 
@@ -78,116 +109,70 @@ let [<Literal>] LatexFormat = "Latex"
 let mutable expressionFormater = Infix.format
 let mutable expressionFormat = "Infix"
 
+/// <summary>Returns spacing appropriate for the current expression format (infix vs LaTeX).</summary>
 let space() = if expressionFormat = InfixFormat then " " else " \\; "
+/// <summary>Returns a newline appropriate for the current expression format.</summary>
 let newline() = if expressionFormat = InfixFormat then "\n" else "\n \\\\ "
+/// <summary>Returns a not-equal symbol appropriate for the current format.</summary>
 let notequalStr() = if expressionFormat = InfixFormat then "<>" else " \\neq; "
 
+/// <summary>Wraps brackets for the current expression format (infix vs LaTeX \left/\right).</summary>
 let leftBrackets si s = if expressionFormat = InfixFormat then si else "\\left" + s
+/// <summary>Wraps brackets for the current expression format (infix vs LaTeX \left/\right).</summary>
 let rightBrackets si s = if expressionFormat = InfixFormat then si else "\\right" + s
 
+/// <summary>Returns a left brace for the current format.</summary>
 let leftBrace () = leftBrackets "{" "\\{"
+/// <summary>Returns a right brace for the current format.</summary>
 let rightBrace () = rightBrackets "}" "\\}"
 
+/// <summary>Returns a left bracket for the current format.</summary>
 let leftBracket () = leftBrackets "[" "\\["
+/// <summary>Returns a right bracket for the current format.</summary>
 let rightBracket () = rightBrackets "]" "\\]"
 
+/// <summary>Formats an expression using the current global expression formatter.</summary>
 let fmt e = expressionFormater e
 
+/// <summary>Creates a symbol expression from a string (alias for Operators.symbol).</summary>
 let symbol = Operators.symbol
 
+/// <summary>Switches the global expression format to Infix notation.</summary>
 let setInfix() =
     expressionFormat <- "Infix"
     expressionFormater <- Infix.format
 
+/// <summary>Switches the global expression format to LaTeX notation.</summary>
 let setLatex() =
     expressionFormat <- "Latex"
     expressionFormater <- LaTeX.format
 
 //========================
 
-type StepTrace(s) =
-    let trace = Hashset()
-    do trace.Add s |> ignore
-    member __.Add e =
-        trace.Add(sprintf "$$%s$$" (expressionFormater e)) |> ignore
-    member __.Add e = trace.Add(sprintf "$$%s$$" (e.ToString())) |> ignore
-    member __.Add s = trace.Add(s) |> ignore
-    member __.Add (s, asText, parameters) =
-        String.Format(s, Seq.toArray parameters
-                        |> Array.map (asText>>fun a -> a:>obj))
-        |> trace.Add
-        |> ignore
-    member __.Add (s, parameters) =
-        String.Format(s, Seq.toArray parameters)
-        |> trace.Add
-        |> ignore
-    member __.Trace = trace
-    override __.ToString() =
-        String.concat "\n\n" trace
-
-let stepTracer isverbose iseq fmt current instructions =
-    let steps = StepTrace("")
-    let nline = if iseq then "\n  " else "  "
-    let rec loop cnt current =
-        function
-        | [] -> current, steps
-        | step :: rest ->
-            let next =
-                match step with
-                | Str s ->
-                    steps.Add(string cnt + ": " + s)
-                    current
-                | Op f ->
-                    let next = f current
-                    steps.Add(string cnt + ": ${0}${1}$\\Longrightarrow {2}$",
-                              [ (if isverbose || cnt = 1 then fmt current else space())
-                                nline
-                                fmt next ])
-                    next
-                | Instr(f, s) ->
-                    let next = f current
-                    steps.Add(string cnt + ": " + s + ":\n\n${0}${1}$\\Longrightarrow {2}$",
-                              [ (if isverbose || cnt = 1 then fmt current else space())
-                                nline
-                                fmt next ])
-                    next
-            loop (cnt + 1) next rest
-    loop 1 current instructions
-
-let expressionTrace = stepTracer false false fmt
-
-let expressionTracer expr instrs = stepTracer false false fmt expr (List.map Op instrs)
-
-//let expressionTracer expr instrs = stepTracer false false fmt expr (List.map Op instrs)
-let expressionInstrTracer expr instrs = stepTracer false false fmt expr (List.map Instr instrs)
-
-type Expression with
-    static member Trace(instrs : _ list, expr:Expression) =
-        stepTracer false false fmt expr (List.map Instr instrs)
-
-    static member Trace(instrs : _ list, expr:Expression) =
-        stepTracer false false fmt expr (List.map Op instrs)
-         
-    member expr.Trace(instrs : _ list) =
-        stepTracer false false fmt expr (List.map Op instrs)
-
-    member expr.Trace(instrs : _ list) =
-        stepTracer false false fmt expr (List.map Instr instrs)
-        
-//========================
-
+/// <summary>Inline alias for abs.</summary>
 let inline absf x = Core.Operators.abs x
+/// <summary>Inline alias for log.</summary>
 let inline logf x = Core.Operators.log x
+/// <summary>Inline alias for exp.</summary>
 let inline expf x = Core.Operators.exp x
+/// <summary>Inline alias for log10.</summary>
 let inline log10f x = Core.Operators.log10 x
+/// <summary>Inline alias for sqrt.</summary>
 let inline sqrtf x = Core.Operators.sqrt x
+/// <summary>Inline alias for sin.</summary>
 let inline sinf x = Core.Operators.sin x
+/// <summary>Inline alias for cos.</summary>
 let inline cosf x = Core.Operators.cos x
+/// <summary>Inline alias for tan.</summary>
 let inline tanf x = Core.Operators.tan x
+/// <summary>Inline alias for acos.</summary>
 let inline acosf x = Core.Operators.acos x
-let ceilf x = FSharp.Core.Operators.ceil x
-let floorf x = FSharp.Core.Operators.floor x
+/// <summary>Inline alias for ceil.</summary>
+let inline ceilf x = FSharp.Core.Operators.ceil x
+/// <summary>Inline alias for floor.</summary>
+let inline floorf x = FSharp.Core.Operators.floor x
 
+/// <summary>Rounds a float to n significant digits, with adaptive precision for small numbers. Returns (rounded, actual digits used).</summary>
 let smartroundEx n x =
     if x > -1. && x < 1. && x <> 0. then
         let p = log10f (absf x)
@@ -196,35 +181,59 @@ let smartroundEx n x =
         else Math.Round(x, roundto), roundto
     else Math.Round(x, n), n
 
+/// <summary>Rounds a float to r significant digits, scaling small numbers before rounding.</summary>
 let smartround2 r x =
     if absf x < 1. then
-        let p = (log10f (absf x)) |> absf |> ceil
+        let p = (log10f (absf x)) |> absf |> ceilf
         let pten = 10. ** p
         let x' = x * pten
         (round r x')/pten
     else round r x
 
+/// <summary>Rounds a float to r significant digits (alias for smartround2).</summary>
+let smartround3 r x =
+    if absf x < 1. then
+        let p = (log10f (absf x)) |> absf |> ceilf
+        let pten = 10. ** p
+        let x' = x * pten
+        (round r x')/pten
+    else round r x
+
+/// <summary>Rounds a float to n significant digits, returning only the rounded value.</summary>
 let smartround n = smartroundEx n >> fst
 
 
 //========================
+/// <summary>Creates an expression from a BigRational.</summary>
 let ofRational r = Expression.FromRational r
+/// <summary>Creates an expression from an int.</summary>
 let ofInteger i = Expression.FromInt32 i
+/// <summary>Creates an expression from a BigInteger.</summary>
 let ofBigInteger i = Expression.FromInteger i
+/// <summary>Creates an expression from a decimal.</summary>
 let inline ofDecimal d = ofRational (BigRational.FromDecimal (decimal d))
+/// <summary>Creates an Approximation expression from a float.</summary>
 let ofFloat x = Approximation (Real x)
 
+/// <summary>Converts a Number expression to a float Approximation.</summary>
 let numToDecimal = function | Number n -> ofFloat(float n) | f -> f
+/// <summary>Converts a Number expression to a rounded float Approximation.</summary>
 let numToDecimalr roundto = function | Number n -> ofFloat(float n |> Prelude.Common.round roundto) | f -> f
+/// <summary>Creates an IntervalF expression from two float bounds.</summary>
 let intervalF a b = IntervalF (IntSharp.Types.Interval.FromInfSup(a,b))
+/// <summary>Creates a raw interval from two float bounds.</summary>
 let intervalFloat(a,b) = IntSharp.Types.Interval.FromInfSup(a,b)
+/// <summary>Creates an Interval expression from two expression bounds.</summary>
 let interval a b = Interval (a,b)
 
+/// <summary>Converts degrees to radians as a symbolic expression.</summary>
 let degreeToRadians deg = 1/180Q * Operators.pi * deg
+/// <summary>Converts radians to degrees as a symbolic expression.</summary>
 let radiansToDegree rad = (180Q * rad)/Operators.pi
  
 //========================
 
+/// <summary>Determines whether a function type only affects the first term of its arguments (e.g., Derivative, Gradient, Integral).</summary>
 let functionFirstTermOnly = function
     | Gradient
     | Derivative
@@ -235,6 +244,9 @@ let functionFirstTermOnly = function
     | Expectation -> true
     | _ -> false
 
+/// <summary>
+/// Represents a function type that can wrap an expression: identity, power, or a named Function.
+/// </summary>
 [<RequireQualifiedAccess>]
 type FuncType =
      | Identity
@@ -253,32 +265,39 @@ type FuncType =
 
 [<RequireQualifiedAccess>]
 module Fn =
-    ///Create a function symbol with name and parameter symbol `x`: fn "g" y = `g(y)`
+    /// <summary>Creates a function symbol with the given name and parameter: <c>fn "g" y = g(y)</c>.</summary>
     let fn name x = FunctionN(Function.Func, [Operators.symbol name;x])
-    ///Create a function symbol with default name "f": fx y = `f(y)`
+    /// <summary>Creates a function symbol with default name "f": <c>fx y = f(y)</c>.</summary>
     let fx x = FunctionN(Function.Func, [Operators.symbol "f";x])
-    ///Create a function with parameter, body and default name "f": fx2 x x^2 = `x |-> x^2`
+    /// <summary>Creates a function with parameter, body, and default name "f": <c>fx2 x (x^2) = x |-> x^2</c>.</summary>
     let fx2 x expr = FunctionN(Function.Func, [Operators.symbol "f";x; expr])
-    ///Create a function with parameter, body and name : fxn "g" x x^2 = `x |-> x^2`
+    /// <summary>Creates a function with parameter, body, and given name: <c>fxn "g" x (x^2) = x |-> x^2</c>.</summary>
     let fxn name x expr = FunctionN(Function.Func, [Operators.symbol name;x; expr])
 
  
+/// <summary>
+/// Static factory for creating function expression nodes (Func type) with various signatures: named/unamed, single/multi-variable, with/without body.
+/// </summary>
 type Fn() =
-    ///Create a function symbol with name and parameter symbol `x`: fn "g" y = `g(y)`
+    /// <summary>Creates a function symbol with name and parameter: <c>fx("g", y) = g(y)</c>.</summary>
     static member fx(name, x) = FunctionN(Function.Func, [Operators.symbol name;x])
+    /// <summary>Creates a multi-variable function with default name "f" and tupled parameters.</summary>
     static member fx(xs: Expression list, expr) = 
         FunctionN(Function.Func, [Operators.symbol "f"; Tupled xs; expr]) 
+    /// <summary>Creates a named multi-variable function with tupled parameters.</summary>
     static member fx(name, xs:Expression list, expr:Expression) = 
         FunctionN(Function.Func, [Operators.symbol name; Tupled xs; expr]) 
-    ///Create a function symbol with default name "f": fx y = `f(y)`
+    /// <summary>Creates a function symbol with default name "f": <c>fx y = f(y)</c>.</summary>
     static member fx x = FunctionN(Function.Func, [Operators.symbol "f";x])
-    ///Create a function with parameter, body and default name "f": fx x x^2 = `x |-> x^2`
+    /// <summary>Creates a function with parameter, body, and default name "f": <c>fx(x, x^2) = x |-> x^2</c>.</summary>
     static member fx(x, expr) = FunctionN(Function.Func, [Operators.symbol "f";x; expr])
-    ///Create a function with parameter, body and name : fx "g" x x^2 = `x |-> x^2`
+    /// <summary>Creates a function with parameter, body, and given name: <c>fx("g", x, x^2) = x |-> x^2</c>.</summary>
     static member fx(name, x, expr) = FunctionN(Function.Func, [Operators.symbol name;x; expr])
 
+/// <summary>Creates an unparameterized gradient expression.</summary>
 let grad0 x = FunctionN(Gradient, [x])
 
+/// <summary>Creates a gradient expression with respect to a variable.</summary>
 let grad var x = FunctionN(Gradient, [x;var] )
 
 ///wrap input expression in Leibniz notation for differentiation.
@@ -293,89 +312,216 @@ let pdiff dx x = FunctionN(PartialDerivative, [x;dx])
 ///a partial derivative with respect to the nth variable
 let pdiffnth n dx x = FunctionN(PartialDerivative, [x;dx;n])
 
+/// <summary>Creates a gamma function expression.</summary>
 let gamma x = Function(Gamma,x)
 
+/// <summary>Creates a digamma function expression.</summary>
 let digamma x = Function(DiGamma, x)
 
+/// <summary>Creates a beta function expression B(a,b).</summary>
 let beta a b = FunctionN(Beta, [a;b])
 
+/// <summary>Creates an incomplete beta function expression.</summary>
 let incompleteBeta a b x = FunctionN(InCompleteBeta, [a;b; x])
 
+/// <summary>Creates a regularized beta function expression.</summary>
 let regularizedBeta a b x = FunctionN(RegularizedBeta, [a;b; x])
 
+/// <summary>Creates log(gamma(x)).</summary>
 let gammaln x = Function(Ln, (gamma x))
 
+/// <summary>Creates gamma(x+1), the factorial via Gamma.</summary>
 let facGamma x = gamma (x+1Q)
+/// <summary>Creates log(gamma(x+1)), the log-factorial via Gamma.</summary>
 let facln x = gammaln (x+1Q)
+/// <summary>Creates a factorial expression.</summary>
 let fac x = Function(Fac, x)
+/// <summary>Creates a binomial coefficient expression C(n,k).</summary>
 let choose n k = FunctionN(Choose, [n;k])
+/// <summary>Creates a binomial coefficient expression (alias for choose).</summary>
 let binomial n k = FunctionN(Choose, [n;k])
+/// <summary>Creates a probability expression P(x).</summary>
 let prob x = FunctionN(Probability, [symbol "P"; x ])
+/// <summary>Creates a named probability expression P_n(x).</summary>
 let probn n x = FunctionN(Probability, [symbol n; x ])
+/// <summary>Creates a conditional probability expression P(x|theta).</summary>
 let probc x theta = FunctionN(Probability, [ symbol "P"; x; theta ])
+/// <summary>Creates a named conditional probability expression P_n(x|theta).</summary>
 let probcn n x theta = FunctionN(Probability, [ symbol n; x; theta ])
+/// <summary>Creates a parameterized probability expression P(x; theta).</summary>
 let probparam x theta = FunctionN(Probability, [symbol "P";  x; theta; Parameter ";" ])
+/// <summary>Creates a named parameterized probability expression P_s(x; theta).</summary>
 let probparamn s x theta = FunctionN(Probability, [symbol s;  x; theta; Parameter ";" ])
 
+/// <summary>Creates an error function expression erf(x).</summary>
 let erf x = Function(Erf, x)
 
+/// <summary>Creates an inverse error function expression erfinv(x).</summary>
 let inverf x = Function(ErfInv, x)
 
+/// <summary>Creates an expectation expression E[x] under distribution distr.</summary>
 let expectation distr x = FunctionN(Function.Expectation, [ x; distr ])
 
+/// <summary>Creates a summation expression from var=start to stop of fx.</summary>
 let summation var start stop fx = FunctionN(SumOver, [fx;var;start;stop])
 
+/// <summary>Creates a product expression from var=start to stop of fx.</summary>
 let products var start stop fx = FunctionN(ProductOver, [fx;var;start;stop])
 
+/// <summary>Sigma symbol alias for summation.</summary>
 let Σ var start stop fx = summation var start stop fx
 
+/// <summary>Pi symbol alias for products.</summary>
 let Π var start stop fx = products var start stop fx
 
+/// <summary>Creates a limit expression: limit of x as var approaches lim.</summary>
 let limit var lim x = FunctionN(Limit, [var;lim;x])
 
+/// <summary>Wraps an expression as a matrix type.</summary>
 let matrix x = Generic(x,GenericExpressionType.Matrix)
 
+/// <summary>Wraps an expression as a vector type.</summary>
 let vec x = Generic(x,GenericExpressionType.Vector)
 
+/// <summary>Creates a transpose expression.</summary>
 let transpose x = Function(Transpose, x)
 
+/// <summary>Creates an inverse expression.</summary>
 let inverse x = Function(Inverse, x)
 
+/// <summary>Creates a superscripted expression x^superscript.</summary>
 let super x superscript = FunctionN(SupIndexed, [x;superscript])
 
+/// <summary>Creates a subscripted expression x_subscript.</summary>
 let sub x subscript = FunctionN(Indexed, [x; subscript])
 
+/// <summary>Creates a multiply-subscripted expression.</summary>
 let subs x subscripts = FunctionN(Indexed, x::subscripts)
 
+/// <summary>Wraps a list of expressions into a Tupled expression.</summary>
 let tuple x = Tupled(x)
 
+/// <summary>Creates the KL-divergence notation D_KL(p || q).</summary>
+let klDivergence px qx = FunctionN(Function.Func, [symbol @"D_{KL}"; tuple [px; qx]])
+
+/// <summary>Creates a symbolic comparison predicate expression.</summary>
+let private comparisonPredicate comparison left right = Operators.applyN comparison [left; right]
+
+/// <summary>Creates a symbolic less-than predicate expression.</summary>
+let (<.) (left: Expression) (right: Expression) = comparisonPredicate LessThan left right
+
+/// <summary>Creates a symbolic less-than-or-equal predicate expression.</summary>
+let (<=.) (left: Expression) (right: Expression) = comparisonPredicate LessThanOrEqual left right
+
+/// <summary>Creates a symbolic greater-than predicate expression.</summary>
+let (>.) (left: Expression) (right: Expression) = comparisonPredicate GreaterThan left right
+
+/// <summary>Creates a symbolic greater-than-or-equal predicate expression.</summary>
+let (>=.) (left: Expression) (right: Expression) = comparisonPredicate GreaterThanOrEqual left right
+
+/// <summary>Creates a symbolic equality predicate expression.</summary>
+let (==.) (left: Expression) (right: Expression) = comparisonPredicate Equal left right
+
+/// <summary>Creates a symbolic inequality predicate expression.</summary>
+let (<>.) (left: Expression) (right: Expression) = comparisonPredicate NotEqual left right
+
+/// <summary>Combines symbolic predicate expressions with logical and.</summary>
+let all conditions = Operators.applyN And conditions
+
+/// <summary>Combines symbolic predicate expressions with logical or.</summary>
+let any conditions = Operators.applyN Or conditions
+
+/// <summary>Negates a symbolic predicate expression.</summary>
+let notc condition = Operators.applyN Not [condition]
+
+/// <summary>Represents one branch in a piecewise expression builder.</summary>
+type PiecewiseCase =
+    private
+    | ConditionalPiecewiseCase of value: Expression * condition: Expression
+    | OtherwisePiecewiseCase of Expression
+
+/// <summary>Creates a conditional branch for the piecewise DSL.</summary>
+let when_ condition value = ConditionalPiecewiseCase(value, condition)
+
+/// <summary>Creates the unconditional default branch for the piecewise DSL.</summary>
+let otherwise value = OtherwisePiecewiseCase value
+
+/// <summary>Creates a piecewise expression from conditional branches and a default value.</summary>
+let piecewise defaultValue conditionalCases =
+    let branch =
+        function
+        | ConditionalPiecewiseCase(value, condition) -> Tupled [value; condition]
+        | OtherwisePiecewiseCase _ ->
+            invalidArg
+                "conditionalCases"
+                "Use cases [...] when including an otherwise branch, or pass only when_ branches to piecewise."
+
+    conditionalCases
+    |> List.map branch
+    |> fun branches -> Operators.applyN Piecewise (branches @ [defaultValue])
+
+/// <summary>Creates a piecewise expression from conditional branches followed by an otherwise branch.</summary>
+let cases piecewiseCases =
+    let rec loop acc =
+        function
+        | [] -> invalidArg "piecewiseCases" "A piecewise case list must end with otherwise."
+        | OtherwisePiecewiseCase defaultValue :: [] ->
+            acc |> List.rev |> piecewise defaultValue
+        | OtherwisePiecewiseCase _ :: _ ->
+            invalidArg "piecewiseCases" "The otherwise branch must be the final piecewise case."
+        | (ConditionalPiecewiseCase _ as branch) :: rest ->
+            loop (branch :: acc) rest
+
+    loop [] piecewiseCases
+
+/// <summary>Recognizes canonical piecewise expressions as ordered conditional branches and a default value.</summary>
+let (|IsPiecewise|_|) =
+    function
+    | FunctionN(Piecewise, branches) ->
+        let rec loop acc =
+            function
+            | [defaultValue] -> Some(List.rev acc, defaultValue)
+            | Tupled [value; condition] :: rest -> loop ((value, condition) :: acc) rest
+            | _ -> None
+
+        loop [] branches
+    | _ -> None
+
+/// <summary>Operator alias for super (superscript).</summary>
 let (^) a b = super a b
 
+/// <summary>Creates a Definition expression.</summary>
 let define a b = Definition(a,b, "")
 
-open type Fn
-let q = symbol "q"
-let qq = fx (tuple[q;q], q + q)
 
 ///Define with left, right and description
 let defineStr def = Definition def
 
+/// <summary>Extracts the body of a Definition expression, returning the original if not a Definition.</summary>
 let extractDefinition = function Definition(_,b, _) -> b | x -> x
 
+/// <summary>Creates an indefinite integral expression.</summary>
 let integral dx x = FunctionN(Integral, [ x; dx ])
 
+/// <summary>Creates a definite integral expression from a to b.</summary>
 let defintegral dx a b x = FunctionN(Integral, [ x; dx; a; b ])
 
+/// <summary>Holds/seals an expression to prevent simplification.</summary>
 let hold x = Id (x,"")
 
+/// <summary>Holds/seals an expression with a tag string.</summary>
 let taghold s x = Id(x,s)
 
+/// <summary>Alias for hold.</summary>
 let cage x = hold x
 
+/// <summary>Alias for hold.</summary>
 let seal x = hold x
 
+/// <summary>Creates a ceiling function expression.</summary>
 let ceil x = Function(Ceil, x)
 
+/// <summary>Creates a floor function expression.</summary>
 let floor x = Function(Floor,x)
 
 ///isolate "extracts" exprToIsolate from expr by dividing expr by exprToIsolate
@@ -403,11 +549,20 @@ let holdAndIsolateTagged f tag a b = f a (taghold tag b) |> isolate (taghold tag
 ///this is just a function that holds a and b and multiplies them. hold keeps them from being simplified 
 let dot a b = hold a * (repeat 2 hold b) //repeat 2 for the case a = b
 
+/// <summary>
+/// Utilities for manipulating held (sealed) expressions, including extracting leading negatives and removing holds.
+/// </summary>
 module Hold =
+    /// <summary>
+    /// Extracts a leading negative factor from a sealed product, factoring out -1.
+    /// </summary>
     let extractLeadingNegative = function
         | Id(Product (Number n::_) as p, _) when n < 0N -> -1 * hold (p / -1)
         | x -> x
 
+    /// <summary>
+    /// Removes the hold (seal) from an expression, returning the inner expression directly.
+    /// </summary>
     let remove = function
         | Id (x, _) -> x
         | x -> x
@@ -497,18 +652,24 @@ let (|IsFunctionExpr|_|) = function
     | FunctionN(Func, [ f;x; fx ]) -> Some(f,x,fx)
     | _ -> None
 
-/// This active pattern matches a function expression with only the function name and its argument.
-/// It returns a tuple with the function name and its argument.
-/// If the input does not match this pattern, it returns None.
+/// <summary>
+/// Active pattern matching a function expression with only a name and argument (no body), returning (name, argument).
+/// </summary>
 let (|IsFunctionExprNameOnly|_|) = function
     | FunctionN(Func, [ f;x ]) -> Some(f,x)
     | _ -> None
     
+/// <summary>
+/// Active pattern that matches a function expression with optional body, returning (name, params, optional body).
+/// </summary>
 let (|IsFunctionExprAny|_|) = function
     | FunctionN(Func, [ f; x; fx ]) -> Some(f,x,Some fx)
     | FunctionN(Func, [ f; x ]) -> Some(f,x,None)
     | _ -> None
 
+/// <summary>
+/// Active pattern that wraps any expression as a FuncType: Function, Power, or Identity with its argument.
+/// </summary>
 let (|AsFunction|_|) input =
      match input with
      | Function(f, x) -> Some(FuncType.Function f,x)
@@ -517,7 +678,8 @@ let (|AsFunction|_|) input =
 
 /// This active pattern matches a Probability expression with only the function name and its argument (in that order)
 let (|IsProb|_|) input =
-    let inner = function  
+    /// <summary>Extracts the inner argument from a probability expression.</summary>
+    let inner = function
         | FunctionN(Probability, nm::x::_) -> Some(nm, x) 
         | Product [FunctionN(Probability, nm::x::_); FunctionN(Probability, nm2::x2::_)] -> 
             Some (symbol $"{nm} and {nm2}", Tuples.combine x x2)
@@ -535,28 +697,46 @@ let (|IsCondProb|_|) input =
      | Definition(FunctionN(Probability, [Identifier (Symbol nm); x; y]), _, _) -> Some(nm,x,y)
      | _ -> None
 
+/// <summary>
+/// Active pattern matching an Expectation function, returning (expression, distribution).
+/// </summary>
 let (|IsExpectation|_|) input =
      match input with
      | FunctionN(Function.Expectation, [x; p]) -> Some(x, p)
      | _ -> None
 
+/// <summary>
+/// Active pattern matching a Choose (binomial coefficient) function, returning (n, k).
+/// </summary>
 let (|Binomial|_|) input =
      match input with
      | FunctionN(Choose, [n;k]) -> Some(n,k)
      | _ -> None
 
+/// <summary>
+/// Active pattern matching an indefinite Integral function, returning (expression, variable).
+/// </summary>
 let (|IsIntegral|_|) = function
      | FunctionN(Integral, [ x; dx ]) -> Some(x,dx)
      | _ -> None
 
+/// <summary>
+/// Active pattern matching a definite Integral function, returning (expression, variable, lower, upper).
+/// </summary>
 let (|IsDefiniteIntegral|_|) = function
      | FunctionN(Integral, [ x; dx;a;b ]) -> Some(x,dx,a,b)
      | _ -> None
 
+/// <summary>
+/// Active pattern matching a Matrix generic expression, returning the inner expression.
+/// </summary>
 let (|IsMatrix|_|) = function
      | Generic(x,GenericExpressionType.Matrix) -> Some(x)
      | _ -> None
 
+/// <summary>
+/// Active pattern matching a Vector generic expression, returning the inner expression.
+/// </summary>
 let (|IsVector|_|) = function
     | Generic(x,GenericExpressionType.Vector) -> Some(x)
     | _ -> None
@@ -570,41 +750,62 @@ let (|IsDerivative|_|) = function
     | FunctionN(Derivative as f, [ x; dx ]) -> Some(f, x,dx)
     | _ -> None
 
+/// <summary>
+/// Active pattern matching an nth-order derivative (including partial), returning (operator, expression, variable, order).
+/// </summary>
 let (|IsNthDerivative|_|) = function
     | FunctionN(Derivative as f, [ x; dx; n ]) -> Some(f, x,dx,n)
     | FunctionN(PartialDerivative as f, [ x; dx; n ]) -> Some(f, x,dx,n)
     | _ -> None
 
+/// <summary>
+/// Active pattern matching a total Derivative, returning (expression, variable).
+/// </summary>
 let (|IsTotalDerivative|_|) = function
     | FunctionN(Derivative, [ x; dx ]) -> Some(x,dx)
     | _ -> None
 
+/// <summary>
+/// Active pattern matching a PartialDerivative, returning (expression, variable).
+/// </summary>
 let (|IsPartialDerivative|_|) = function
     | FunctionN(PartialDerivative, [ x; dx ]) -> Some(x,dx)
     | _ -> None
 
+/// <summary>
+/// Active pattern matching a Gradient function, returning (expression, variable).
+/// </summary>
 let (|IsGradient|_|) = function
     | FunctionN(Gradient, [ x; dx ]) -> Some(x,dx)
     | _ -> None
 
+/// <summary>
+/// Active pattern matching a Limit function, returning (variable, limit point, expression).
+/// </summary>
 let (|IsLimit|_|) = function
     | FunctionN(Limit, [var;lim;x])  -> Some(var,lim,x)
     | _ -> None
 
-///(fx,var,start, stop)
+/// <summary>
+/// Active pattern matching a SumOver summation, returning (fx, var, start, stop).
+/// </summary>
 let (|Summation|_|) input =
      match input with
      | FunctionN(SumOver, [fx;var;start; stop]) -> Some(fx,var,start, stop)
      | _ -> None
 
-///(fx, var)
+/// <summary>
+/// Active pattern matching a SumOver summation, returning (fx, var) regardless of bounds.
+/// </summary>
 let (|SummationVar|_|) input =
      match input with
      | FunctionN(SumOver, [fx;var]) -> Some(fx,var)
      | FunctionN(SumOver, [fx;var;_; _]) -> Some(fx,var)
      | _ -> None
 
-///(fx)
+/// <summary>
+/// Active pattern matching a SumOver summation, returning the term fx regardless of other parameters.
+/// </summary>
 let (|SummationTerm|_|) input =
      match input with
      | FunctionN(SumOver, [fx]) -> Some(fx)
@@ -612,20 +813,26 @@ let (|SummationTerm|_|) input =
      | FunctionN(SumOver, [fx;_]) -> Some(fx)
      | _ -> None
 
-///(fx,var,start, stop)
+/// <summary>
+/// Active pattern matching a ProductOver expression, returning (fx, var, start, stop).
+/// </summary>
 let (|Products|_|) input =
     match input with
     | FunctionN(ProductOver, [fx;var;start; stop]) -> Some(fx,var,start, stop) 
     | _ -> None
 
-///(fx, var)
+/// <summary>
+/// Active pattern matching a ProductOver expression, returning (fx, var) regardless of bounds.
+/// </summary>
 let (|ProductsVar|_|) input =
     match input with
     | FunctionN(ProductOver, [fx;var]) -> Some(fx,var) 
     | FunctionN(ProductOver, [fx;var;_; _]) -> Some(fx,var)
     | _ -> None
 
-///(fx)
+/// <summary>
+/// Active pattern matching a ProductOver expression, returning the term fx regardless of other parameters.
+/// </summary>
 let (|ProductsTerm|_|) input =
     match input with
     | FunctionN(ProductOver, [fx]) -> Some(fx) 
@@ -633,26 +840,55 @@ let (|ProductsTerm|_|) input =
     | FunctionN(ProductOver, [fx;_]) -> Some(fx)
     | _ -> None
 
+/// <summary>
+/// Active pattern matching an Indexed expression, returning the base expression.
+/// </summary>
 let (|IsIndexed|_|) input =
     match input with 
     | FunctionN(Indexed, w::_) -> Some w 
     | _ -> None
 
-//active pattern for superposition principle
-let (|IsLinearFn|_|) input =
+/// <summary>
+/// Identifies the fixed context of a linear symbolic operator.
+/// </summary>
+type LinearFnContext =
+    | TotalDerivativeContext of dx: Expression
+    | PartialDerivativeContext of dx: Expression
+    | IntegralContext of dx: Expression
+    | SummationContext of var: Expression * start: Expression * stop: Expression
+    | ExpectationContext of distribution: Expression
+
+/// <summary>
+/// Active pattern matching linear functions and their fixed context for the superposition principle.
+/// </summary>
+let (|IsLinearFnWithContext|_|) input =
     match input with
-    | IsTotalDerivative(e, dx) -> Some(e, diff dx)
-    | IsPartialDerivative(e, dx) -> Some(e, pdiff dx) 
-    | IsIntegral(e, dx) -> Some(e, integral dx)
-    | Summation(fx, var, start, stop) -> Some(fx, fun x -> summation x var start stop)
-    | Sum l as sums -> Some(sums, id)
+    | IsTotalDerivative(e, dx) -> Some(TotalDerivativeContext dx, e, diff dx)
+    | IsPartialDerivative(e, dx) -> Some(PartialDerivativeContext dx, e, pdiff dx) 
+    | IsIntegral(e, dx) -> Some(IntegralContext dx, e, integral dx)
+    | Summation(fx, var, start, stop) -> Some(SummationContext(var, start, stop), fx, summation var start stop)
+    | IsExpectation(e, p) -> Some(ExpectationContext p, e, expectation p)
     | _ -> None
 
+/// <summary>
+/// Active pattern matching linear functions for the superposition principle: f(a+b) = f(a)+f(b).
+/// </summary>
+let (|IsLinearFn|_|) input =
+    match input with
+    | IsLinearFnWithContext(_, inner, rebuild) -> Some(inner, rebuild)
+    | _ -> None
+
+/// <summary>
+/// Active pattern matching a sealed (Id) expression, returning the inner expression.
+/// </summary>
 let (|IsSealed|_|) input =
     match input with
     | Id(x,_) -> Some(x)
     | _ -> None
 
+/// <summary>
+/// Active pattern matching a Power expression, returning (base, exponent).
+/// </summary>
 let (|IsPower|_|) input = 
     match input with
     | Power(x,n) -> Some(x,n)
@@ -696,20 +932,35 @@ let gdiffn1 D expr =
         | _ -> D expr
     | _ -> D expr
 
+/// <summary>Partial derivative that handles nesting (combines repeated derivatives into nth order).</summary>
 let pdiffn dx x = gdiffn1 (pdiff dx) x
+/// <summary>Total derivative that handles nesting (combines repeated derivatives into nth order).</summary>
 let diffn dx x = gdiffn1 (diff dx) x
 //==============
 
+/// <summary>
+/// Static factory for creating summation expressions with the Σ symbol.
+/// </summary>
 type Summations() =
-    //sigma symbol
+    /// <summary>
+    /// Creates a summation from var=start to stop of fx.
+    /// </summary>
     static member Σ(var, start, stop, fx) = summation var start stop fx
+    /// <summary>
+    /// Creates a summation over var of fx (bounds unspecified).
+    /// </summary>
     static member Σ(var, fx) = FunctionN(SumOver, [fx;var])
 
+/// <summary>
+/// Probability expression utilities: extracting expectations, inner probabilities, conditional variables, and converting conditional to joint probabilities.
+/// </summary>
 module Prob =
+    /// <summary>Extracts the distribution from an Expectation expression.</summary>
     let expectationsDistribution = function
         | IsExpectation (_, px) -> px
         | _ -> Undefined
 
+    /// <summary>Extracts the inner probability variable from an Expectation expression.</summary>
     let expectationsInnerProb = function
         | IsExpectation (_, IsProb (_, x)) -> x
         | _ -> Undefined
@@ -718,10 +969,13 @@ module Prob =
         | IsProb (_, x) -> x
         | _ -> Undefined
 
+    /// <summary>Determines whether an expression is a probability expression.</summary>
     let isProb = function | IsProb _ -> true | _ -> false
 
+    /// <summary>Determines whether an expression is an expectation expression.</summary>
     let isExpectation = function IsExpectation _ -> true | _ -> false  
 
+    /// <summary>Extracts the variable(s) from a probability expression, handling conditional and joint cases.</summary>
     let getVariable = 
         let getinner = function 
             | IsProb(_, x) -> Some x
@@ -734,6 +988,7 @@ module Prob =
         | Definition(px, _, _) -> getinner px
         | px -> getinner px
 
+    /// <summary>Extracts the (variable, condition) pair from a conditional probability expression.</summary>
     let getVariableConditional =  
         let getinner = function 
             | IsCondProb(_, x,y) -> Some (x,y)
@@ -743,7 +998,7 @@ module Prob =
         | px -> getinner px      
 
 
-    //P(A|B) = P(A∩B)/P(B)
+    /// <summary>Converts a conditional probability P(A|B) to a joint ratio P(A∩B)/P(B).</summary>
     let condToJoint = function
         | IsCondProb(n, x, theta) ->
             probn n (tuple [x; theta]) / probn n theta
@@ -758,6 +1013,7 @@ module Prob =
 
 //////////
 
+/// <summary>Converts a string matrix to a LaTeX table string with column headers.</summary>
 let toLatexTableString colheaders (t: string[][]) =
     let colhtext =
         colheaders
@@ -784,6 +1040,7 @@ let toLatexTableString colheaders (t: string[][]) =
     + footer
 
 
+/// <summary>Wraps a string in \text{} for LaTeX or returns it as-is for infix format.</summary>
 let fmttext (s: string) = 
     if expressionFormat = LatexFormat then $"\\text{{{s}}}"
     else s

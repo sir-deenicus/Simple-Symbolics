@@ -204,14 +204,16 @@ let unitPower =
             | None -> unitexpr)
 
 // Parser for basic unit or unit in parentheses
-let unitTerm = unitPower <|> (between (str_ws "(") (str_ws ")") unitExpr)
+let unitTerm = unitPower <|> (between (str_ws "(") (ws >>. str_ws ")") unitExpr)
 
-// Build the unitExpr parser
+// Build the unitExpr parser. Spaces are allowed around * and /, but an operator only joins the
+// unit when a unit follows it: in `(1 + 2) m / 2` the `/ 2` is left for arithmetic.
 do
-    unitExprRef
-    := let multiply = str_ws "*" >>% fun x y -> UnitExpr.Multiply(x, y) in
-       let divide = str_ws "/" >>% fun x y -> UnitExpr.Divide(x, y) in
-       chainl1 unitTerm (multiply <|> divide)
+    let multiply = str_ws "*" >>% fun x y -> UnitExpr.Multiply(x, y)
+    let divide = str_ws "/" >>% fun x y -> UnitExpr.Divide(x, y)
+    unitExprRef.Value <-
+        pipe2 unitTerm (many (attempt (ws >>. (multiply <|> divide) .>>. unitTerm)))
+            (fun first rest -> List.fold (fun acc (op, u) -> op acc u) first rest)
 
 let expr, exprRef = createParserForwardedToRef ()
  
@@ -303,19 +305,10 @@ let variableParser: Parser<Expr, unit> =
     identifierString
     |>> (Expression.Symbol >> Variable)
 
-let tokenStartAfterSpace (c: char) =
-    isLetter c || isDigit c || c = '(' || c = '.' || c = '_'
-
-// Parse a variable followed by a unit ONLY if the token after whitespace is a unit.
-// If there is whitespace and another “expression-looking token” after it (like `x`),
-// fail so other parsers (like user function application) can handle it.
+// A variable, optionally followed by a unit: `a kg`.
 let variableWithUnit : Parser<Expr, unit> =
     variableParser >>= fun var ->
-        (attempt (ws1 >>. unitExpr |>> fun u -> UnitExpr(var, u)))
-        <|> (notFollowedBy (ws1 >>. satisfy tokenStartAfterSpace) >>% var)
-
-let variableBare : Parser<Expr, unit> =
-    variableParser .>> notFollowedBy (ws1 >>. satisfy tokenStartAfterSpace)
+        (attempt (ws1 >>. unitExpr |>> fun u -> UnitExpr(var, u))) <|> preturn var
 
 let numberWithCustomUnit: Parser<_, unit> =
     pipe2
@@ -327,30 +320,78 @@ let numberWithCustomUnit: Parser<_, unit> =
             else
                 UnitExpr(num, UnitExpr.BasicUnit(Custom(depluralize unit)))) // Combine the parsed number and unit into a tuple
 
-let functionNames =
-    [ "cos"; "sin"; "tan"; "ln"; "expand"; "exp"; "sqrt"; "simplify"; "floor"; "ceil" ]
+let private unary (f: Expression -> Expression) =
+    { MinArgs = 1; MaxArgs = 1; Apply = List.exactlyOne >> f }
 
-let functionCallToExpressionFn =
+let private roundBuiltin =
     function
-    | "cos" -> Expression.Cos
-    | "sin" -> Expression.Sin
-    | "tan" -> Expression.Tan
-    | "ln" -> Expression.Ln
-    | "exp" -> Expression.Exp
-    | "sqrt" -> Expression.Sqrt
-    | "simplify" -> Expression.simplify
-    | "expand" -> Algebraic.expand
-    | "floor" -> floor
-    | "ceil" -> ceil
-    | _ -> failwith "function not supported"
- 
-let functionParser =
-    choice
-        [ for name in functionNames do
-              yield
-                  (stringCIReturn name name .>> ws)
-                  >>. between (str_ws "(") (str_ws ")") expr
-                  |>> fun arg -> FunctionCall(name, arg) ] 
+    | [ e ] -> Rational.round 0 e
+    | [ e; Expression.Number n ] when n.IsInteger -> Rational.round (int n.Numerator) e
+    | _ -> failwith "round: the precision must be an integer, as in round(x, 3)"
+
+let private factorPolynomial x p =
+    Solving.Polynomial.factor x p |> fst |> Option.defaultValue p
+
+// An integer gets its prime factorization; a polynomial gets its rational linear factors.
+let private factorBuiltin =
+    function
+    | [ Expression.Number n as e ] when n.IsInteger ->
+        match primeFactorsExpr e with
+        | Some p when n.Numerator.Sign < 0 -> -p
+        | Some p -> p
+        | None -> e
+    | [ p ] ->
+        let p = Algebraic.expand p
+        match Seq.toList (Polynomial.variables p) with
+        | [ x ] -> factorPolynomial x p
+        | [] -> p
+        | _ -> failwith "factor: the expression has more than one variable; name one, as in factor(p, x)"
+    | [ p; x ] -> factorPolynomial x (Algebraic.expand p)
+    | _ -> failwith "factor expects 1 or 2 arguments"
+
+let builtins =
+    Dictionary<string, Builtin>(
+        dict
+            [ "cos", unary Expression.Cos
+              "sin", unary Expression.Sin
+              "tan", unary Expression.Tan
+              "ln", unary Expression.Ln
+              "exp", unary Expression.Exp
+              "sqrt", unary Expression.Sqrt
+              "simplify", unary Expression.simplify
+              "expand", unary Algebraic.expand
+              "floor", unary floor
+              "ceil", unary ceil
+              "round", { MinArgs = 1; MaxArgs = 2; Apply = roundBuiltin }
+              // integers only; Undefined otherwise
+              "gcd", { MinArgs = 2; MaxArgs = Int32.MaxValue; Apply = Numbers.gcd }
+              "lcm", { MinArgs = 2; MaxArgs = Int32.MaxValue; Apply = Numbers.lcm }
+              "factor", { MinArgs = 1; MaxArgs = 2; Apply = factorBuiltin } ],
+        StringComparer.OrdinalIgnoreCase)
+
+let isBuiltin name = builtins.ContainsKey name
+
+let applyBuiltin name (args: Expression list) =
+    let b = builtins[name]
+    let n = List.length args
+
+    if n < b.MinArgs || n > b.MaxArgs then
+        let expected =
+            if b.MinArgs = b.MaxArgs then
+                sprintf "%d argument%s" b.MinArgs (if b.MinArgs = 1 then "" else "s")
+            elif b.MaxArgs = Int32.MaxValue then sprintf "at least %d arguments" b.MinArgs
+            else sprintf "%d to %d arguments" b.MinArgs b.MaxArgs
+        failwithf "%s expects %s, got %d" name expected n
+
+    b.Apply args
+
+// Every call, built-in or user-defined, is name(arg, ...). Arguments are full expressions.
+let argList : Parser<Expr list, unit> =
+    between (str_ws "(") (pstring ")") (sepBy1 (expr .>> ws) (str_ws ","))
+
+let callParser : Parser<Expr, unit> =
+    pipe2 (identifierString .>> ws) argList (fun name args ->
+        if isBuiltin name then FunctionCall(name, args) else UserFunctionCall(name, args))
 
 let solveForParser: Parser<Expr, unit> =
     skipStringCI "solve"
@@ -370,17 +411,6 @@ let logParser =
     .>>. expr
     .>> str_ws ")"
     |>> fun (base_, arg) -> Log(base_, arg)
- 
-let roundParser : Parser<Expr, unit> =
-    let openParen  = str_ws "("
-    let closeParen = str_ws ")"
-    skipStringCI "round"
-    >>. openParen
-    >>. pipe2
-            (expr .>> ws)                                   // inner expression
-            (opt (pchar ',' >>. ws >>. pint32 .>> ws))      // optional , precision
-            (fun e precision -> Round(e, precision))
-    .>> closeParen
 
 let parens : Parser<Expr, unit> =
     let openParen  = pstring "(" >>. ws
@@ -400,97 +430,27 @@ let standaloneUnitAsOne : Parser<Expr, unit> =
     unitExpr
     |>> fun u -> UnitExpr(Number (Expression.FromInteger 1I), u)
 
-let variableWithUnitArg : Parser<Expr, unit> =
-    pipe2 variableParser (opt (attempt (ws1 >>. unitExpr))) (fun var unit ->
-        match unit with
-        | Some u -> UnitExpr(var, u)
-        | None -> var)
-
-// Tight versions for use inside user-function arguments.
-// Key rule: DO NOT consume whitespace AFTER ')', so the ws1 separator can see it.
-let parensArg : Parser<Expr, unit> =
-    let openParen  = pstring "(" >>. ws
-    let closeParen = ws >>. pstring ")"
-    pipe2
-        (between openParen closeParen expr)
-        (opt (attempt (ws1 >>. unitExpr)))
-        (fun expr unitexpr ->
-            match unitexpr with
-            | Some u -> UnitExpr(expr, u)
-            | None -> expr)
-
-let roundParserArg : Parser<Expr, unit> =
-    let openParen  = pstring "(" >>. ws
-    let closeParen = ws >>. pstring ")"
-    skipStringCI "round"
-    >>. openParen
-    >>. pipe2
-            (expr .>> ws)
-            (opt (pchar ',' >>. ws >>. pint32 .>> ws))
-            (fun e precision -> Round(e, precision))
-    .>> closeParen
-
-let functionParserArg : Parser<Expr, unit> =
-    choice
-        [ for name in functionNames do
-              yield
-                  (stringCIReturn name name .>> ws)
-                  >>. between (pstring "(" >>. ws) (ws >>. pstring ")") expr
-                  |>> fun arg -> FunctionCall(name, arg) ]
-
-let logParserArg : Parser<Expr, unit> =
-    let openParen  = pstring "(" >>. ws
-    let closeParen = ws >>. pstring ")"
-    pstring "log" >>. str_ws "_" >>. (variableParser <|> simpleNumber)
-    .>> openParen
-    .>>. expr
-    .>> closeParen
-    |>> fun (base_, arg) -> Log(base_, arg)
-
-let argAtom : Parser<Expr, unit> =
-    choice
-        [ attempt roundParserArg
-          attempt functionParserArg
-          attempt logParserArg
-          attempt parensArg
-          attempt numberWithCustomUnit
-          attempt simpleNumberWithCustomUnit
-          attempt standaloneUnitAsOne
-          attempt variableWithUnitArg
-          attempt variableParser
-          attempt scaledNumber
-          simpleNumber ]
-
-let userFunctionCallParser : Parser<Expr, unit> =
-    pipe2
-        identifierString
-        (ws1 >>. notFollowedBy unitExpr >>. sepBy1 argAtom ws1)
-        (fun name args -> UserFunctionCall(name, args))
- 
 let choices: Parser<Expr, unit> =
     choice
         [ attempt defineUnitParser
           attempt solveForParser
           attempt solveForAltParser
-          attempt roundParser
-          attempt functionParser
           attempt logParser
-          attempt userFunctionCallParser
+          attempt (callParser .>> ws)
           attempt (parens .>> ws)
           attempt (numberWithCustomUnit .>> ws)
           attempt (simpleNumberWithCustomUnit .>> ws)
-          attempt standaloneUnitAsOne
+          attempt (standaloneUnitAsOne .>> ws)
           attempt (variableWithUnit .>> ws)
-          attempt (variableBare .>> ws)
           attempt (scaledNumber .>> ws)
           simpleNumber .>> ws ]
  
 let powchoices: Parser<Expr, unit> =
     choice
-        [ attempt functionParser
-          attempt logParser
+        [ attempt logParser
+          attempt (callParser .>> ws)
           attempt (parens .>> ws)
-          attempt (variableBare .>> ws)
+          attempt (variableParser .>> ws)
           attempt (scaledNumber .>> ws)
           simpleNumber .>> ws ]
 
@@ -541,6 +501,9 @@ let opApply op a b = op (a, b)
 // Parse multiplication and division
 let factor = chainl1 term (mulOp <|> divOp |>> opApply)
 
+// A whole line: a function definition or an expression.
+let statement, statementRef = createParserForwardedToRef<Expr, unit> ()
+
 // Parse addition and subtraction
 do
     let arithmetic = chainl1 factor (addOp <|> subOp |>> opApply)
@@ -551,17 +514,20 @@ do
             | Some right -> Equation(left, right)
             | None -> left)
 
+    // f(x, y) = body. Built-in names can't be redefined, so `cos(x) = 1/2` stays an equation.
     let functionDefParser : Parser<Expr, unit> =
-        pipe2
-            (pipe2 identifierString (many1 (attempt (ws1 >>. identifierString))) (fun name ps -> name, ps))
-            (ws >>. pchar '=' >>. ws >>. arithmetic)
-            (fun (name, ps) body -> DefineFunction(name, ps, body))
+        let name =
+            identifierString >>= fun n -> if isBuiltin n then fail "built-in function name" else preturn n
+        let parameters = between (str_ws "(") (str_ws ")") (sepBy1 (identifierString .>> ws) (str_ws ","))
+        pipe3 (name .>> ws) parameters (pchar '=' >>. ws >>. arithmetic) (fun name ps body ->
+            DefineFunction(name, ps, body))
 
-    let topLevel =
-        attempt functionDefParser <|> equationParser
+    // Definitions are recognised only at the start of a line, so `f(x) = 3` inside an
+    // expression (e.g. after `solve for x in`) is an equation.
+    statementRef.Value <- attempt functionDefParser <|> expr
 
     exprRef.Value <-
-        pipe2 topLevel (opt outputModifierParser) (fun e modifierOpt ->
+        pipe2 equationParser (opt outputModifierParser) (fun e modifierOpt ->
             match modifierOpt with
             | None -> e
             | Some (UnitMod u) -> ForcedUnitOutput(e, u)
@@ -574,7 +540,7 @@ let parse (input:string) =
     if String.IsNullOrWhiteSpace (input.Trim()) then
         failwith "input is empty"
     else
-        match run (ws >>. expr .>> ws .>> eof) input with
+        match run (ws >>. statement .>> ws .>> eof) input with
         | Success(result, _, _) -> Result.Ok result
         | Failure(errorMsg, _, _) -> Result.Error errorMsg
 
@@ -588,7 +554,7 @@ let mparse (input:string) =
         |> Array.map (fun l -> l.TrimEnd())          // keep leading spaces if meaningful for future, trim end only
         |> Array.filter (fun l -> l.Trim() <> "")    // drop blank / whitespace-only lines
         |> Array.map (fun line ->
-            match run (ws >>. expr .>> ws .>> eof) line with
+            match run (ws >>. statement .>> ws .>> eof) line with
             | Success(result, _, _) -> result
             | Failure(msg, _, _) -> failwithf "Line parse error: %s\nLine: %s" msg line)
         |> Array.toList

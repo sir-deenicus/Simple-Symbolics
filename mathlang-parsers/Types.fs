@@ -77,15 +77,20 @@ type Expr =
     | Multiply of Expr * Expr
     | Divide of Expr * Expr
     | Power of Expr * Expr
-    | FunctionCall of string * Expr
+    | FunctionCall of string * Expr list
     | Log of Expr * Expr
-    | Round of Expr * int option              
-    | FormatFloat of Expr  
+    | FormatFloat of Expr
     | SolveFor of Expr * Expr          
     | Differential of Expr * Expr 
     | Equation of Expr * Expr        
     | FormatToEnglish of Expr * int option 
     | DefineFunction of string * string list * Expr
-    | UserFunctionCall of string * Expr list  
-    
+    | UserFunctionCall of string * Expr list
+
+/// A built-in function: the range of argument counts it accepts, and its implementation.
+type Builtin =
+    { MinArgs: int
+      MaxArgs: int
+      Apply: Expression list -> Expression }
+
  

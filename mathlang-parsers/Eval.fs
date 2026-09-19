@@ -145,7 +145,21 @@ let toCompoundUnits (targetUnitExprs: UnitExpr list) (x: Units.Units) : (Express
     
     iterate x [] targetUnitExprs
 
-      
+/// Replaces unbound unit variables with dimensionless symbols, so `a kg` can be printed.
+/// Only used for display: evaluated results keep their Var nodes for solving.
+let rec freeVarsAsSymbols =
+    function
+    | Units.UnitsExpr.Var v -> Units.UnitsExpr.Const(Expression.Symbol v)
+    | Units.UnitsExpr.Add(a, b) -> Units.UnitsExpr.Add(freeVarsAsSymbols a, freeVarsAsSymbols b)
+    | Units.UnitsExpr.Mul(a, b) -> Units.UnitsExpr.Mul(freeVarsAsSymbols a, freeVarsAsSymbols b)
+    | Units.UnitsExpr.Div(a, b) -> Units.UnitsExpr.Div(freeVarsAsSymbols a, freeVarsAsSymbols b)
+    | Units.UnitsExpr.Pow(a, b) -> Units.UnitsExpr.Pow(freeVarsAsSymbols a, freeVarsAsSymbols b)
+    | Units.UnitsExpr.Neg a -> Units.UnitsExpr.Neg(freeVarsAsSymbols a)
+    | Units.UnitsExpr.ForcedUnit(a, u) -> Units.UnitsExpr.ForcedUnit(freeVarsAsSymbols a, u)
+    | e -> e
+
+let evalForDisplay u = Units.UnitsExpr.eval [] (freeVarsAsSymbols u)
+
 type ExpressionChoice =
     | NoExpression
     | UnitExpression of Units.UnitsExpr
@@ -196,7 +210,7 @@ type ExpressionChoice =
 
         match this with
         | NoExpression -> ""
-        | UnitExpression u -> Units.UnitsExpr.eval [] u |> Units.simplifyUnitDesc
+        | UnitExpression u -> evalForDisplay u |> Units.simplifyUnitDesc
         | EquationListExpression [eq]
         | EquationExpression eq -> $"{eq.ToString()}"
         | EquationListExpression eql -> 
@@ -205,14 +219,14 @@ type ExpressionChoice =
             |> String.concat "\n"
 
         | ForcedUnitCompoundExpr(unitexpr, tounitexprs) -> 
-            let e = Units.UnitsExpr.eval [] unitexpr 
+            let e = evalForDisplay unitexpr 
             let results = toCompoundUnits tounitexprs e   
             // Format as "X unit1, Y unit2, Z unit3" 
             let formatted = prettifyCompoundUnits results  
             if formatted = "" then "0"
             else formatted
         | ForcedUnitExpression(unitexpr, tounitexpr) ->
-            let e = Units.UnitsExpr.eval [] unitexpr
+            let e = evalForDisplay unitexpr
             let asUnit = unitExprToUnits (tounitexpr.Simplify()) 
             match Units.toUnitQuantity asUnit e, tounitexpr with
             | Some q, UnitExpr.BasicUnit USD ->
@@ -268,9 +282,8 @@ let rec substitute (env: Map<string, Expr>) (expr: Expr) : Expr =
     | Divide(a, b) -> Divide(sub a, sub b)
     | Power(a, b) -> Power(sub a, sub b)
 
-    | FunctionCall(name, a) -> FunctionCall(name, sub a)
+    | FunctionCall(name, args) -> FunctionCall(name, List.map sub args)
     | Log(b, a) -> Log(sub b, sub a)
-    | Round(e, n) -> Round(sub e, n)
     | FormatFloat e -> FormatFloat(sub e)
     | FormatToEnglish(e, n) -> FormatToEnglish(sub e, n)
 
@@ -308,8 +321,8 @@ let rec evalUnitExpr =
                 evalUnitExpr (substitute env body)
         | _ ->
             failwithf "Unknown function: %s" name
-    | Round _ | FormatFloat _ | FormatToEnglish _ ->
-        failwith "format/round not valid in unit expression context"
+    | FormatFloat _ | FormatToEnglish _ ->
+        failwith "format not valid in unit expression context"
     | _ -> failwith "invalid unit expression"
 
 let evalExpr e =
@@ -329,7 +342,10 @@ let evalExpr e =
         | Power(a, b) -> opfun (fun a b -> a ** b) (eval a) (eval b)
         | Variable v -> Some v 
         | Log(base_, arg) -> Option.map2 (fun b a -> Expression.Log(b, a)) (eval base_) (eval arg)
-        | FunctionCall(f, e) -> Option.map (functionCallToExpressionFn f) (eval e)
+        | FunctionCall(f, args) ->
+            let values = List.map eval args
+            if List.forall Option.isSome values then Some(applyBuiltin f (List.map Option.get values))
+            else None
         | UserFunctionCall(name, args) ->
             match userFunctions.TryGetValue(name) with
             | true, (ps, body) when List.length ps = List.length args ->
@@ -337,16 +353,12 @@ let evalExpr e =
                 eval (substitute env body)
             | _ ->
                 None
-        | Round(e, precisionOpt) -> 
-            Option.map (fun e ->
-                let p = defaultArg precisionOpt 0
-                Rational.round p e) (eval e) 
         | FormatFloat e ->
             Option.map (fun e -> Rational.round 0 e) (eval e)
         | _ -> None 
     eval e
 
-let rec eval =
+let rec evalStatement =
     function
     | DefineFunction(name, ps, body) ->
         userFunctions.[name] <- (ps, body)
@@ -359,7 +371,7 @@ let rec eval =
                 String(sprintf "Arity mismatch: %s expects %d args, got %d" name (List.length ps) (List.length args))
             else
                 let env = List.zip ps args |> Map.ofList
-                eval (substitute env body)
+                evalStatement (substitute env body)
         | _ ->
             String(sprintf "Unknown function: %s" name)
  
@@ -387,12 +399,13 @@ let rec eval =
         | Some t, Some l, Some r ->
             EquationListExpression (Solving.solveFor t (Equations.Equation(l, r)))
         | _ -> String "Error solving equation."
-    | Round(e, n) ->
-        match evalExpr (Round(e, n)) with
-        | Some v -> PureExpression v
-        | None -> PureExpression (Expression.Symbol ("Could not round expression."))
     | e ->
         match evalExpr e with
         | Some e -> PureExpression e
         | None -> UnitExpression(evalUnitExpr e)
+
+/// Evaluates a parsed line. Errors raised with failwith, such as a built-in called with the
+/// wrong number of arguments, come back as a String result instead of an exception.
+let eval e =
+    try evalStatement e with Microsoft.FSharp.Core.Operators.Failure msg -> String msg
         

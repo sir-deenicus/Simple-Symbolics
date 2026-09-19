@@ -555,11 +555,22 @@ let inline rem n d =
     let rec loop n = if n >= d then loop (n-d) else n
     loop n
 
-/// <summary>Greatest common divisor of two BigRationals using Euclidean algorithm.</summary>
-let rec gcd c d =
-    match (abs c,abs d) with
-    | (a, n) when n = 0N -> a
-    | (a,b) -> gcd b (rem a b)
+/// <summary>Greatest common measure of two BigRationals: the largest rational g such that both c and d
+/// are integer multiples of g. For reduced fractions a/b and c/d this is gcd(a, c) / lcm(b, d),
+/// e.g. 1/2 and 1/3 give 1/6. On integers it is the ordinary gcd. Signs are ignored, and a zero
+/// argument returns the absolute value of the other.</summary>
+let greatestCommonMeasure (c : BigRational) (d : BigRational) =
+    let c, d = abs c, abs d
+    if d = 0N then c
+    elif c = 0N then d
+    else
+        let n = BigInteger.GreatestCommonDivisor(c.Numerator, d.Numerator)
+        let m = BigInteger.GreatestCommonDivisor(c.Denominator, d.Denominator)
+        BigRational.FromBigInt n / BigRational.FromBigInt (c.Denominator / m * d.Denominator)
+
+/// <summary>Alias for Numbers.gcd2: greatest common divisor of two integer expressions.
+/// Returns Undefined if either argument is not an integer; use greatestCommonMeasure for rationals.</summary>
+let gcd a b = Numbers.gcd2 a b
 
 /// <summary>Generates all prime numbers up to n using a sieve.</summary>
 let primeSeive n =

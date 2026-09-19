@@ -121,9 +121,9 @@ module Algebraic =
     /// Example: a*b + a*c → a*(b + c).</summary>
     let consolidateSums = consolidateSumsBy (Array.maxBy Structure.width)
 
-    /// <summary>Intersects all terms in a sum to find common factors and a common numeric coefficient (gcd).
+    /// <summary>Intersects all terms in a sum to find common factors and a common numeric coefficient.
     /// Iterates through the terms, building the intersection of their product children, and computing
-    /// the gcd of any numeric coefficients.
+    /// the greatest common measure of any numeric coefficients.
     /// Returns (listOfCommonFactors, commonNumericCoefficient).
     /// Used internally by consolidateSums2.</summary>
     let intersectAll l =
@@ -136,7 +136,7 @@ module Algebraic =
 
         let curset = Hashset(List.head l |> Structure.listOfProduct)
 
-        /// <summary>Recursively intersects terms, tracking the numeric gcd in cnum.</summary>
+        /// <summary>Recursively intersects terms, tracking the common numeric measure in cnum.</summary>
         let rec loop (cnum : BigRational) =
             function
             | Product ps :: rest ->
@@ -145,7 +145,7 @@ module Algebraic =
                     elif not cnum.IsInteger then
                         if getNumber (Product ps) = cnum then cnum
                         else 1N
-                    else gcd (getNumber (Product ps)) cnum
+                    else greatestCommonMeasure (getNumber (Product ps)) cnum
                 curset.IntersectWith ps
                 if curset.Count = 0 && num' = 1N then [], 1N
                 else loop num' rest
@@ -154,7 +154,7 @@ module Algebraic =
                     if not cnum.IsInteger then
                         if n = cnum then cnum
                         else 1N
-                    else gcd n cnum
+                    else greatestCommonMeasure n cnum
                 if curset.Count = 0 && num' = 1N then [], 1N
                 else loop num' rest
             | f :: rest ->

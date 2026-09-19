@@ -8,8 +8,308 @@ open MathNet.Numerics
 open NumberProperties
 open Prelude.Math
 
+/// How a unit is written. Pure notation: the magnitude of one displayed unit is
+/// carried by UnitDisplayBasis.Scale and is never recovered from this tree.
+[<RequireQualifiedAccess>]
+type UnitDisplay =
+    | One
+    | Named of string
+    | Product of UnitDisplay * UnitDisplay
+    | Quotient of UnitDisplay * UnitDisplay
+    | Power of UnitDisplay * int
+    /// An unnamed scaled unit such as (2*meter). The scale is notation: the
+    /// enclosing basis's Scale already includes it.
+    | Scaled of Expression * UnitDisplay
+
+/// One displayed unit (Notation) is Scale * Dimension. A value v with
+/// v.Unit = Dimension displays as the coefficient v.Quantity / Scale.
+type UnitDisplayBasis =
+    { Scale : Expression
+      Dimension : Expression
+      Notation : UnitDisplay }
+
+module UnitDisplay =
+    // The constructors apply display identities only: x*1 = x, x/1 = x, x^0 = 1,
+    // x^1 = x, x^-n = 1/x^n, (n/d)*x = (n*x)/d, (n/d)/x = n/(d*x), 1/(n/d) = d/n.
+    let rec mul a b =
+        match a, b with
+        | UnitDisplay.One, x
+        | x, UnitDisplay.One -> x
+        | UnitDisplay.Quotient(n1, d1), UnitDisplay.Quotient(n2, d2) -> div (mul n1 n2) (mul d1 d2)
+        | UnitDisplay.Quotient(n, d), x -> div (mul n x) d
+        | x, UnitDisplay.Quotient(n, d) -> div (mul x n) d
+        | _ -> UnitDisplay.Product(a, b)
+
+    and div a b =
+        match a, b with
+        | x, UnitDisplay.One -> x
+        | x, UnitDisplay.Quotient(UnitDisplay.One, d) -> mul x d
+        | UnitDisplay.One, UnitDisplay.Quotient(n, d) -> div d n
+        | UnitDisplay.Quotient(n, d), x -> div n (mul d x)
+        | _ -> UnitDisplay.Quotient(a, b)
+
+    let rec pow x n =
+        match x, n with
+        | _, 0
+        | UnitDisplay.One, _ -> UnitDisplay.One
+        | _, 1 -> x
+        | _, n when n < 0 -> div UnitDisplay.One (pow x -n)
+        | UnitDisplay.Power(y, m), n -> pow y (m * n)
+        | _ -> UnitDisplay.Power(x, n)
+
+    let scaled (scale : Expression) notation =
+        match notation with
+        | UnitDisplay.Scaled(inner, x) -> UnitDisplay.Scaled(scale * inner, x)
+        | x -> UnitDisplay.Scaled(scale, x)
+
+    /// Notation in a dimension's own symbols, e.g. meters/sec^2. None when the
+    /// dimension is not a product of integer powers of symbols.
+    let rec ofDimension (dimension : Expression) =
+        match dimension with
+        | Number n when n = 1N -> Some UnitDisplay.One
+        | Identifier(Symbol s) -> Some(UnitDisplay.Named s)
+        | Power(x, AsBigInteger k) when abs k <= 1000I ->
+            ofDimension x |> Option.map (fun d -> pow d (int k))
+        | Product factors ->
+            let parts = List.map ofDimension factors
+            if List.forall Option.isSome parts then
+                Some(parts |> List.map Option.get |> List.reduce mul)
+            else None
+        | _ -> None
+
+    let private isAtomicName (name : string) =
+        name <> "" && Seq.forall (fun c -> System.Char.IsLetterOrDigit c || c = '_') name
+
+    let private latexText (name : string) =
+        let escape c =
+            match c with
+            | '\\' -> "\\textbackslash{}"
+            | '{' | '}' | '$' | '&' | '#' | '_' | '%' -> "\\" + string c
+            | '^' -> "\\^{}"
+            | '~' -> "\\~{}"
+            | c -> string c
+        "\\text{" + (name |> Seq.map escape |> String.concat "") + "}"
+
+    let private group isLatex text =
+        if isLatex then "\\left(" + text + "\\right)" else "(" + text + ")"
+
+    // An opaque name such as "metric ton" is grouped wherever it is an operand in infix.
+    let private operandName s = if isAtomicName s then s else "(" + s + ")"
+
+    // A scale multiplied into a unit, grouped when it binds looser than *: (a + b)*m.
+    let private scaleFactor isLatex (scale : Expression) =
+        let text = if isLatex then LaTeX.format scale else Infix.format scale
+        match scale with
+        | Sum _ -> group isLatex text
+        | _ -> text
+
+    let rec private formatInfix notation =
+        let group s = "(" + s + ")"
+        let name = operandName
+        let factor = function
+            | UnitDisplay.Named s -> name s
+            | UnitDisplay.Quotient _ as x -> group (formatInfix x)
+            | x -> formatInfix x
+        let denominator = function
+            | UnitDisplay.Named s -> name s
+            | UnitDisplay.Product _
+            | UnitDisplay.Quotient _ as x -> group (formatInfix x)
+            | x -> formatInfix x
+        let powerBase = function
+            | UnitDisplay.Named s -> name s
+            | UnitDisplay.One
+            | UnitDisplay.Scaled _ as x -> formatInfix x
+            | x -> group (formatInfix x)
+        match notation with
+        | UnitDisplay.One -> "1"
+        | UnitDisplay.Named s -> s
+        | UnitDisplay.Product(a, b) -> factor a + "*" + factor b
+        | UnitDisplay.Quotient(n, d) -> factor n + "/" + denominator d
+        | UnitDisplay.Power(x, n) -> powerBase x + "^" + (if n < 0 then group (string n) else string n)
+        | UnitDisplay.Scaled(scale, UnitDisplay.One) -> group (Infix.format scale)
+        | UnitDisplay.Scaled(scale, UnitDisplay.Named s) -> group (scaleFactor false scale + "*" + name s)
+        | UnitDisplay.Scaled(scale, x) -> group (scaleFactor false scale + "*" + formatInfix x)
+
+    let rec private formatLatex notation =
+        let group s = "\\left(" + s + "\\right)"
+        match notation with
+        | UnitDisplay.One -> "1"
+        | UnitDisplay.Named s -> if isAtomicName s then LaTeX.format (symbol s) else latexText s
+        | UnitDisplay.Product(a, b) -> formatLatex a + " \\cdot " + formatLatex b
+        | UnitDisplay.Quotient(n, d) -> "\\frac{" + formatLatex n + "}{" + formatLatex d + "}"
+        | UnitDisplay.Power(x, n) ->
+            let powerBase =
+                match x with
+                | UnitDisplay.Named _
+                | UnitDisplay.One
+                | UnitDisplay.Scaled _ -> formatLatex x
+                | _ -> group (formatLatex x)
+            powerBase + "^{" + string n + "}"
+        | UnitDisplay.Scaled(scale, UnitDisplay.One) -> group (LaTeX.format scale)
+        | UnitDisplay.Scaled(scale, x) -> group (scaleFactor true scale + " \\cdot " + formatLatex x)
+
+    /// Unit notation as infix text, or as LaTeX when isLatex.
+    let format isLatex notation =
+        if isLatex then formatLatex notation else formatInfix notation
+
+    /// The display rounding of Units.ToString (3 digits) and Units.To (1 digit):
+    /// the shown coefficient and its text.
+    let roundedCoefficient digits (coefficient : Expression) =
+        match Expression.simplify coefficient with
+        | IntervalF i as c ->
+            let struct(l, r) = i.Pair
+            let ql, rl = smartroundEx digits l
+            let qr, rr = smartroundEx digits r
+            c, $"[{Expression.toSciNumString rl ql}{space()}..{space()}{Expression.toSciNumString rr qr}]"
+        | c ->
+            match Expression.toFloat c with
+            | Some f ->
+                let q, r = smartroundEx digits f
+                ofFloat q, Expression.toSciNumString r q
+            | None ->
+                let shown = Rational.simplifyNumbers digits c
+                shown, shown.ToFormattedString()
+
+    let private groupCoefficient isLatex (shown : Expression) text =
+        let isQuotient = function
+            | Number n -> not n.IsInteger
+            | Power(_, Number n) -> n < 0N
+            | _ -> false
+        let grouped =
+            match shown with
+            | Sum _ -> true
+            | _ when isLatex -> false
+            | Product factors -> List.exists isQuotient factors
+            | x -> isQuotient x
+        if grouped then group isLatex text else text
+
+    /// Text for `coefficient` units of `notation` in the current format, e.g. 2 W/sec.
+    /// The coefficient is exact; `policy` gives the shown (possibly rounded) coefficient
+    /// and its text. A coefficient of exactly 1 is omitted beside a unit; a
+    /// dimensionless value shows the coefficient alone.
+    let formatQuantity (policy : Expression -> Expression * string) (coefficient : Expression) notation =
+        let isLatex = expressionFormat = LatexFormat
+        match notation with
+        | UnitDisplay.One -> snd (policy coefficient)
+        | _ when coefficient = 1Q -> format isLatex notation
+        | _ ->
+            let shown, text = policy coefficient
+            let unitText =
+                match notation with
+                | UnitDisplay.Named s when not isLatex -> operandName s
+                | _ -> format isLatex notation
+            groupCoefficient isLatex shown text + space() + unitText
+
+module UnitDisplayBasis =
+    /// A scale a coefficient may be divided by: a nonzero, finite number.
+    let isUsableScale = function
+        | Number n -> n <> 0N
+        | Approximation(Real r) -> r <> 0. && System.Double.IsFinite r
+        | _ -> false
+
+    /// The basis that naming a unit definition gives it: one `name` is
+    /// quantity * dimension. An empty name or an unusable quantity gives none.
+    let ofName (quantity : Expression) dimension (name : string) =
+        if name = "" || not (isUsableScale quantity) then None
+        else Some { Scale = quantity; Dimension = dimension; Notation = UnitDisplay.Named name }
+
+    /// Scale 1, written in the dimension's own symbols.
+    let canonical dimension =
+        UnitDisplay.ofDimension dimension
+        |> Option.map (fun notation -> { Scale = 1Q; Dimension = dimension; Notation = notation })
+
+    let mul a b =
+        { Scale = a.Scale * b.Scale
+          Dimension = a.Dimension * b.Dimension
+          Notation = UnitDisplay.mul a.Notation b.Notation }
+
+    let div a b =
+        { Scale = a.Scale / b.Scale
+          Dimension = a.Dimension / b.Dimension
+          Notation = UnitDisplay.div a.Notation b.Notation }
+
+    let pow a (n : int) =
+        { Scale = a.Scale ** n
+          Dimension = a.Dimension ** n
+          Notation = UnitDisplay.pow a.Notation n }
+
+    let reciprocal a = div { Scale = 1Q; Dimension = 1Q; Notation = UnitDisplay.One } a
+
+    /// The coefficient c with c * basis.Scale = quantity.
+    let coefficient basis (quantity : Expression) = Expression.simplify (quantity / basis.Scale)
+
+    let private siPrefixWords =
+        [ 1000Q, "kilo"
+          1_000_000Q, "mega"
+          1_000_000_000Q, "giga"
+          10Q ** 12, "tera"
+          10Q ** 15, "peta"
+          10Q ** 18, "exa" ]
+
+    // Physical definitions of the names recognized here. None means the name may
+    // occur in a compound but cannot itself acquire another prefix (e.g. kg/hr).
+    // Some true uses prefix words; Some false uses SI prefix symbols.
+    let private prefixUnits =
+        let m, s, g = symbol "meters", symbol "sec", symbol "g"
+        [ "bits", (1Q, symbol "bits", Some true)
+          "bytes", (8Q, symbol "bits", Some true)
+          "flop", (1Q, symbol "flop", Some true)
+          "meter", (1Q, m, Some true)
+          "g", (1Q, g, Some false)
+          "W", (1000Q, g * m ** 2 / s ** 3, Some false)
+          "J", (1000Q, g * m ** 2 / s ** 2, Some false)
+          "N", (1000Q, g * m / s ** 2, Some false)
+          "sec", (1Q, s, None)
+          "hr", (3600Q, s, None)
+          "hrs", (3600Q, s, None)
+          "kg", (1000Q, g, None) ]
+        |> Map.ofList
+
+    /// Prefix one numerator factor, only after the entire original notation has
+    /// been checked against its physical scale and dimension. Unknown names and
+    /// unsupported powers keep their explicit Scaled notation.
+    let prefixedNotation (multiplier : Expression) basis =
+        let rec meaning = function
+            | UnitDisplay.One -> Some(1Q, 1Q)
+            | UnitDisplay.Named name ->
+                Map.tryFind name prefixUnits |> Option.map (fun (q, u, _) -> q, u)
+            | UnitDisplay.Product(a, b) ->
+                Option.map2 (fun (aq, au) (bq, bu) -> aq*bq, au*bu) (meaning a) (meaning b)
+            | UnitDisplay.Quotient(a, b) ->
+                Option.map2 (fun (aq, au) (bq, bu) -> aq/bq, au/bu) (meaning a) (meaning b)
+            | UnitDisplay.Power(a, n) -> meaning a |> Option.map (fun (q, u) -> q ** n, u ** n)
+            | UnitDisplay.Scaled(q, a) -> meaning a |> Option.map (fun (aq, u) -> q*aq, u)
+        let rec prefix (word : string) notation =
+            match notation with
+            | UnitDisplay.Named name ->
+                match Map.tryFind name prefixUnits with
+                | Some(_, _, Some useWord) ->
+                    let prefixText =
+                        if useWord then word
+                        elif word = "kilo" then "k"
+                        else word.Substring(0, 1).ToUpperInvariant()
+                    Some(UnitDisplay.Named(prefixText + name))
+                | _ -> None
+            | UnitDisplay.Product(a, b) ->
+                prefix word a |> Option.map (fun a' -> UnitDisplay.mul a' b)
+                |> Option.orElseWith (fun () -> prefix word b |> Option.map (UnitDisplay.mul a))
+            | UnitDisplay.Quotient(a, b) -> prefix word a |> Option.map (fun a' -> UnitDisplay.div a' b)
+            | _ -> None
+        match meaning basis.Notation with
+        | Some(q, u) when Expression.simplify q = Expression.simplify basis.Scale
+                          && Expression.simplify u = Expression.simplify basis.Dimension ->
+            siPrefixWords |> List.tryFind (fun (m, _) -> m = multiplier)
+            |> Option.bind (fun (_, word) -> prefix word basis.Notation)
+        | _ -> None
+
+    /// Compatibility helper for callers requesting a single prefixed name.
+    let prefixedName multiplier basis =
+        match prefixedNotation multiplier basis with
+        | Some(UnitDisplay.Named name) -> Some name
+        | _ -> None
+
 type Units(q : Expression, u : Expression, ?altUnit, ?dispAltUnit) =
-    let mutable altunit = defaultArg altUnit ("")
+    let mutable basis = UnitDisplayBasis.ofName q u (defaultArg altUnit "")
     let mutable dispaltunit = defaultArg dispAltUnit false
     new(unitname:string) = Units(1Q, symbol unitname, unitname)
     new(unitname:string, altunit:string) = Units(1Q, symbol unitname, altunit)
@@ -22,64 +322,112 @@ type Units(q : Expression, u : Expression, ?altUnit, ?dispAltUnit) =
         | Number x when x = 1N -> ""
         | x -> x.ToFormattedString()
 
+    /// A value whose display preference is `displayBasis`. The preference is kept
+    /// only when its Dimension is u and its Scale is a usable divisor.
+    static member internal Create(q : Expression, u : Expression, displayBasis : UnitDisplayBasis option) =
+        let r = Units(q, u)
+        r.DisplayBasis <- displayBasis
+        r
+
     member __.Quantity = q
     member __.Unit = u
 
-    member __.AltUnit
-        with get () = altunit
-        and set u = altunit <- u
+    /// The preferred display basis, if any. It never changes Quantity * Unit.
+    member __.DisplayBasis
+        with get () = basis
+        and internal set (b : UnitDisplayBasis option) =
+            basis <- b |> Option.filter (fun b -> b.Dimension = u && UnitDisplayBasis.isUsableScale b.Scale)
+
+    /// Legacy label. Reading gives the infix notation of exactly one of this value, e.g.
+    /// km for km, (2*km) for 2*km, and "" without a preference. Setting names this
+    /// value's current magnitude with an opaque name; "" clears the preference.
+    member t.AltUnit
+        with get () =
+            match basis with
+            | None -> ""
+            | Some preferred ->
+                let one = Units.BasisOfOne t |> Option.defaultValue preferred
+                UnitDisplay.format false one.Notation
+        and set (name : string) = basis <- UnitDisplayBasis.ofName q u name
 
     member __.DisplayWithAltUnit
         with get () = dispaltunit
-        and  set t = dispaltunit <- t 
+        and  set t = dispaltunit <- t
 
-    member __.GetAltString() = sprintf "%s %s" (u.ToFormattedString()) altunit
+    member t.GetAltString() = sprintf "%s %s" (u.ToFormattedString()) t.AltUnit
 
     member __.Reciprocal (u:Units) =
-        Units(Rational.reciprocal u.Quantity, Rational.reciprocal u.Unit)
+        Units.Create(Rational.reciprocal u.Quantity, Rational.reciprocal u.Unit,
+                     u.DisplayBasis |> Option.map UnitDisplayBasis.reciprocal)
 
     member u.ToQuantity u2 = Units.ToUnitQuantity(u, u2)
 
     static member Zero = Units(0Q, 0Q)
 
+    /// A basis whose one displayed unit is exactly x's magnitude: x's preference when
+    /// its Scale is x.Quantity, else the prefixed name when one applies (megabytes),
+    /// else a Scaled label over the preferred (or canonical) notation. None when
+    /// x.Quantity is not a usable scale.
+    static member BasisOfOne(x : Units) =
+        if not (UnitDisplayBasis.isUsableScale x.Quantity) then None
+        else
+            x.DisplayBasis
+            |> Option.orElseWith (fun () -> UnitDisplayBasis.canonical x.Unit)
+            |> Option.map (fun preferred ->
+                match Expression.simplify (x.Quantity / preferred.Scale) with
+                | Number n when n = 1N -> preferred
+                | Approximation(Real r) when r = 1.0 -> preferred
+                | ratio ->
+                    let notation =
+                        match UnitDisplayBasis.prefixedNotation ratio preferred with
+                        | Some notation -> notation
+                        | None -> UnitDisplay.scaled ratio preferred.Notation
+                    { preferred with Scale = x.Quantity; Notation = notation })
+
+    /// Combines the operands' display bases with `op`. An operand without a preference
+    /// contributes its canonical basis; two operands without preferences give none.
+    static member internal ComposeBases(op, a : Units, b : Units) =
+        match a.DisplayBasis, b.DisplayBasis with
+        | None, None -> None
+        | pa, pb ->
+            let orCanonical p (x : Units) = p |> Option.orElseWith (fun () -> UnitDisplayBasis.canonical x.Unit)
+            Option.map2 op (orCanonical pa a) (orCanonical pb b)
+
     static member (+) (a : Units, b : Units) =
         if a.Unit = b.Unit then
-            Units(a.Quantity + b.Quantity, a.Unit, a.AltUnit)
-        elif b.Unit = 0Q then Units(a.Quantity, a.Unit, a.AltUnit)
-        elif a.Unit = 0Q then Units(b.Quantity, b.Unit, b.AltUnit)
+            Units.Create(a.Quantity + b.Quantity, a.Unit, a.DisplayBasis |> Option.orElse b.DisplayBasis)
+        elif b.Unit = 0Q then Units.Create(a.Quantity, a.Unit, a.DisplayBasis)
+        elif a.Unit = 0Q then Units.Create(b.Quantity, b.Unit, b.DisplayBasis)
         else failwith $"Units don't match {a.Unit}, {b.Unit}"
     static member (+) (a : Units, b : int) = a + Units(ofInteger b, 1Q, "")
     static member (+) (a : int, b:Units) = Units(ofInteger a, 1Q, "") + b
-  
-    static member (~-) (a : Units) = Units(-a.Quantity, a.Unit, a.AltUnit)
+
+    static member (~-) (a : Units) = Units.Create(-a.Quantity, a.Unit, a.DisplayBasis)
     static member (-) (a : Units, b : Units) = a + -1 * b
     static member (-) (a : Units, b : int) = a - Units(ofInteger b, 1Q, "")
     static member (-) (a : int, b:Units) = Units(ofInteger a, 1Q, "") - b
     static member (*) (a : Units, b : Units) =
-        Units
+        Units.Create
             (a.Quantity * b.Quantity, a.Unit * b.Unit,
-                a.AltUnit + " " + b.AltUnit)
+                Units.ComposeBases(UnitDisplayBasis.mul, a, b))
 
     static member (*) (a : Units, b : Expression) =
-        Units(a.Quantity * b, a.Unit, a.AltUnit)
+        Units.Create(a.Quantity * b, a.Unit, a.DisplayBasis)
 
     static member (*) (a : Units, b : int) =
-        Units(a.Quantity * b, a.Unit, a.AltUnit)
-         
+        Units.Create(a.Quantity * b, a.Unit, a.DisplayBasis)
+
     static member (*) (a : Expression, b : Units) =
-        Units(a * b.Quantity, b.Unit,
-                Units.numstr a + (if b.AltUnit = "" then
-                                     b.Unit.ToFormattedString()
-                                  else b.AltUnit)) 
+        Units.Create(a * b.Quantity, b.Unit, b.DisplayBasis)
 
     static member (*) (a : float, b : Units) = ofFloat a * b
-    
+
     static member (*) (a : int, b : Units) = Expression.FromInt32 a * b
 
     static member (*) (a : Units, b : float) =
-        Units(a.Quantity * ofFloat b, a.Unit, a.AltUnit)
+        Units.Create(a.Quantity * ofFloat b, a.Unit, a.DisplayBasis)
 
-    static member Abs(a : Units) = Units(abs a.Quantity, a.Unit, a.AltUnit)
+    static member Abs(a : Units) = Units.Create(abs a.Quantity, a.Unit, a.DisplayBasis)
 
     static member Sqrt(x:Units) =
         Units
@@ -87,45 +435,42 @@ type Units(q : Expression, u : Expression, ?altUnit, ?dispAltUnit) =
                 Expression.simplify((sqrt x.Unit) |> rm Exponents.expandRationalPower))
 
     static member Pow(a : Units, b : int) =
-        Units(a.Quantity ** b, a.Unit ** b, a.AltUnit + "^" + string b)
+        Units.Create(a.Quantity ** b, a.Unit ** b, a.DisplayBasis |> Option.map (fun p -> UnitDisplayBasis.pow p b))
 
     static member Pow(a : Units, b : Expression) =
-        Units
+        let displayBasis =
+            match b with
+            | AsBigInteger n when abs n <= 1000I ->
+                a.DisplayBasis |> Option.map (fun p -> UnitDisplayBasis.pow p (int n))
+            | _ -> None
+        Units.Create
             (Expression.simplify (a.Quantity ** b),
-                Expression.simplify (a.Unit ** b))
+                Expression.simplify (a.Unit ** b), displayBasis)
     static member (/) (a : Units, b : Expression) =
-        Units(a.Quantity / b, a.Unit, a.AltUnit)
+        Units.Create(a.Quantity / b, a.Unit, a.DisplayBasis)
     static member (/) (a : Units, b : Units) =
-        Units
+        Units.Create
             (a.Quantity / b.Quantity, a.Unit / b.Unit,
-                a.AltUnit + "/" + b.AltUnit)
+                Units.ComposeBases(UnitDisplayBasis.div, a, b))
     static member (/) (a : Expression, b : Units) =
-        Units(a / b.Quantity, 1 / b.Unit, b.AltUnit + "^-1")
+        Units.Create(a / b.Quantity, 1 / b.Unit, b.DisplayBasis |> Option.map UnitDisplayBasis.reciprocal)
 
+    /// a written as a count of b, e.g. 27.0 km/hr, with the legacy 1-digit rounding.
+    /// None when the dimensions differ or b's magnitude is not a usable scale
+    /// (zero or symbolic): no other unit is substituted for the requested one.
     static member To(a : Units, b : Units) =
-        if a.Unit = b.Unit then
-            let altunit =
-                if b.AltUnit = "" then
-                    Units.numstr b.Quantity + " " + b.Unit.ToFormattedString()
-                else b.AltUnit
-
-            let qstr = 
-                match Expression.simplify ((a / b).Quantity) with
-                | IntervalF i ->
-                    let struct(l,r) = i.Pair
-                    let ql, rl = smartroundEx 1 l
-                    let qr, rr = smartroundEx 1 r
-                    let qstrl = Expression.toSciNumString rl ql
-                    let qstrr = Expression.toSciNumString rr qr
-                    $"[{qstrl}{space()}..{space()}{qstrr}]" 
-                | _ ->
-                    match Expression.toFloat (a / b).Quantity with
-                    | Some f ->
-                        let q, r = smartroundEx 1 f
-                        Expression.toSciNumString r q
-                    | None -> (Rational.simplifyNumbers 1 (Expression.simplify ((a / b).Quantity))).ToFormattedString()
-            Some(sprintf "%s%s%s" qstr (space()) altunit, qstr.Length)
-        else None
+        if a.Unit <> b.Unit || not (UnitDisplayBasis.isUsableScale b.Quantity) then None
+        else
+            match Units.BasisOfOne b with
+            | Some target ->
+                let coefficient = UnitDisplayBasis.coefficient target a.Quantity
+                let _, qstr = UnitDisplay.roundedCoefficient 1 coefficient
+                Some(UnitDisplay.formatQuantity (UnitDisplay.roundedCoefficient 1) coefficient target.Notation, qstr.Length)
+            | None ->
+                // b's dimension has no notation, e.g. meters^(1/2): the legacy label.
+                let altunit = Units.numstr b.Quantity + " " + b.Unit.ToFormattedString()
+                let _, qstr = UnitDisplay.roundedCoefficient 1 (a / b).Quantity
+                Some(sprintf "%s%s%s" qstr (space()) altunit, qstr.Length)
 
     static member ToUnitQuantity(a : Units, b : Units) =
         if a.Unit = b.Unit then
@@ -133,30 +478,38 @@ type Units(q : Expression, u : Expression, ?altUnit, ?dispAltUnit) =
         else None
 
     override t.ToString() =
-        match Expression.simplify t.Quantity with 
+        match basis with
+        | Some preferred when dispaltunit ->
+            UnitDisplay.formatQuantity (UnitDisplay.roundedCoefficient 3)
+                (UnitDisplayBasis.coefficient preferred t.Quantity) preferred.Notation
+        | _ ->
+        match Expression.simplify t.Quantity with
         | IntervalF i ->
             let struct(l,r) = i.Pair
             let ql, rl = smartroundEx 3 l
             let qr, rr = smartroundEx 3 r
             let qstrl = Expression.toSciNumString rl ql
-            let qstrr = Expression.toSciNumString rr qr 
+            let qstrr = Expression.toSciNumString rr qr
             let unitstr = if t.Unit = 1Q then "" else  " " + t.Unit.ToFormattedString()
-            $"[{qstrl}{unitstr}..{qstrr}{unitstr}]" 
+            $"[{qstrl}{unitstr}..{qstrr}{unitstr}]"
         | _ ->
             match t.Quantity.ToFloat() with
             | Some f ->
                 let q, r = smartroundEx 3 f
                 let qstr = Expression.toSciNumString r q
                 if t.Unit = 1Q then qstr
-                else sprintf "%s%s%s" qstr (space()) (if dispaltunit then altunit else t.Unit.ToFormattedString())
+                else sprintf "%s%s%s" qstr (space()) (t.Unit.ToFormattedString())
             | _ ->
                 let qstr = (Rational.simplifyNumbers 3 (Expression.simplify t.Quantity)).ToFormattedString()
                 if t.Unit = 1Q then qstr
-                else sprintf "%s%s%s" qstr (space()) (if dispaltunit then altunit else t.Unit.ToFormattedString())
+                else sprintf "%s%s%s" qstr (space()) (t.Unit.ToFormattedString())
 
 let setAlt alt (u : Units) =
     u.AltUnit <- alt
     u
+
+/// A new value equal to u under its own display name; u keeps its name.
+let withAlt alt (u : Units) = Units(u.Quantity, u.Unit, alt)
 
 let U = Units
 
@@ -223,16 +576,16 @@ let ml = milli * liter |> setAlt "milli-liters"
 //----------Time
 let sec = Units(1Q, Operators.symbol "sec", "sec")
 let minute = 60Q * sec |> setAlt "minute"
-let minutes = minute |> setAlt "minutes"
+let minutes = minute |> withAlt "minutes"
 let hr = 60Q * minute |> setAlt "hr"
-let hrs = hr |> setAlt "hrs"
+let hrs = hr |> withAlt "hrs"
 let days = 24Q * hr |> setAlt "days"
-let day = days |> setAlt "day"
+let day = days |> withAlt "day"
 let month = 30.4167 * day |> setAlt "month"
-let months = month |> setAlt "months"
+let months = month |> withAlt "months"
 let weeks = 7Q * days |> setAlt "weeks"
 let years = 365.24 * days |> setAlt "years"
-let year = years |> setAlt "year"
+let year = years |> withAlt "year"
 //----------
 let N = kg * meter / sec ** 2 |> setAlt "N"
 
@@ -252,10 +605,10 @@ let kgoe = 11.63 * kWh |> setAlt "kg of oil equivalent"
 let mtoe = billion * kgoe |> setAlt "megaton of oil equivalent"
 
 let amps = Units(1Q, Operators.symbol "Amps", "Amps")
-let amp = amps |> setAlt "amp"
+let amp = amps |> withAlt "amp"
 let C = amps * sec |> setAlt "coulombs"
 let volt = J / C |> setAlt "volt"
-let volts = volt |> setAlt "volts"
+let volts = volt |> withAlt "volts"
 //----------
 let bits = Units(1Q, Operators.symbol "bits", "bits")
 let bytes = 8Q * bits |> setAlt "bytes"
@@ -267,17 +620,18 @@ let flop = Units(1Q, Operators.symbol "flop", "flop")
 let exafloatops = exa * flop |> setAlt "exa flops"
 let terafloatops = tera * flop |> setAlt "tera flops"
 
-let flops = flop / sec |> setAlt "flop/s"
-let gigaflops = giga * flops |> setAlt "gigaflop/s"
-let teraflops = tera * flops |> setAlt "teraflop/s"
+let flops = flop / sec
+let gigaflops = (giga * flop |> setAlt "gigaflop") / sec
+let teraflops = (tera * flop |> setAlt "teraflop") / sec
 
 let ops = Units(1Q, Operators.symbol "op", "op")
 let exaops = exa * ops |> setAlt "exa-ops"
 let teraops = tera * ops |> setAlt "tera-ops"
 
-let opspersec = flop / sec |> setAlt "ops/s"
-let gigaopspersec = giga * flops |> setAlt "gigaops/s"
-let teraopspersec = tera * flops |> setAlt "teraops/s"
+// Measured in flop/sec, as before; only the label says ops.
+let opspersec = (flop |> withAlt "ops") / sec
+let gigaopspersec = (giga * flop |> setAlt "gigaops") / sec
+let teraopspersec = (tera * flop |> setAlt "teraops") / sec
 //==============
 
 //==============
@@ -289,12 +643,12 @@ let usd = Units("USD")
 
 //=============
 let integrateWith (integral:Expression->Expression) (dx:Units) (fx : Units) =
-    Units(integral fx.Quantity, fx.Unit, fx.AltUnit + " " + dx.AltUnit) * dx
+    Units.Create(integral fx.Quantity, fx.Unit, fx.DisplayBasis) * dx
 
 let differentiate (dy : Units) (dx : Units) =
-    Units
+    Units.Create
         (Calculus.differentiate dy.Quantity dx.Quantity, dx.Unit / dy.Unit,
-            dx.AltUnit + "/" + dy.AltUnit)
+            Units.ComposeBases(UnitDisplayBasis.div, dx, dy))
 
 let units =
     [   W, "Power"
@@ -321,20 +675,20 @@ let units =
         W / meter ** 2, "Energy flux"
         W / cm ** 2, "Energy flux"
         bits, "information"
-        kilo*bits, "information"
+        kilo * bits |> setAlt "kilobits", "information"
         bytes, "information"
-        kilo*bytes, "information"
-        mega * bytes, "information"
+        kilo * bytes |> setAlt "kilobytes", "information"
+        mega * bytes |> setAlt "megabytes", "information"
         gigabytes, "information"
-        tera * bytes, "information"
+        tera * bytes |> setAlt "terabytes", "information"
         flops, "flop/s"
         gigaflops, "flop/s"
         teraflops, "flop/s"
-        peta * flops |> setAlt "petaflop/s", "flop/s"
+        (peta * flop |> setAlt "petaflop") / sec, "flop/s"
         opspersec, "ops/s"
         gigaopspersec, "ops/s"
         teraopspersec, "ops/s"
-        peta * opspersec |> setAlt "peta-ops/s", "ops/s"
+        (peta * flop |> setAlt "petaops") / sec, "ops/s"
         ml, "volume"
         liter, "volume"
         meter ** 3, "volume"
@@ -350,8 +704,8 @@ let units =
         gram, "mass"
         kg, "mass"
         ton, "mass"
-        kilo*ton, "mass"
-        mega * ton, "mass"
+        kilo * ton |> setAlt "kiloton", "mass"
+        mega * ton |> setAlt "megaton", "mass"
         mm, "length"
         cm, "length"
         meter, "length"
@@ -415,22 +769,27 @@ let simplifyUnitDescAux suppressDesc numsimplify (u : Units) =
         let s = Rational.toEnglish n e'
         if s = "" then fmt (numsimplify e') else s
         
-    let trysimplify (u : Units) = 
-        let uop, adjustedunit, adjustingunit, shorterUnit, _ =
-            mostSimilarUnit u |> List.head
-             
-        let fixedunit =
-            if uop.[0] = '*' then
-                toUnitQuantityValue (Units(1Q, adjustedunit) * adjustingunit) u
-            else toUnitQuantityValue (Units(1Q, adjustedunit) / adjustingunit) u
-
+    // A candidate writes u against a registered unit: the registered unit times
+    // (uop '*') or under (uop '/') a residual in base symbols, e.g. W/sec.
+    let renderCandidate (uop : string, adjustedunit, adjustingunit : Units, _, _) =
         let adjdesc = trylookupUnit adjustedunit
 
         let desc =
             if adjdesc = "" || suppressDesc then ""
             else space() + "(" + adjdesc + space() + uop + ")"
-        fmt (numsimplify (Expression.simplify fixedunit)), shorterUnit, desc    
-    
+
+        match UnitDisplayBasis.canonical adjustedunit, Units.BasisOfOne adjustingunit with
+        | Some residual, Some registered ->
+            let basis =
+                if uop.[0] = '*' then UnitDisplayBasis.mul registered residual
+                else UnitDisplayBasis.div residual registered
+            if basis.Dimension <> u.Unit then None
+            else
+                let coefficient = UnitDisplayBasis.coefficient basis u.Quantity
+                let shown c = let s = numsimplify c in s, fmt s
+                Some(UnitDisplay.formatQuantity shown coefficient basis.Notation, desc)
+        | _ -> None
+
     if u.Unit = usd.Unit then 
         let amount = tounits usd u   
         let stramnt = fmtString 2 amount
@@ -445,11 +804,16 @@ let simplifyUnitDescAux suppressDesc numsimplify (u : Units) =
 
         match matched with
         | [] ->
-            if Seq.forall unitsName.ContainsKey (Expression.findVariables u.Unit) then
+            // A dimensionless value has only degenerate candidates such as K/K.
+            if u.Unit = 1Q then u.ToString()
+            elif Seq.forall unitsName.ContainsKey (Expression.findVariables u.Unit) then
                 let basic = u.ToString()
-                let chunit, units, desc = trysimplify u
-                if basic.Length <= (chunit + units).Length then basic
-                else chunit + space() + units + desc
+                match mostSimilarUnit u |> List.choose renderCandidate with
+                | [] -> basic
+                | candidates ->
+                    let text, desc = candidates |> List.minBy (fst >> String.length)
+                    if basic.Length <= text.Length then basic
+                    else text + desc
             else u.ToString()
         | l -> l |> List.minBy fst |> snd
 
@@ -674,5 +1038,3 @@ module UnitsExpr =
  
 
         
-
-

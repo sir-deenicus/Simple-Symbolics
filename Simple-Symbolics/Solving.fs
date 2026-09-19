@@ -147,7 +147,7 @@ let quarticSolve (coeffs: Expression[]) =
 module Polynomial =
     //Sometimes there might be rational coefficients. So multiply by denominators to get out integers.
     ///Returns Least Common multiple of denominator coefficients and polynomial with integer coefficients from multiplying by lcm
-    let toIntegerCoefficients fx =
+    let toIntegerCoefficients x fx =
         let denominators =
             [ for c in Polynomial.coefficients x fx do
                   if not (Expression.isInteger c) then
@@ -164,62 +164,91 @@ module Polynomial =
             else
                 lcm, fx * lcm |> Algebraic.expand
 
-    ///The rational roots method to factor polynomials with rational roots with degree > 2
+    ///Distinct rational roots of fx, by the rational root theorem: after scaling fx to integer
+    ///coefficients, every nonzero root p/q in lowest terms has p dividing the lowest nonzero
+    ///coefficient and q dividing the leading one. Returns [] if a coefficient is not a rational
+    ///number. Nonzero candidates are skipped if a required coefficient is outside int32 range
+    ///(factorsExpr's limit); a zero root can still be returned.
+    let private rationalRoots x fx =
+        let coeffs = Polynomial.coefficients x (toIntegerCoefficients x fx |> snd)
+
+        match Array.tryFind ((<>) 0Q) coeffs with
+        | Some lowest when Array.forall Expression.isInteger coeffs ->
+            let leading = coeffs.[coeffs.Length - 1]
+            //Horner evaluation; coeffs are ordered from the constant term up
+            let eval r = Array.foldBack (fun c acc -> acc * r + c) coeffs 0Q
+
+            let candidates =
+                match factorsExpr (abs lowest), factorsExpr (abs leading) with
+                | Some ps, Some qs -> [ for p in ps do for q in qs do yield p / q; yield -p / q ]
+                | _ -> []
+
+            [ if coeffs.[0] = 0Q then yield 0Q
+              yield! List.distinct candidates |> List.filter (fun r -> eval r = 0Q) ]
+        | _ -> []
+
+    ///Splits fx into linear factors, one per rational root counted with multiplicity, and what is
+    ///left over. A root p/q gives the factor q*x - p; a linear remainder is itself returned as a
+    ///factor, whatever its coefficients. Returns ((factor, root) list, rest), where fx equals the
+    ///product of the factors times rest. No further rational roots were found in rest;
+    ///it need not be irreducible, and candidate limits can leave rational roots undiscovered.
+    let rationalLinearFactors x fx =
+        let rec loop found fx =
+            if Polynomial.degree x fx = 1Q then
+                //coefficients, not coefficient x 0, which is Undefined when there is no constant term
+                let coeffs = Polynomial.coefficients x fx
+                (fx, -coeffs.[0] / coeffs.[1]) :: found, 1Q
+            else
+                match rationalRoots x fx with
+                | [] -> found, fx
+                | roots ->
+                    let linear =
+                        [ for r in roots -> Rational.denominator r * x - Rational.numerator r, r ]
+
+                    let p = linear |> List.map fst |> List.reduce (*) |> Algebraic.expand
+                    let fx', rem = Polynomial.divide x fx p
+
+                    if rem <> 0Q then
+                        failwith "Polynomial factoring unexpected error"
+
+                    loop (List.rev linear @ found) fx'
+
+        if Polynomial.isPolynomial x fx then
+            let found, rest = loop [] fx
+            List.rev found, rest
+        else [], fx
+
+    ///Splits off linear factors for the rational roots found (see rationalLinearFactors).
+    ///A linear remainder is also returned as a factor, even if its root is not rational.
+    ///Quadratic remainders with symbolic coefficients are split using quadraticSolve,
+    ///with their leading coefficient retained.
+    ///Any remaining polynomial is kept as one factor, so the product always equals fx.
+    ///That factor is not necessarily irreducible:
+    ///x^4 + 3x^2 + 2 = (x^2 + 1)(x^2 + 2) comes back whole. Rational-coefficient quadratics with
+    ///irrational or complex roots, like x^2 - 2 and x^2 + 1, stay whole; use quadraticSolve for their roots.
+    ///Returns (Some product, or None if no linear factors were found; the extracted roots).
     let factor x fx =
-        //this will iterate
-        let rec loop zeros fx =
+        let linear, rest = rationalLinearFactors x fx
+        let linear, rest =
+            if Polynomial.isPolynomial x rest && Polynomial.degree x rest = 2Q then
+                let coeffs = Polynomial.coefficients x rest
+                let symbolic =
+                    coeffs |> Array.exists (fun c ->
+                        Structure.collectAll (function Identifier _ as v -> Some v | _ -> None) c
+                        |> Seq.isEmpty |> not)
+                if symbolic then
+                    let r1, r2 = quadraticSolve x rest
+                    linear @ [ x - r1, r1; x - r2, r2 ], coeffs.[2]
+                else linear, rest
+            else linear, rest
+        let factors = List.map fst linear
 
-            //Simple cases
-            let deg = Polynomial.degree x fx
-
-            if deg = 0Q then
-                (fx, Operators.undefined) :: zeros
-            elif deg = 1Q then
-                let coeff = Polynomial.coefficient x 1 fx
-                let constant = Polynomial.coefficient x 0 fx
-                (fx, (-constant / coeff)) :: zeros
-            elif deg = 2Q then
-                let a, b = quadraticSolve x fx
-                (x - a, a) :: (x - b, b) :: zeros
-            else //Get all the Polynomial coefficients and their factors.
-                let coeffs = Polynomial.coefficients x (toIntegerCoefficients fx |> snd)
-
-                if Array.forall Expression.isInteger coeffs then //Ensure integer coefficients
-                    let numfactors =
-                        Array.collect (abs >> factorsExpr >> Option.defaultValue [] >> List.toArray) coeffs |> Hashset
-
-                    //evaluate each candidate and its negation, collecting all inputs
-                    //which evaluate to zero.
-                    let pfactors =
-                        [ for f in numfactors do
-                              yield!
-                                  [ for fval in [ f; -f ] do
-                                        let eval = replaceSymbolWith fval x fx |> Expression.fullSimplify
-
-                                        if eval = 0Q then
-                                            yield x - fval, fval ] ]
-
-                    match pfactors with
-                    | [] -> zeros
-                    | _ ->
-                        //The factors can be multiplied such that dividing by them leaves
-                        //us with a simpler polynomial.
-                        let p = pfactors |> List.map fst |> List.reduce (*) |> Algebraic.expand
-                        let fx', rem = Polynomial.divide x fx p
-
-                        if rem <> 0Q then
-                            failwith "Polynomial factoring unexpected error"
-
-                        loop (pfactors @ zeros) fx'
-                else
-                    zeros
-
-        let fs, zs = List.unzip (loop [] fx)
-
-        (match fs with
+        (match linear with
          | [] -> None
-         | _ -> Some(Product fs)),
-        List.filter ((<>) Operators.undefined) zs
+         | _ when rest = 1Q -> Some(Product factors)
+         | _ when Polynomial.degree x rest = 0Q -> Some(Product(rest :: factors))
+         | _ -> Some(Product(factors @ [ rest ]))),
+        List.map snd linear
 
 let internal reArrangeExprEquation previnstr prevops focusVar (left, right) =
      let rec iter fx instrs ops =
@@ -379,39 +408,48 @@ let solveForWithTrace targetVar (eq: Equation) =
             if Polynomial.isPolynomial targetVar f then
                 Polynomial.collectTerms targetVar f
             else f)
-    //does the rhs have targetVar in it?
-    let eq', adjusted =
-        if containsVar targetVar eq.Right then
-            adjust eq, true
-        else eq, false
-    let res, instrs = reArrangeExprEquation [] [] targetVar eq'.Definition
+    let peq = adjust eq
+    let nonlinearPolynomial =
+        Polynomial.isPolynomial targetVar peq.Left &&
+        (match Polynomial.degree targetVar peq.Left with
+         | AsBigInteger degree -> degree >= 2I
+         | _ -> false)
+    let noTrace = ([], [], (undefined, undefined))
+    let res, instrs =
+        if nonlinearPolynomial then
+            //Rearranging powers or dividing by the unknown can discard polynomial roots.
+            peq.Definition, noTrace
+        else
+            let eq' = if containsVar targetVar eq.Right then peq else eq
+            reArrangeExprEquation [] [] targetVar eq'.Definition
     match res with
     | Identifier _, r -> [ targetVar <=> r ], instrs
     | e ->
-        let peq = if adjusted || eq'.Right = 0Q then eq' else adjust eq'
-
         if Polynomial.isPolynomial targetVar peq.Left then
-            let vals =
-                Polynomial.factor targetVar peq.Left
-                |> snd
-                |> List.map (fun e -> targetVar <=> e)
+            let linear, rest = Polynomial.rationalLinearFactors targetVar peq.Left
 
-            match vals with
-            | [] ->
-                //is it cubic or quartic?
-                match Polynomial.degree targetVar peq.Left with
-                | IsIntegerLiteral 3 -> 
-                    let res = cubicSolveSymbolic (Polynomial.coefficients targetVar peq.Left)
-
-                    [ for r in res do
-                        targetVar <=> Complex.toExpression (r.Simplify()) ], ([], [], (undefined, undefined))
+            //No further rational roots were found; solve rest by formula if quadratic, cubic or quartic
+            let restRoots =
+                match Polynomial.degree targetVar rest with
+                | IsIntegerLiteral 2 ->
+                    let r1, r2 = quadraticSolve targetVar rest
+                    Some([ r1; r2 ], instrs)
+                | IsIntegerLiteral 3 ->
+                    let res = cubicSolveSymbolic (Polynomial.coefficients targetVar rest)
+                    Some([ for r in res -> Complex.toExpression (r.Simplify()) ], noTrace)
                 | IsIntegerLiteral 4 ->
-                    let res = quarticSolve (Polynomial.coefficients targetVar peq.Left)
+                    let res = quarticSolve (Polynomial.coefficients targetVar rest)
+                    Some([ for r in res -> Complex.toExpression (Complex.simplify r) ], noTrace)
+                | _ -> None
 
-                    [ for r in res do
-                          targetVar <=> Complex.toExpression (Complex.simplify r) ], ([], [], (undefined, undefined))  
-                | _ -> [ Equation e ], instrs
-            | es -> es, instrs
+            let toEquations = List.map (fun r -> targetVar <=> r)
+
+            match linear, restRoots with
+            | [], None -> [ Equation e ], instrs
+            | [], Some(roots, trace) -> toEquations roots, trace
+            | _ ->
+                let formulaRoots = restRoots |> Option.map fst |> Option.defaultValue []
+                toEquations (List.map snd linear @ formulaRoots), instrs
         else
             [ Equation e ], instrs
 

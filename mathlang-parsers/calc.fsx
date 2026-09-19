@@ -1,4 +1,5 @@
 #r "nuget: FParsec, 1.1.1"
+#r "nuget: FSharp.Data.Adaptive, 1.2.16"
 #I @"C:\Users\cybernetic\Jupyter-Notebooks"
 #load "maths-repl.fsx"
 
@@ -10,6 +11,7 @@ open MathNet.Symbolics
 open MathNet.Symbolics.Core.Vars
 open MathNet.Symbolics.Utils
 open FParsec
+open FSharp.Data.Adaptive
 open MathNet.Symbolics.NumberProperties
 open System.Collections.Generic
 open System.Net.Http
@@ -99,6 +101,7 @@ type Expr =
     | FormatToEnglish of Expr * int option 
     | DefineFunction of string * string list * Expr
     | UserFunctionCall of string * Expr list
+    | Assign of string * Expr
 
 /// A built-in function: the range of argument counts it accepts, and its implementation.
 type Builtin =
@@ -141,8 +144,55 @@ let depluralize (s: string) : string =
             s.Substring(0, s.Length - 1)
         else s
 
-let seenCustomUnits = Hashset()
-let userFunctions = Dictionary<string, string list * Expr>(StringComparer.OrdinalIgnoreCase)
+/// Everything a document has defined: variables, functions and custom units. Bindings are
+/// stored unevaluated and looked up when a result is computed, so a result that mentions `x`
+/// depends on whatever `x <- ...` currently says. The collections are adaptive, and each name
+/// gets one cached adaptive lookup, so a result built by `evalLive` depends only on the names
+/// it read and re-runs when one of them changes. Function names are case-insensitive.
+type Env private (vars: cmap<string, Expr>, funs: cmap<string, string list * Expr>, units: cset<string>) =
+    let varLookups = Dictionary<string, aval<Expr option>>()
+    let funLookups = Dictionary<string, aval<(string list * Expr) option>>()
+    let unitLookups = Dictionary<string, aval<bool>>()
+    let cached (table: Dictionary<string, 'a>) key (make: string -> 'a) =
+        match table.TryGetValue key with
+        | true, v -> v
+        | _ ->
+            let v = make key
+            table.[key] <- v
+            v
+    static member Create() = Env(cmap (), cmap (), cset ())
+
+    member _.Var(name: string) : aval<Expr option> = cached varLookups name (fun k -> AMap.tryFind k vars)
+    member _.Fun(name: string) : aval<(string list * Expr) option> =
+        cached funLookups (name.ToLowerInvariant()) (fun k -> AMap.tryFind k funs)
+    member _.IsCustomUnit(name: string) : aval<bool> = cached unitLookups name (fun k -> ASet.contains k units)
+
+    /// Snapshots, for work that must not register dependencies (the cycle check, seeding a parse).
+    member _.CurrentVars = AMap.force vars
+    member _.CurrentFun(name: string) = HashMap.tryFind (name.ToLowerInvariant()) (AMap.force funs)
+    member _.CurrentCustomUnits = ASet.force units
+
+    member _.Assign(name: string, body: Expr) = transact (fun () -> vars.[name] <- body)
+    member _.Define(name: string, ps: string list, body: Expr) =
+        transact (fun () -> funs.[name.ToLowerInvariant()] <- (ps, body))
+    member _.AddCustomUnits(names: seq<string>) =
+        let fresh = names |> Seq.filter (fun n -> not (units.Contains n)) |> Seq.toList
+        if not fresh.IsEmpty then transact (fun () -> for n in fresh do units.Add n |> ignore)
+
+/// What the evaluator sees while computing one result. The lookups go through the adaptive
+/// token the result is being built with, which is what records its dependencies.
+type Scope =
+    { Var: string -> Expr option
+      Fun: string -> (string list * Expr) option
+      IsCustomUnit: string -> bool }
+
+/// State threaded through a parse: the custom units known so far, seeded from the `Env` and
+/// extended by `defunit:` and by `2 widgets` as the parse goes, so later text on the same
+/// line or a later line of the same batch can use `widget` as a unit.
+type ParseState = { CustomUnits: Set<string> }
+
+let addCustomUnit key : Parser<unit, ParseState> =
+    updateUserState (fun st -> { st with CustomUnits = Set.add key st.CustomUnits })
 
 let usdExchangeRates = getUsdExchangeRates () 
  
@@ -226,25 +276,24 @@ let knownUnits = Dict.ofSeq allUnits
   
 let ws = manySatisfy (fun c -> c = ' ' || c = '\t')
 
-let ws1 : Parser<string,unit> = many1Satisfy (fun c -> c = ' ' || c = '\t')
+let ws1 : Parser<string, ParseState> = many1Satisfy (fun c -> c = ' ' || c = '\t')
 
 let str_ws s = pstring s >>. ws
  
 let defineUnitParser =
     pstring "defunit:" >>. ws >>. many1Satisfy isLetter
-    |>> fun s ->
+    >>= fun s ->
         let key = depluralize s
-        seenCustomUnits.Add key |> ignore
-        DefineUnit key
+        addCustomUnit key >>% DefineUnit key
         
 // Parser for simple non-basic units
-let basicScaledUnitParser: Parser<UnitExpr, unit> =
+let basicScaledUnitParser: Parser<UnitExpr, ParseState> =
     choice
         [ for (str, (multiplier, unit)) in basicScaledUnit ->
               stringCIReturn str (UnitExpr.Scale(multiplier, UnitExpr.BasicUnit unit)) ]
 
 // Parser for basic units
-let basicUnitParser: Parser<UnitExpr, unit> =
+let basicUnitParser: Parser<UnitExpr, ParseState> =
     choice
         [ for (str, unit) in unitStrings do
               if str.Length = 1 then
@@ -253,14 +302,14 @@ let basicUnitParser: Parser<UnitExpr, unit> =
                   yield stringCIReturn str (UnitExpr.BasicUnit unit) ]
 
 // Parser for unit prefixes
-let prefixParser: Parser<Expression, unit> =
+let prefixParser: Parser<Expression, ParseState> =
     choice (
         unitPrefixes
         |> List.map (fun (prefix, multiplier) -> stringReturn prefix multiplier)
     )
 
 // Forward reference for unitExpr parser
-let unitExpr, unitExprRef = createParserForwardedToRef<UnitExpr, unit> ()
+let unitExpr, unitExprRef = createParserForwardedToRef<UnitExpr, ParseState> ()
 
 // Parser for prefixed units
 let prefixedUnit =
@@ -275,13 +324,14 @@ let prefixedScaledUnit =
         | Some multiplier -> UnitExpr.Scale(multiplier, unitexpr)
         | None -> unitexpr)
 
-let customUnitParser : Parser<UnitExpr, unit> =
+let customUnitParser : Parser<UnitExpr, ParseState> =
     many1SatisfyL isLetter "custom unit"
     >>= fun s ->
         let key = depluralize s
-        if knownUnits.ContainsKey key then fail "handled by known unit parser"
-        elif seenCustomUnits.Contains key then preturn (UnitExpr.BasicUnit(Custom key))
-        else fail "unknown custom unit"
+        getUserState >>= fun st ->
+            if knownUnits.ContainsKey key then fail "handled by known unit parser"
+            elif Set.contains key st.CustomUnits then preturn (UnitExpr.BasicUnit(Custom key))
+            else fail "unknown custom unit"
 
 // Parser for unit power
 let unitPower =
@@ -311,7 +361,7 @@ do
 
 let expr, exprRef = createParserForwardedToRef ()
  
-let simpleNumber: Parser<_, unit> =
+let simpleNumber: Parser<_, ParseState> =
     let signParser = opt (pchar '+' <|> pchar '-')
     let integerPartParser =
         many1Satisfy isDigit
@@ -352,7 +402,7 @@ let scaleFactors =
       "trillion", 1_000_000_000_000Q
       "quadrillion", 1_000_000_000_000_000Q ]
 
-let scaledNumber: Parser<_, unit> =
+let scaledNumber: Parser<_, ParseState> =
     let choices = List.map (fun (str, factor) -> stringCIReturn str factor) scaleFactors
 
     pipe2 simpleNumber (opt (ws >>. choice choices)) (fun num scaleOpt ->
@@ -366,7 +416,7 @@ let numberWithUnit =
         | Some u -> UnitExpr(num, u)
         | None -> num)
 
-let simpleNumberWithCustomUnit: Parser<_, unit> =
+let simpleNumberWithCustomUnit: Parser<_, ParseState> =
     pipe2
         (simpleNumber .>> ws)
         (many1SatisfyL isLetter "custom unit")
@@ -383,28 +433,28 @@ let simpleNumberWithCustomUnit: Parser<_, unit> =
                     else
                         None)
             match tryScale, num with
-            | Some factor, Number n -> Number(n * factor)
-            | Some _, _ -> num
+            | Some factor, Number n -> preturn (Number(n * factor))
+            | Some _, _ -> preturn num
             | None, _ ->
                 if knownUnits.ContainsKey key then
-                    UnitExpr(num, knownUnits[key])
+                    preturn (UnitExpr(num, knownUnits[key]))
                 else
-                    seenCustomUnits.Add key |> ignore
-                    UnitExpr(num, UnitExpr.BasicUnit(Custom key)))
+                    addCustomUnit key >>% UnitExpr(num, UnitExpr.BasicUnit(Custom key)))
+    >>= id
  
-let identifierString: Parser<string, unit> =
+let identifierString: Parser<string, ParseState> =
     many1Satisfy2L isLetter (fun c -> isLetter c || isDigit c || c = '_') "identifier"
 
-let variableParser: Parser<Expr, unit> =
+let variableParser: Parser<Expr, ParseState> =
     identifierString
     |>> (Expression.Symbol >> Variable)
 
 // A variable, optionally followed by a unit: `a kg`.
-let variableWithUnit : Parser<Expr, unit> =
+let variableWithUnit : Parser<Expr, ParseState> =
     variableParser >>= fun var ->
         (attempt (ws1 >>. unitExpr |>> fun u -> UnitExpr(var, u))) <|> preturn var
 
-let numberWithCustomUnit: Parser<_, unit> =
+let numberWithCustomUnit: Parser<_, ParseState> =
     pipe2
         (scaledNumber .>> ws) // Parse a floating-point number followed by optional spaces
         (many1SatisfyL isLetter "custom unit") // Parse one or more letters
@@ -453,6 +503,7 @@ let builtins =
               "exp", unary Expression.Exp
               "sqrt", unary Expression.Sqrt
               "simplify", unary Expression.simplify
+              "eval", unary Differentiation.Dx
               "expand", unary Algebraic.expand
               "floor", unary floor
               "ceil", unary ceil
@@ -463,7 +514,7 @@ let builtins =
               "factor", { MinArgs = 1; MaxArgs = 2; Apply = factorBuiltin } ],
         StringComparer.OrdinalIgnoreCase)
 
-let isBuiltin name = builtins.ContainsKey name
+let isBuiltin name = builtins.ContainsKey name || String.Equals(name, "D", StringComparison.OrdinalIgnoreCase)
 
 let applyBuiltin name (args: Expression list) =
     let b = builtins[name]
@@ -480,21 +531,31 @@ let applyBuiltin name (args: Expression list) =
     b.Apply args
 
 // Every call, built-in or user-defined, is name(arg, ...). Arguments are full expressions.
-let argList : Parser<Expr list, unit> =
+let argList : Parser<Expr list, ParseState> =
     between (str_ws "(") (pstring ")") (sepBy1 (expr .>> ws) (str_ws ","))
 
-let callParser : Parser<Expr, unit> =
-    pipe2 (identifierString .>> ws) argList (fun name args ->
-        if isBuiltin name then FunctionCall(name, args) else UserFunctionCall(name, args))
+let callParser : Parser<Expr, ParseState> =
+    pipe2 (identifierString .>> ws) argList (fun name args -> name, args)
+    >>= fun (name, args) ->
+        if String.Equals(name, "D", StringComparison.OrdinalIgnoreCase) then
+            match args with
+            | [ (Variable(Identifier _) as variable); body ] -> preturn (Differential(variable, body))
+            | _ -> fail "D expects a variable and an expression: D(x, expression)"
+        else preturn (if isBuiltin name then FunctionCall(name, args) else UserFunctionCall(name, args))
 
-let solveForParser: Parser<Expr, unit> =
+// Leibniz notation takes the arithmetic expression to its right; parentheses delimit it.
+let derivativeBody, derivativeBodyRef = createParserForwardedToRef<Expr, ParseState> ()
+let differentialParser : Parser<Expr, ParseState> =
+    pstring "d/d" >>. pipe2 (variableParser .>> ws) derivativeBody (fun variable body -> Differential(variable, body))
+
+let solveForParser: Parser<Expr, ParseState> =
     skipStringCI "solve"
     >>. ws1
     >>. skipStringCI "for"
     >>. ws1
     >>. pipe2 variableParser (ws >>. skipStringCI "in" >>. ws >>. expr) (fun v e -> SolveFor(v, e))
 
-let solveForAltParser: Parser<Expr, unit> =
+let solveForAltParser: Parser<Expr, ParseState> =
     skipStringCI "solveFor"
     >>. ws1
     >>. pipe2 variableParser (ws1 >>. expr) (fun v e -> SolveFor(v, e))
@@ -506,7 +567,7 @@ let logParser =
     .>> str_ws ")"
     |>> fun (base_, arg) -> Log(base_, arg)
 
-let parens : Parser<Expr, unit> =
+let parens : Parser<Expr, ParseState> =
     let openParen  = pstring "(" >>. ws
     let closeParen = ws >>. pstring ")"
     pipe2
@@ -518,15 +579,16 @@ let parens : Parser<Expr, unit> =
             | None -> expr)
 
 // Replace the previous standaloneUnitAsOne with a unitExpr-based version
-let standaloneUnitAsOne : Parser<Expr, unit> =
+let standaloneUnitAsOne : Parser<Expr, ParseState> =
     // Try to interpret a bare unit expression as an implicit 1 * unit.
     // This supports composite units too (e.g., kg*m/s^2).
     unitExpr
     |>> fun u -> UnitExpr(Number (Expression.FromInteger 1I), u)
 
-let choices: Parser<Expr, unit> =
+let choices: Parser<Expr, ParseState> =
     choice
         [ attempt defineUnitParser
+          attempt differentialParser
           attempt solveForParser
           attempt solveForAltParser
           attempt logParser
@@ -539,20 +601,21 @@ let choices: Parser<Expr, unit> =
           attempt (scaledNumber .>> ws)
           simpleNumber .>> ws ]
 
-let powchoices: Parser<Expr, unit> =
+let powchoices: Parser<Expr, ParseState> =
     choice
         [ attempt logParser
+          attempt differentialParser
           attempt (callParser .>> ws)
           attempt (parens .>> ws)
           attempt (variableParser .>> ws)
           attempt (scaledNumber .>> ws)
           simpleNumber .>> ws ]
 
-let addOp: Parser<_, unit> = ws >>. str_ws "+" >>% Add
-let subOp: Parser<_, unit> = ws >>. str_ws "-" >>% Subtract
-let mulOp: Parser<_, unit> = ws >>. str_ws "*" >>% Multiply
-let divOp: Parser<_, unit> = ws >>. str_ws "/" >>% Divide
-let powOp: Parser<_, unit> = pstring "^" >>% Power
+let addOp: Parser<_, ParseState> = ws >>. str_ws "+" >>% Add
+let subOp: Parser<_, ParseState> = ws >>. str_ws "-" >>% Subtract
+let mulOp: Parser<_, ParseState> = ws >>. str_ws "*" >>% Multiply
+let divOp: Parser<_, ParseState> = ws >>. str_ws "/" >>% Divide
+let powOp: Parser<_, ParseState> = pstring "^" >>% Power
 
 let term =
     pipe2 choices (opt (powOp >>. powchoices)) (fun baseexpr exp ->
@@ -563,7 +626,7 @@ let term =
 // Parser for unit output specification
 let unitOutputParser = str_ws ":" >>. unitExpr
   
-let compoundUnitParser : Parser<UnitExpr list, unit> =
+let compoundUnitParser : Parser<UnitExpr list, ParseState> =
     pipe2 
         (unitExpr .>> ws1)           // first unit followed by required whitespace
         (sepBy1 unitExpr ws1)        // one or more additional units
@@ -583,7 +646,7 @@ let engModifier =
     >>. opt (ws >>. pint32)
     |>> EngMod
  
-let outputModifierParser : Parser<OutputModifier, unit> =
+let outputModifierParser : Parser<OutputModifier, ParseState> =
     str_ws ":" >>.
         (attempt floatModifier
          <|> attempt engModifier
@@ -596,29 +659,40 @@ let opApply op a b = op (a, b)
 let factor = chainl1 term (mulOp <|> divOp |>> opApply)
 
 // A whole line: a function definition or an expression.
-let statement, statementRef = createParserForwardedToRef<Expr, unit> ()
+let statement, statementRef = createParserForwardedToRef<Expr, ParseState> ()
 
 // Parse addition and subtraction
 do
     let arithmetic = chainl1 factor (addOp <|> subOp |>> opApply)
+    derivativeBodyRef.Value <- arithmetic
+
+    // A trailing ? evaluates derivative notation in the whole arithmetic expression.
+    let evaluatedArithmetic =
+        pipe2 arithmetic (opt (pchar '?' .>> ws)) (fun body evaluate ->
+            if evaluate.IsSome then FunctionCall("eval", [body]) else body)
 
     let equationParser =
-        pipe2 arithmetic (opt (ws >>. pchar '=' >>. ws >>. arithmetic)) (fun left rightOpt ->
+        pipe2 evaluatedArithmetic (opt (ws >>. pchar '=' >>. ws >>. evaluatedArithmetic)) (fun left rightOpt ->
             match rightOpt with
             | Some right -> Equation(left, right)
             | None -> left)
 
     // f(x, y) = body. Built-in names can't be redefined, so `cos(x) = 1/2` stays an equation.
-    let functionDefParser : Parser<Expr, unit> =
+    let functionDefParser : Parser<Expr, ParseState> =
         let name =
             identifierString >>= fun n -> if isBuiltin n then fail "built-in function name" else preturn n
         let parameters = between (str_ws "(") (str_ws ")") (sepBy1 (identifierString .>> ws) (str_ws ","))
-        pipe3 (name .>> ws) parameters (pchar '=' >>. ws >>. arithmetic) (fun name ps body ->
+        pipe3 (name .>> ws) parameters (pchar '=' >>. ws >>. evaluatedArithmetic) (fun name ps body ->
             DefineFunction(name, ps, body))
+
+    // x <- body. Only at the start of a line, like a definition. `<` is not an operator yet;
+    // if comparisons are added, `<-` stays assignment and `x < -3` needs the space.
+    let assignParser : Parser<Expr, ParseState> =
+        pipe2 (identifierString .>> ws) (pstring "<-" >>. ws >>. evaluatedArithmetic) (fun name body -> Assign(name, body))
 
     // Definitions are recognised only at the start of a line, so `f(x) = 3` inside an
     // expression (e.g. after `solve for x in`) is an equation.
-    statementRef.Value <- attempt functionDefParser <|> expr
+    statementRef.Value <- attempt assignParser <|> attempt functionDefParser <|> expr
 
     exprRef.Value <-
         pipe2 equationParser (opt outputModifierParser) (fun e modifierOpt ->
@@ -629,29 +703,42 @@ do
             | Some FloatMod -> FormatFloat e
             | Some (EngMod n) -> FormatToEnglish(e, n))
  
-// Parse the input
-let parse (input:string) =
-    if String.IsNullOrWhiteSpace (input.Trim()) then
-        failwith "input is empty"
-    else
-        match run (ws >>. statement .>> ws .>> eof) input with
-        | Success(result, _, _) -> result
-        | Failure(errorMsg, _, _) -> failwith errorMsg
+let private lineParser = ws >>. statement .>> ws .>> eof
 
-// Simple line-based multi-parse: ignore blank/whitespace-only lines, parse each remaining line independently.
-let mparse (input:string) =
+/// Parses one line starting from `state`, returning the result and the state after it.
+let parseLine (state: ParseState) (input: string) : Expr * ParseState =
+    match runParserOnString lineParser state "" input with
+    | Success(result, state', _) -> result, state'
+    | Failure(errorMsg, _, _) -> failwith errorMsg
+
+let parseStateOf (env: Env) = { CustomUnits = Set.ofSeq env.CurrentCustomUnits }
+
+/// Parses one line against what `env` has defined so far.
+let parseIn (env: Env) (input: string) : Expr =
+    if String.IsNullOrWhiteSpace (input.Trim()) then failwith "input is empty"
+    else parseLine (parseStateOf env) input |> fst
+
+/// Parses several lines in order, ignoring blank ones. A custom unit introduced on one line
+/// is known to the lines after it, as it would be if the lines were parsed one at a time.
+let mparseIn (env: Env) (input: string) : Expr list =
     if String.IsNullOrWhiteSpace input then
         []
     else
-        // Normalize line endings, split, drop blanks
         input.Replace("\r\n", "\n").Split('\n')
-        |> Array.map (fun l -> l.TrimEnd())          // keep leading spaces if meaningful for future, trim end only
-        |> Array.filter (fun l -> l.Trim() <> "")    // drop blank / whitespace-only lines
-        |> Array.map (fun line ->
-            match run (ws >>. statement .>> ws .>> eof) line with
-            | Success(result, _, _) -> result
-            | Failure(msg, _, _) -> failwithf "Line parse error: %s\nLine: %s" msg line)
+        |> Array.map (fun l -> l.TrimEnd())
+        |> Array.filter (fun l -> l.Trim() <> "")
+        |> Array.mapFold
+            (fun state line ->
+                try parseLine state line
+                with Microsoft.FSharp.Core.Operators.Failure msg -> failwithf "Line parse error: %s\nLine: %s" msg line)
+            (parseStateOf env)
+        |> fst
         |> Array.toList
+
+/// The environment the rest of this script works in.
+let env = Env.Create()
+let parse (input: string) = parseIn env input
+let mparse (input: string) = mparseIn env input
           
 let pow10ToPrefix n =
     let p = BigRational.floor (BigRational.log10 n)
@@ -688,9 +775,7 @@ let basicUnitTypeToUnit =
     | UnitTypes.Unitless -> Units.unitless
     | UnitTypes.USD -> Units.usd
     | UnitTypes.Bits -> Units.bits
-    | UnitTypes.Custom s ->
-        seenCustomUnits.Add(depluralize s) |> ignore
-        Units.Units(depluralize s, s)
+    | UnitTypes.Custom s -> Units.Units(depluralize s, s)
     | _ -> failwith "unit type not supported"
 
 let rec unitExprToUnits =
@@ -937,10 +1022,51 @@ let rec substitute (env: Map<string, Expr>) (expr: Expr) : Expr =
 
     | DefineFunction(name, ps, body) -> DefineFunction(name, ps, body)
     | UserFunctionCall(name, args) -> UserFunctionCall(name, List.map sub args)
+    | Assign(name, body) -> Assign(name, sub body)
+
+/// The names an expression's value can depend on: its free variables, plus those in the
+/// bodies of the user functions it calls (minus their parameters).
+let dependencies (funs: string -> (string list * Expr) option) (expr: Expr) : Set<string> =
+    let visitedFuns = Hashset<string>(StringComparer.OrdinalIgnoreCase)
+    let rec go bound expr =
+        let go' = go bound
+        match expr with
+        | Variable(Identifier(Symbol s)) -> if Set.contains s bound then Set.empty else Set.singleton s
+        | Variable _ | Number _ | DefineUnit _ -> Set.empty
+        | UnitExpr(e, _) | ForcedUnitOutput(e, _) | ForcedCompoundUnitOutput(e, _)
+        | FormatFloat e | FormatToEnglish(e, _) -> go' e
+        | Add(a, b) | Subtract(a, b) | Multiply(a, b) | Divide(a, b) | Power(a, b)
+        | Log(a, b) | Equation(a, b) | SolveFor(a, b) -> Set.union (go' a) (go' b)
+        | Differential(Variable(Identifier(Symbol name)), body) -> go (Set.add name bound) body
+        | Differential(_, body) -> go' body
+        | FunctionCall(_, args) -> Set.unionMany (List.map go' args)
+        | UserFunctionCall(name, args) ->
+            let fromArgs = Set.unionMany (List.map go' args)
+            match funs name with
+            | Some(ps, body) when visitedFuns.Add name -> Set.union fromArgs (go (Set.ofList ps) body)
+            | _ -> fromArgs
+        | DefineFunction(_, ps, body) -> go (Set.ofList ps) body
+        | Assign(_, body) -> go' body
+    go Set.empty expr
+
+/// `name <- body` is refused when following body's names through the existing bindings leads
+/// back to `name`. Gives the path, e.g. ["x"; "y"; "x"], when it does.
+let findCycle (env: Env) (name: string) (body: Expr) : string list option =
+    let vars = env.CurrentVars
+    let deps e = dependencies env.CurrentFun e
+    let rec search path visited current =
+        if String.Equals(current, name, StringComparison.Ordinal) then Some(List.rev (current :: path))
+        elif Set.contains current visited then None
+        else
+            match HashMap.tryFind current vars with
+            | None -> None
+            | Some e -> deps e |> Seq.tryPick (search (current :: path) (Set.add current visited))
+    deps body |> Seq.tryPick (search [ name ] Set.empty)
 
 
-let rec evalUnitExpr =
-    function 
+let rec evalUnitExpr (scope: Scope) =
+    let evalUnitExpr e = evalUnitExpr scope e
+    function
     | Number n -> Units.UnitsExpr.Const n
     | UnitExpr(Number(Expression.Number _ as n), unit) -> Units.UnitsExpr.Val(n * unitExprToUnits unit)
     | UnitExpr(expr, unit) -> Units.UnitsExpr.Mul(evalUnitExpr expr, unitExprToSymbolicUnits unit)
@@ -949,13 +1075,14 @@ let rec evalUnitExpr =
     | Multiply(a, b) -> Units.UnitsExpr.Mul(evalUnitExpr a, evalUnitExpr b)
     | Divide(a, b) -> Units.UnitsExpr.Div(evalUnitExpr a, evalUnitExpr b)
     | Power(a, b) -> Units.UnitsExpr.Pow(evalUnitExpr a, evalUnitExpr b)
+    | Variable(Identifier(Symbol s)) when (scope.Var s).IsSome -> evalUnitExpr (scope.Var s).Value
     | Variable(Identifier(Symbol s)) when knownUnits.ContainsKey s -> unitExprToSymbolicUnits knownUnits.[s]
-    | Variable(Identifier(Symbol s)) when seenCustomUnits.Contains s -> Units.UnitsExpr.Val(Units.Units(s))
+    | Variable(Identifier(Symbol s)) when scope.IsCustomUnit s -> Units.UnitsExpr.Val(Units.Units(s))
     | Variable(Identifier(Symbol s)) -> Units.UnitsExpr.Var s
     | Variable v -> Units.UnitsExpr.Const v
     | UserFunctionCall(name, args) ->
-        match userFunctions.TryGetValue(name) with
-        | true, (ps, body) ->
+        match scope.Fun name with
+        | Some(ps, body) ->
             let argc = List.length args
             let arity = List.length ps
             if arity <> argc then
@@ -963,13 +1090,13 @@ let rec evalUnitExpr =
             else
                 let env = List.zip ps args |> Map.ofList
                 evalUnitExpr (substitute env body)
-        | _ ->
+        | None ->
             failwithf "Unknown function: %s" name
     | FormatFloat _ | FormatToEnglish _ ->
         failwith "format not valid in unit expression context"
     | _ -> failwith "invalid unit expression"
 
-let evalExpr e =
+let rec evalExpr (scope: Scope) e =
     let opfun op a b =
         match (a, b) with
         | Some a', Some b' -> Some(op a' b')
@@ -984,15 +1111,21 @@ let evalExpr e =
         | Multiply(a, b) -> opfun (*) (eval a) (eval b)
         | Divide(a, b) -> opfun (/) (eval a) (eval b)
         | Power(a, b) -> opfun (fun a b -> a ** b) (eval a) (eval b)
-        | Variable v -> Some v 
+        | Variable(Identifier(Symbol s)) when (scope.Var s).IsSome -> eval (scope.Var s).Value
+        | Variable v -> Some v
+        | Differential(Variable(Identifier(Symbol name) as variable), body) ->
+            let symbolicScope =
+                { scope with Var = fun s -> if s = name then None else scope.Var s }
+            evalExpr symbolicScope body |> Option.map (diff variable)
+        | Differential _ -> failwith "Differentiation requires a symbolic variable; differentiate before substituting a numeric argument."
         | Log(base_, arg) -> Option.map2 (fun b a -> Expression.Log(b, a)) (eval base_) (eval arg)
         | FunctionCall(f, args) ->
             let values = List.map eval args
             if List.forall Option.isSome values then Some(applyBuiltin f (List.map Option.get values))
             else None
         | UserFunctionCall(name, args) ->
-            match userFunctions.TryGetValue(name) with
-            | true, (ps, body) when List.length ps = List.length args ->
+            match scope.Fun name with
+            | Some(ps, body) when List.length ps = List.length args ->
                 let env = List.zip ps args |> Map.ofList
                 eval (substitute env body)
             | _ ->
@@ -1002,26 +1135,26 @@ let evalExpr e =
         | _ -> None 
     eval e
 
-let rec evalStatement =
+let rec evalStatement (scope: Scope) =
+    let evalStatement e = evalStatement scope e
+    let evalExpr = evalExpr scope
+    let evalUnitExpr e = evalUnitExpr scope e
     function
-    | DefineFunction(name, ps, body) ->
-        userFunctions.[name] <- (ps, body)
-        String(sprintf "defined %s/%d" name ps.Length)
+    | DefineFunction(name, _, _) -> String(sprintf "%s can only be defined at the start of a line" name)
+    | Assign(name, _) -> String(sprintf "%s can only be assigned at the start of a line" name)
 
     | UserFunctionCall(name, args) ->
-        match userFunctions.TryGetValue(name) with
-        | true, (ps, body) ->
+        match scope.Fun name with
+        | Some(ps, body) ->
             if List.length ps <> List.length args then
                 String(sprintf "Arity mismatch: %s expects %d args, got %d" name (List.length ps) (List.length args))
             else
                 let env = List.zip ps args |> Map.ofList
                 evalStatement (substitute env body)
-        | _ ->
+        | None ->
             String(sprintf "Unknown function: %s" name)
- 
-    | DefineUnit s ->
-        seenCustomUnits.Add(depluralize s) |> ignore
-        NoExpression
+
+    | DefineUnit _ -> NoExpression
     | ForcedUnitOutput(e, u) -> ForcedUnitExpression(evalUnitExpr e, u)
     | ForcedCompoundUnitOutput(e, us) -> ForcedUnitCompoundExpr(evalUnitExpr e, us)
     | FormatFloat _ as e ->
@@ -1048,12 +1181,61 @@ let rec evalStatement =
         | Some e -> PureExpression e
         | None -> UnitExpression(evalUnitExpr e)
 
-/// Evaluates a parsed line. Errors raised with failwith, such as a built-in called with the
-/// wrong number of arguments, come back as a String result instead of an exception.
-let eval e =
-    try evalStatement e with Microsoft.FSharp.Core.Operators.Failure msg -> String msg
-        
- 
+/// Lookups for one computation. Reading the maps through the token registers them as
+/// dependencies of the adaptive value being computed, so it re-runs when they change.
+let private scopeOf (env: Env) (token: AdaptiveToken) : Scope =
+    { Var = fun name -> (env.Var name).GetValue token
+      Fun = fun name -> (env.Fun name).GetValue token
+      IsCustomUnit = fun name -> (env.IsCustomUnit name).GetValue token }
+
+/// The custom units a line introduces: `defunit:widget`, and every `Custom` unit in it, which
+/// the parser accepted because it followed a number (`2 widgets`).
+let customUnitsIn (expr: Expr) : Set<string> =
+    let rec ofUnit =
+        function
+        | UnitExpr.BasicUnit(Custom s) -> Set.singleton s
+        | UnitExpr.BasicUnit _ -> Set.empty
+        | UnitExpr.Multiply(a, b) | UnitExpr.Divide(a, b) -> Set.union (ofUnit a) (ofUnit b)
+        | UnitExpr.Power(u, _) | UnitExpr.Scale(_, u) -> ofUnit u
+    let rec go =
+        function
+        | DefineUnit s -> Set.singleton s
+        | UnitExpr(e, u) | ForcedUnitOutput(e, u) -> Set.union (go e) (ofUnit u)
+        | ForcedCompoundUnitOutput(e, us) -> Set.union (go e) (Set.unionMany (List.map ofUnit us))
+        | Number _ | Variable _ -> Set.empty
+        | FormatFloat e | FormatToEnglish(e, _) | DefineFunction(_, _, e) | Assign(_, e) -> go e
+        | Add(a, b) | Subtract(a, b) | Multiply(a, b) | Divide(a, b) | Power(a, b)
+        | Log(a, b) | Equation(a, b) | SolveFor(a, b) | Differential(a, b) -> Set.union (go a) (go b)
+        | FunctionCall(_, args) | UserFunctionCall(_, args) -> Set.unionMany (List.map go args)
+    go expr
+
+/// Evaluates a parsed line against `env`. Definitions, assignments and custom units update
+/// `env` at once; every other line, and the value shown for an assignment, is a live result
+/// that changes when a binding it read changes. Errors raised with failwith, such as a built-in
+/// called with the wrong number of arguments, come back as a String result instead of an
+/// exception.
+let evalLive (env: Env) (e: Expr) : aval<ExpressionChoice> =
+    let live e =
+        AVal.custom (fun token ->
+            try evalStatement (scopeOf env token) e
+            with Microsoft.FSharp.Core.Operators.Failure msg -> String msg)
+    env.AddCustomUnits(customUnitsIn e)
+    match e with
+    | DefineFunction(name, ps, body) ->
+        env.Define(name, ps, body)
+        AVal.constant (String(sprintf "defined %s/%d" name ps.Length))
+    | Assign(name, body) ->
+        match findCycle env name body with
+        | Some path -> AVal.constant (String(sprintf "%s would be circular: %s" name (String.concat " -> " path)))
+        | None ->
+            env.Assign(name, body)
+            live (Variable(Expression.Symbol name))
+    | e -> live e
+
+/// One-shot evaluation for a REPL or the tests below: the live result, forced once.
+let eval e = evalLive env e |> AVal.force
+
+
 parse "1000 m^3 : L" |> eval |> ExpressionChoice.PrettyPrint
 parse "5 m^3 * 3 kg * 2"
 parse "5^3 * 2"
@@ -1077,6 +1259,15 @@ parse "2.6 billion params * 32 bits/params"
 |> ExpressionChoice.PrettyPrint
 
 parse "sin (0)" |> eval |> ExpressionChoice.PrettyPrint
+
+// Derivatives stay unevaluated until eval(...) or a trailing ? is requested.
+// ? applies to the whole arithmetic expression; use parentheses to delimit it.
+parse "d/dx (x^3 + sin(x))" |> eval |> ExpressionChoice.PrettyPrint
+parse "D(x, x^3 + sin(x))" |> eval |> ExpressionChoice.PrettyPrint
+parse "d/dx (x^3 + sin(x))?" |> eval |> ExpressionChoice.PrettyPrint
+parse "d/dy (x*y)?" |> eval |> ExpressionChoice.PrettyPrint
+parse "eval(D(x, x^2))" |> eval |> ExpressionChoice.PrettyPrint
+parse "simplify(D(x, x^2))" |> eval |> ExpressionChoice.PrettyPrint // keeps derivative notation
 
 parse "fh(x, y) = x + y" |> eval |> ExpressionChoice.PrettyPrint
 parse "fh(2, 3)" |> eval |> ExpressionChoice.PrettyPrint
@@ -1314,3 +1505,42 @@ assertTrue "a converted variable prints" ((evalPrint "x kg : g").StartsWith "100
 sameAs "variable times number" "a kg * 2" "2 * a kg"
 assertTrue "a kg + b kg * c prints" ((evalPrint "a kg + b kg * c").Contains "kg")
 assertTrue "adding a number to a mass is an error" ((evalPrintOrError "a kg + b kg + c").StartsWith "Units don't match")
+
+// Assignment: x <- body stores the expression; results that read x are live.
+assertEqual "assign shows the value" "3" (evalPrint "ta <- 3")
+assertEqual "read a variable" "4" (evalPrint "ta + 1")
+assertEqual "assign an expression in another variable" "7" (evalPrint "tb <- ta * 2 + 1")
+assertEqual "an unbound name stays symbolic" "tz + 1" (evalPrint "tv <- tz + 1")
+sameAs "variables in unit expressions" "ta * 2 m" "6 m"
+assertEqual "variables pass through functions" "9" (evalPrint "tsq(ta)")
+assertEqual "a parameter shadows a binding" "defined tsh/1" (evalPrint "tsh(ta) = ta + 1")
+assertEqual "call with the shadowed name" "11" (evalPrint "tsh(10)")
+assertEqual "= at the start of a line is still an equation" "tq = 5" (evalPrint "tq = 5")
+assertEqual "self reference is a cycle" "ta would be circular: ta -> ta" (evalPrint "ta <- ta + 1")
+assertEqual "indirect cycle" "ta would be circular: ta -> tb -> ta" (evalPrint "ta <- tb")
+evalPrint "tf(x) = x + ta" |> ignore
+evalPrint "tc <- tf(1)" |> ignore
+assertEqual "a cycle through a function" "ta would be circular: ta -> tc -> ta" (evalPrint "ta <- tc")
+assertEqual "the refused assignment left ta alone" "3" (evalPrint "ta")
+
+// Live results: a result computed earlier changes when a binding it read changes.
+let liveTb = parse "tb + 1" |> evalLive env
+let liveTc = parse "tc" |> evalLive env
+let liveTv = parse "tv" |> evalLive env
+let show (v: aval<ExpressionChoice>) = AVal.force v |> ExpressionChoice.PrettyPrint
+assertEqual "live result, before" "8" (show liveTb)
+evalPrint "ta <- 10" |> ignore
+assertEqual "live result after ta changes" "22" (show liveTb)
+assertEqual "live result through a function" "11" (show liveTc)
+evalPrint "tf(x) = x * ta" |> ignore
+assertEqual "redefining a function updates live results" "10" (show liveTc)
+assertEqual "a free name, before it is bound" "tz + 1" (show liveTv)
+evalPrint "tz <- 5" |> ignore
+assertEqual "binding a formerly free name updates live results" "6" (show liveTv)
+printfn "Assignment tests PASSED."
+
+// Custom units live in the env: one line's `2 things` makes `thing` a unit for later lines.
+assertEqual "a number introduces a custom unit" "5.000 thing" (evalPrint "2 things + 3 thing")
+assertEqual "the unit is known bare on the next line" "4.000 thing" (evalPrint "thing * 4")
+assertEqual "function names ignore case" "9" (evalPrint "TSQ(3)")
+printfn "Env tests PASSED."

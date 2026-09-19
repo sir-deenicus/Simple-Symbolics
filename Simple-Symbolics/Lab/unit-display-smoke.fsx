@@ -106,7 +106,8 @@ try
     let perSec = UnitDisplay.Quotient(named "W", named "sec")
     check "2 W/sec" "2 W/sec" (UnitDisplay.formatQuantity exact 2Q perSec)
     check "(a+b) W/sec" "(a + b) W/sec" (UnitDisplay.formatQuantity exact (a + b) perSec)
-    check "1 W/sec omits 1" "W/sec" (UnitDisplay.formatQuantity exact 1Q perSec)
+    check "1 W/sec retains coefficient" "1 W/sec" (UnitDisplay.formatQuantity exact 1Q perSec)
+    check "unit label has no coefficient" "W/sec" (infix perSec)
     check "15/2 grouped" "(15/2) W/sec" (UnitDisplay.formatQuantity exact (15Q / 2Q) perSec)
     check "dimensionless 1" "1" (UnitDisplay.formatQuantity exact 1Q UnitDisplay.One)
     check "dimensionless 0" "0" (UnitDisplay.formatQuantity exact 0Q UnitDisplay.One)
@@ -121,10 +122,10 @@ try
 
     // simplifyUnitDesc renders candidates structurally.
     let describe = simplifyUnitDescAux true (Rational.simplifyNumbers 3)
-    check "describe W/sec" "W/sec" (describe (W / sec))
+    check "describe W/sec" "1 W/sec" (describe (W / sec))
     check "describe 2*W/sec" "2 W/sec" (describe (2 * W / sec))
     check "describe (a+b)*W/sec" "(a + b) W/sec" (describe ((a + b) * W / sec))
-    check "describe W/sec with description" "W/sec (Inverse Time * Power)" (simplifyUnitDesc (W / sec))
+    check "describe W/sec with description" "1 W/sec (Inverse Time * Power)" (simplifyUnitDesc (W / sec))
     setLatex ()
     check "describe 2*W/sec latex" "2 \\; \\frac{W}{{sec}}" (describe (2 * W / sec))
     setInfix ()
@@ -138,6 +139,8 @@ try
     check "unitlabel01 coefficient survives" "unitlabel01 W/sec" labelled01
 
     // Units.To counts exactly one target unit, named or not.
+    check "To km in km retains one" (Some("1.0 km", 3)) (Units.To(km, km))
+    check "describe km retains one" "1.0 km (length)" (simplifyUnitDesc km)
     check "To 15/2 m/s km/hr" (Some("27.0 km/hr", 4)) (Units.To((15Q / 2Q) * meter / sec, km / hr))
     check "To 4 m in 2 m" (Some("2.0 (2*meter)", 3)) (Units.To(4 * meter, 2 * meter))
     check "To m kg" None (Units.To(meter, kg))
@@ -180,6 +183,7 @@ try
     check "To a symbolic target" None (Units.To(5 * meter, a * meter))
     setLatex ()
     check "To latex" (Some("27.0 \\; \\frac{{km}}{{hr}}", 4)) (Units.To((15Q / 2Q) * meter / sec, km / hr))
+    check "To latex retains one" (Some("1.0 \\; {km}", 3)) (Units.To(km, km))
     setInfix ()
 
     // DisplayWithAltUnit converts the coefficient into the preferred basis.
@@ -193,7 +197,7 @@ try
     check "Units(name, alt)" "wd" (Units("widget", "wd").AltUnit)
     check "Units(q, u, alt) snapshots q" (Some { Scale = 1000Q; Dimension = meter.Unit; Notation = named "kk" })
         (Units(1000Q, meter.Unit, "kk").DisplayBasis)
-    check "Units(q, u, alt, true)" "kk" (Units(1000Q, meter.Unit, "kk", true).ToString())
+    check "Units(q, u, alt, true)" "1.000 kk" (Units(1000Q, meter.Unit, "kk", true).ToString())
     check "Units(q, u) has no preference" None (Units(5Q, meter.Unit).DisplayBasis)
     check "opaque name is not parsed" (Some(named "m/s x")) (Units(2Q, meter.Unit, "m/s x").DisplayBasis |> Option.map (fun b -> b.Notation))
     check "zero cannot define a basis" None (Units(0Q, meter.Unit) |> setAlt "none").DisplayBasis
@@ -208,14 +212,36 @@ try
     check "Reciprocal basis" (basisOf "1/km" (1Q / km)) (basisOf "km.Reciprocal km" (km.Reciprocal km))
     check "Reciprocal label" "1/km" (km.Reciprocal km).AltUnit
 
-    // The ops-per-second built-ins keep their physical definitions and get structured labels.
-    check "opspersec unit" (flop / sec).Unit opspersec.Unit
+    // Amounts of compute: prefixed names that do not read as speeds.
+    check "teraflop amount" "teraflop" terafloatops.AltUnit
+    check "exaflop amount" "exaflop" exafloatops.AltUnit
+    check "teraop amount" "teraop" teraops.AltUnit
+    check "exaop amount" "exaop" exaops.AltUnit
+    check "speed times time is an amount" "7.2 petaflop (computation)" (simplifyUnitDesc (2 * teraflops * hr))
+    check "amount over speed is a time" "1.7 weeks (Time)" (simplifyUnitDesc (exa * flop / teraflops))
+
+    // One op counts as one flop.
+    check "op and flop share a dimension" flop.Unit ops.Unit
+    check "teraop in teraflop" (Some("5.0 teraflop", 3)) (Units.To(5 * teraops, terafloatops))
+    check "op speed in flop speed" (Some("1.0 flop/sec", 3)) (Units.To(opspersec, flops))
+    check "op speed adds to flop speed" 2Q (opspersec + flops).Quantity
+    check "opspersec unit" (ops / sec).Unit opspersec.Unit
     check "opspersec quantity" 1Q opspersec.Quantity
+    check "ops / sec converts to opspersec" (Some("5.0 op/sec", 3)) (Units.To(5 * ops / sec, opspersec))
+    // The giga and tera variants derive from opspersec.
+    check "gigaopspersec unit" opspersec.Unit gigaopspersec.Unit
     check "gigaopspersec quantity" giga gigaopspersec.Quantity
     check "teraopspersec quantity" tera teraopspersec.Quantity
-    check "opspersec label" "ops/sec" opspersec.AltUnit
-    check "gigaopspersec label" "gigaops/sec" gigaopspersec.AltUnit
-    check "opspersec squared latex" "\\left(\\frac{{ops}}{{sec}}\\right)^{2}" (latex (basisOf "opspersec^2" (opspersec ** 2)).Notation)
+    check "opspersec label" "op/sec" opspersec.AltUnit
+    check "gigaopspersec label" "gigaop/sec" gigaopspersec.AltUnit
+    check "teraopspersec label" "teraop/sec" teraopspersec.AltUnit
+    check "To teraop/sec in gigaop/sec" (Some("1,000.0 gigaop/sec", 7)) (Units.To(teraopspersec, gigaopspersec))
+    check "opspersec squared latex" "\\left(\\frac{{op}}{{sec}}\\right)^{2}" (latex (basisOf "opspersec^2" (opspersec ** 2)).Notation)
+    // Automatic display describes every compute speed in flop terms.
+    check "describe an ops rate" "5.0 teraflop/sec (flop/s)" (simplifyUnitDesc (5 * teraopspersec))
+    check "describe a flop rate" "5.0 teraflop/sec (flop/s)" (simplifyUnitDesc (5 * teraflops))
+    check "flop/sec description" "flop/s" (trylookupUnit flops.Unit)
+    check "op/sec description" "flop/s" (trylookupUnit opspersec.Unit)
 
     printfn "unit display smoke: all checks passed"
 finally

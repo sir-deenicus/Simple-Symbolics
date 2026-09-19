@@ -153,8 +153,10 @@ Rendering:
   `*` glued between fragments. Handle custom names as atomic text/symbols with
   the existing escaping conventions.
 - A quantity formatter takes an exact coefficient plus a display basis. Keep
-  sums and intervals grouped before attaching a unit. Omit coefficient 1 only
-  for a nonempty unit expression; a dimensionless quantity of 1 must print 1.
+  sums and intervals grouped before attaching a unit. Quantity output always
+  includes the coefficient, even when it is 1: Units.To(km, km) prints 1.0 km.
+  Only the unit-label renderer omits coefficients. A dimensionless quantity of
+  1 must print 1 (with the selected numeric formatting policy).
 - Replace the placeholder/string-replacement path in `simplifyUnitDescAux` with
   structured candidate notation. Preserve description suppression.
 - `DisplayWithAltUnit=true` must convert the coefficient into the preferred

@@ -185,13 +185,12 @@ module UnitDisplay =
 
     /// Text for `coefficient` units of `notation` in the current format, e.g. 2 W/sec.
     /// The coefficient is exact; `policy` gives the shown (possibly rounded) coefficient
-    /// and its text. A coefficient of exactly 1 is omitted beside a unit; a
-    /// dimensionless value shows the coefficient alone.
+    /// and its text. Quantities always show their coefficient, including 1;
+    /// use format for a unit label alone. Dimensionless values show only the coefficient.
     let formatQuantity (policy : Expression -> Expression * string) (coefficient : Expression) notation =
         let isLatex = expressionFormat = LatexFormat
         match notation with
         | UnitDisplay.One -> snd (policy coefficient)
-        | _ when coefficient = 1Q -> format isLatex notation
         | _ ->
             let shown, text = policy coefficient
             let unitText =
@@ -254,6 +253,7 @@ module UnitDisplayBasis =
         [ "bits", (1Q, symbol "bits", Some true)
           "bytes", (8Q, symbol "bits", Some true)
           "flop", (1Q, symbol "flop", Some true)
+          "op", (1Q, symbol "flop", Some true)
           "meter", (1Q, m, Some true)
           "g", (1Q, g, Some false)
           "W", (1000Q, g * m ** 2 / s ** 3, Some false)
@@ -617,21 +617,21 @@ let bp = 2 * bits |> setAlt "base pairs"
 let humanBasePairs = 3_234_830_000Q * bp
 
 let flop = Units(1Q, Operators.symbol "flop", "flop")
-let exafloatops = exa * flop |> setAlt "exa flops"
-let terafloatops = tera * flop |> setAlt "tera flops"
+let exafloatops = exa * flop |> setAlt "exaflop"
+let terafloatops = tera * flop |> setAlt "teraflop"
 
 let flops = flop / sec
 let gigaflops = (giga * flop |> setAlt "gigaflop") / sec
 let teraflops = (tera * flop |> setAlt "teraflop") / sec
 
-let ops = Units(1Q, Operators.symbol "op", "op")
-let exaops = exa * ops |> setAlt "exa-ops"
-let teraops = tera * ops |> setAlt "tera-ops"
+// One op counts as one flop: both measure the flop dimension.
+let ops = Units(1Q, Operators.symbol "flop", "op")
+let exaops = exa * ops |> setAlt "exaop"
+let teraops = tera * ops |> setAlt "teraop"
 
-// Measured in flop/sec, as before; only the label says ops.
-let opspersec = (flop |> withAlt "ops") / sec
-let gigaopspersec = (giga * flop |> setAlt "gigaops") / sec
-let teraopspersec = (tera * flop |> setAlt "teraops") / sec
+let opspersec = ops / sec
+let gigaopspersec = giga * opspersec
+let teraopspersec = tera * opspersec
 //==============
 
 //==============
@@ -663,13 +663,9 @@ let units =
         kWh, "Energy"
         amps * hr |> setAlt "amp hours", "Charge"
         terafloatops, "computation"
-        peta * flop  |> setAlt "peta flops", "computation"
+        peta * flop  |> setAlt "petaflop", "computation"
         exafloatops, "computation"
         flop, "computation"
-        teraops, "computation"
-        peta * ops  |> setAlt "peta ops", "computation"
-        exaops, "computation"
-        ops, "computation"
         N, "Force"
         K, "Temperature"
         W / meter ** 2, "Energy flux"
@@ -685,10 +681,6 @@ let units =
         gigaflops, "flop/s"
         teraflops, "flop/s"
         (peta * flop |> setAlt "petaflop") / sec, "flop/s"
-        opspersec, "ops/s"
-        gigaopspersec, "ops/s"
-        teraopspersec, "ops/s"
-        (peta * flop |> setAlt "petaops") / sec, "ops/s"
         ml, "volume"
         liter, "volume"
         meter ** 3, "volume"

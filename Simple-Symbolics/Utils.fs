@@ -172,34 +172,24 @@ let inline ceilf x = FSharp.Core.Operators.ceil x
 /// <summary>Inline alias for floor.</summary>
 let inline floorf x = FSharp.Core.Operators.floor x
 
-/// <summary>Rounds a float to n significant digits, with adaptive precision for small numbers. Returns (rounded, actual digits used).</summary>
+/// <summary>
+/// Rounds a float to n significant digits, keeping every digit left of the decimal point:
+/// 0.012345 to 3 digits is 0.0123, 1.2345 is 1.23 and 123456.789 is 123457.
+/// Returns the rounded value with the number of decimal places that shows those digits.
+/// Midpoints round away from zero. Zero, NaN and the infinities pass through.
+/// </summary>
 let smartroundEx n x =
-    if x > -1. && x < 1. && x <> 0. then
-        let p = log10f (absf x)
-        let roundto = int (ceil -p) + n
-        if roundto > 15 then x, roundto
-        else Math.Round(x, roundto), roundto
-    else Math.Round(x, n), n
+    if x = 0. || Double.IsNaN x || Double.IsInfinity x then x, 0
+    else
+        let places (v : float) = n - 1 - int (floorf (log10f (absf v))) |> max 0
+        let p = places x
+        if p > 15 then x, p
+        else
+            let rounded = Math.Round(x, p, MidpointRounding.AwayFromZero)
+            //0.99996 to 3 digits rounds up to 1, which needs 2 places where 0.99996 needed 3
+            rounded, (if rounded = 0. then p else places rounded)
 
-/// <summary>Rounds a float to r significant digits, scaling small numbers before rounding.</summary>
-let smartround2 r x =
-    if absf x < 1. then
-        let p = (log10f (absf x)) |> absf |> ceilf
-        let pten = 10. ** p
-        let x' = x * pten
-        (round r x')/pten
-    else round r x
-
-/// <summary>Rounds a float to r significant digits (alias for smartround2).</summary>
-let smartround3 r x =
-    if absf x < 1. then
-        let p = (log10f (absf x)) |> absf |> ceilf
-        let pten = 10. ** p
-        let x' = x * pten
-        (round r x')/pten
-    else round r x
-
-/// <summary>Rounds a float to n significant digits, returning only the rounded value.</summary>
+/// <summary>Rounds a float to n significant digits, keeping every digit left of the decimal point.</summary>
 let smartround n = smartroundEx n >> fst
 
 

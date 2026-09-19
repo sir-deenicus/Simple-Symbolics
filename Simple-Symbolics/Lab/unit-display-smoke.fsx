@@ -115,7 +115,7 @@ try
     check "atomic name beside a coefficient" "2 km" (UnitDisplay.formatQuantity exact 2Q (named "km"))
     let opaque = Units(1Q, meter.Unit, "m/s x") * 2
     opaque.DisplayWithAltUnit <- true
-    check "opaque name in ToString" "2.000 (m/s x)" (opaque.ToString())
+    check "opaque name in ToString" "2 (m/s x)" (opaque.ToString())
     setLatex ()
     check "(a+b) W/sec latex" "\\left(a + b\\right) \\; \\frac{W}{{sec}}" (UnitDisplay.formatQuantity exact (a + b) perSec)
     setInfix ()
@@ -129,34 +129,34 @@ try
     setLatex ()
     check "describe 2*W/sec latex" "2 \\; \\frac{W}{{sec}}" (describe (2 * W / sec))
     setInfix ()
-    check "describe dimensionless 1" "1.000" (describe (Units(1Q, 1Q)))
-    check "describe dimensionless 0" "0.000" (describe (Units(0Q, 1Q)))
-    check "describe km/meter" "1,000.000" (describe (km / meter))
-    check "describe custom widget" "3.000 widget" (describe (Units(3Q, symbol "widget")))
+    check "describe dimensionless 1" "1" (describe (Units(1Q, 1Q)))
+    check "describe dimensionless 0" "0" (describe (Units(0Q, 1Q)))
+    check "describe km/meter" "1000" (describe (km / meter))
+    check "describe custom widget" "3 widget" (describe (Units(3Q, symbol "widget")))
     let labelled = describe (Units(symbol "unitlabel0" * 1000Q, (W / sec).Unit))
     check "unitlabel0 coefficient survives" "unitlabel0 W/sec" labelled
     let labelled01 = describe (Units(symbol "unitlabel01" * 1000Q, (W / sec).Unit))
     check "unitlabel01 coefficient survives" "unitlabel01 W/sec" labelled01
 
     // Units.To counts exactly one target unit, named or not.
-    check "To km in km retains one" (Some("1.0 km", 3)) (Units.To(km, km))
-    check "describe km retains one" "1.0 km (length)" (simplifyUnitDesc km)
-    check "To 15/2 m/s km/hr" (Some("27.0 km/hr", 4)) (Units.To((15Q / 2Q) * meter / sec, km / hr))
-    check "To 4 m in 2 m" (Some("2.0 (2*meter)", 3)) (Units.To(4 * meter, 2 * meter))
+    check "To km in km retains one" (Some("1 km", 3)) (Units.To(km, km))
+    check "describe km retains one" "1 km (length)" (simplifyUnitDesc km)
+    check "To 15/2 m/s km/hr" (Some("27 km/hr", 4)) (Units.To((15Q / 2Q) * meter / sec, km / hr))
+    check "To 4 m in 2 m" (Some("2 (2*meter)", 3)) (Units.To(4 * meter, 2 * meter))
     check "To m kg" None (Units.To(meter, kg))
     // A recognized prefix on a prefixable named unit gets its conventional name.
     check "BasisOfOne mega*bytes" (Some { Scale = 8_000_000Q; Dimension = bits.Unit; Notation = named "megabytes" })
         (Units.BasisOfOne(mega * bytes))
-    check "To kilo*bytes" (Some("5.0 kilobytes", 3)) (Units.To(5 * kilo * bytes, kilo * bytes))
-    check "To mega*bytes" (Some("5.0 megabytes", 3)) (Units.To(5 * mega * bytes, mega * bytes))
-    check "To giga*bytes" (Some("5.0 gigabytes", 3)) (Units.To(5 * giga * bytes, giga * bytes))
-    check "To 2 megabytes in bytes" (Some("2,000,000.0 bytes", 11)) (Units.To(2 * mega * bytes, bytes))
+    check "To kilo*bytes" (Some("5 kilobytes", 3)) (Units.To(5 * kilo * bytes, kilo * bytes))
+    check "To mega*bytes" (Some("5 megabytes", 3)) (Units.To(5 * mega * bytes, mega * bytes))
+    check "To giga*bytes" (Some("5 gigabytes", 3)) (Units.To(5 * giga * bytes, giga * bytes))
+    check "To 2 megabytes in bytes" (Some("2,000,000 bytes", 11)) (Units.To(2 * mega * bytes, bytes))
     // Anything else keeps the scaled label.
     check "no kilokg" "(1000*kg)" (kilo * kg).AltUnit
     check "prefix on a compound numerator" "megaflop/sec" (mega * flops).AltUnit
-    check "existing flops conversion" (Some("1,000.0 gigaflop/sec", 7))
+    check "existing flops conversion" (Some("1,000 gigaflop/sec", 7))
         (Units.To(tera * flops, giga * flops))
-    check "existing power-time conversion" (Some("10.0 kW*hr", 4))
+    check "existing power-time conversion" (Some("10 kW*hr", 4))
         (Units.To(10 * kilo * W * hr, kilo * W * hr))
     check "prefix preserves denominator powers" "kW/meter^2" (kilo * W / meter ** 2).AltUnit
     check "prefix can use second product factor" "hr*kW" (kilo * hr * W).AltUnit
@@ -179,25 +179,43 @@ try
     check "no prefix on a same-named unit of another dimension" "(1000000*bytes)"
         (mega * Units(1Q, symbol "widget", "bytes")).AltUnit
     check "no prefix on a non-SI multiple" "(3*bytes)" (3 * bytes).AltUnit
+    // AltUnit describes one of any value; To still rejects targets it cannot divide by.
+    check "symbolic label" "(a*km)" (a * km).AltUnit
+    check "symbolic sum label" "((a + b)*km)" ((a + b) * km).AltUnit
+    check "zero label" "(0*km)" (0 * km).AltUnit
+    // A float definition divides by its own float scale to 1.0, which is still one unit.
+    check "float-defined years label" "years" years.AltUnit
+    check "float-defined mile label" "mile" mile.AltUnit
+    check "BasisOfOne a symbolic value" None (Units.BasisOfOne(a * km))
+    check "BasisOfOne a zero value" None (Units.BasisOfOne(0 * km))
     check "To a zero target" None (Units.To(5 * meter, 0 * meter))
     check "To a symbolic target" None (Units.To(5 * meter, a * meter))
+    check "To a symbolic km target" None (Units.To(5 * km, a * km))
+    check "To a symbolic sum km target" None (Units.To(5 * km, (a + b) * km))
+    check "To a zero km target" None (Units.To(5 * km, 0 * km))
     setLatex ()
-    check "To latex" (Some("27.0 \\; \\frac{{km}}{{hr}}", 4)) (Units.To((15Q / 2Q) * meter / sec, km / hr))
-    check "To latex retains one" (Some("1.0 \\; {km}", 3)) (Units.To(km, km))
+    check "To latex" (Some("27 \\; \\frac{{km}}{{hr}}", 4)) (Units.To((15Q / 2Q) * meter / sec, km / hr))
+    check "To latex retains one" (Some("1 \\; {km}", 3)) (Units.To(km, km))
     setInfix ()
+
+    // Sub-unit prefixes are exact rationals, not binary-float approximations.
+    check "milli is exactly 1/1000" (1Q / 1000Q) milli
+    check "pico is exactly 1/10^12" (1Q / 10Q ** 12) pico
+    check "meter in mm is exactly 1000" 1000Q (UnitDisplayBasis.coefficient (basisOf "mm" mm) meter.Quantity)
+    check "milli*sec label" "(1/1000*sec)" (milli * sec).AltUnit
 
     // DisplayWithAltUnit converts the coefficient into the preferred basis.
     let twoKm = 2 * km
     twoKm.DisplayWithAltUnit <- true
-    check "DisplayWithAltUnit 2 km" "2.000 km" (twoKm.ToString())
-    check "ToString without the flag" "2,000.000 meters" ((2 * km).ToString())
+    check "DisplayWithAltUnit 2 km" "2 km" (twoKm.ToString())
+    check "ToString without the flag" "2,000 meters" ((2 * km).ToString())
 
     // Legacy constructors and setters.
     check "Units(name)" "widget" (Units("widget").AltUnit)
     check "Units(name, alt)" "wd" (Units("widget", "wd").AltUnit)
     check "Units(q, u, alt) snapshots q" (Some { Scale = 1000Q; Dimension = meter.Unit; Notation = named "kk" })
         (Units(1000Q, meter.Unit, "kk").DisplayBasis)
-    check "Units(q, u, alt, true)" "1.000 kk" (Units(1000Q, meter.Unit, "kk", true).ToString())
+    check "Units(q, u, alt, true)" "1 kk" (Units(1000Q, meter.Unit, "kk", true).ToString())
     check "Units(q, u) has no preference" None (Units(5Q, meter.Unit).DisplayBasis)
     check "opaque name is not parsed" (Some(named "m/s x")) (Units(2Q, meter.Unit, "m/s x").DisplayBasis |> Option.map (fun b -> b.Notation))
     check "zero cannot define a basis" None (Units(0Q, meter.Unit) |> setAlt "none").DisplayBasis
@@ -218,16 +236,16 @@ try
     check "teraop amount" "teraop" teraops.AltUnit
     check "exaop amount" "exaop" exaops.AltUnit
     check "speed times time is an amount" "7.2 petaflop (computation)" (simplifyUnitDesc (2 * teraflops * hr))
-    check "amount over speed is a time" "1.7 weeks (Time)" (simplifyUnitDesc (exa * flop / teraflops))
+    check "amount over speed is a time" "1.653 weeks (Time)" (simplifyUnitDesc (exa * flop / teraflops))
 
     // One op counts as one flop.
     check "op and flop share a dimension" flop.Unit ops.Unit
-    check "teraop in teraflop" (Some("5.0 teraflop", 3)) (Units.To(5 * teraops, terafloatops))
-    check "op speed in flop speed" (Some("1.0 flop/sec", 3)) (Units.To(opspersec, flops))
+    check "teraop in teraflop" (Some("5 teraflop", 3)) (Units.To(5 * teraops, terafloatops))
+    check "op speed in flop speed" (Some("1 flop/sec", 3)) (Units.To(opspersec, flops))
     check "op speed adds to flop speed" 2Q (opspersec + flops).Quantity
     check "opspersec unit" (ops / sec).Unit opspersec.Unit
     check "opspersec quantity" 1Q opspersec.Quantity
-    check "ops / sec converts to opspersec" (Some("5.0 op/sec", 3)) (Units.To(5 * ops / sec, opspersec))
+    check "ops / sec converts to opspersec" (Some("5 op/sec", 3)) (Units.To(5 * ops / sec, opspersec))
     // The giga and tera variants derive from opspersec.
     check "gigaopspersec unit" opspersec.Unit gigaopspersec.Unit
     check "gigaopspersec quantity" giga gigaopspersec.Quantity
@@ -235,11 +253,11 @@ try
     check "opspersec label" "op/sec" opspersec.AltUnit
     check "gigaopspersec label" "gigaop/sec" gigaopspersec.AltUnit
     check "teraopspersec label" "teraop/sec" teraopspersec.AltUnit
-    check "To teraop/sec in gigaop/sec" (Some("1,000.0 gigaop/sec", 7)) (Units.To(teraopspersec, gigaopspersec))
+    check "To teraop/sec in gigaop/sec" (Some("1,000 gigaop/sec", 7)) (Units.To(teraopspersec, gigaopspersec))
     check "opspersec squared latex" "\\left(\\frac{{op}}{{sec}}\\right)^{2}" (latex (basisOf "opspersec^2" (opspersec ** 2)).Notation)
     // Automatic display describes every compute speed in flop terms.
-    check "describe an ops rate" "5.0 teraflop/sec (flop/s)" (simplifyUnitDesc (5 * teraopspersec))
-    check "describe a flop rate" "5.0 teraflop/sec (flop/s)" (simplifyUnitDesc (5 * teraflops))
+    check "describe an ops rate" "5 teraflop/sec (flop/s)" (simplifyUnitDesc (5 * teraopspersec))
+    check "describe a flop rate" "5 teraflop/sec (flop/s)" (simplifyUnitDesc (5 * teraflops))
     check "flop/sec description" "flop/s" (trylookupUnit flops.Unit)
     check "op/sec description" "flop/s" (trylookupUnit opspersec.Unit)
 

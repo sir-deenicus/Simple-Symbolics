@@ -1,4 +1,4 @@
-﻿module MathNet.Symbolics.Units
+module MathNet.Symbolics.Units
 
 open Prelude.Common
 open MathNet.Symbolics
@@ -152,23 +152,32 @@ module UnitDisplay =
     let format isLatex notation =
         if isLatex then formatLatex notation else formatInfix notation
 
-    /// The display rounding of Units.ToString (3 digits) and Units.To (1 digit):
+    /// The display rounding of Units.ToString (4 significant digits) and Units.To (3):
     /// the shown coefficient and its text.
     let roundedCoefficient digits (coefficient : Expression) =
         match Expression.simplify coefficient with
         | IntervalF i as c ->
             let struct(l, r) = i.Pair
-            let ql, rl = smartroundEx digits l
-            let qr, rr = smartroundEx digits r
-            c, $"[{Expression.toSciNumString rl ql}{space()}..{space()}{Expression.toSciNumString rr qr}]"
+            c, $"[{Expression.toSigDigitString digits l}{space()}..{space()}{Expression.toSigDigitString digits r}]"
         | c ->
             match Expression.toFloat c with
             | Some f ->
-                let q, r = smartroundEx digits f
-                ofFloat q, Expression.toSciNumString r q
+                ofFloat (smartround digits f), Expression.toSigDigitString digits f
             | None ->
                 let shown = Rational.simplifyNumbers digits c
                 shown, shown.ToFormattedString()
+
+    /// How long the coefficient is when written to one decimal place, zeros included: 1.0 is 3
+    /// and 166.7 is 5. Units.To retains this legacy length in its public result;
+    /// automatic unit selection uses structural scoring instead.
+    let writtenLength (coefficient : Expression) =
+        match Expression.toFloat (Expression.simplify coefficient) with
+        | Some f ->
+            let q, places = if absf f >= 1. then System.Math.Round(f, 1), 1 else smartroundEx 2 f
+            let magnitude = if q = 0. then 0. else floorf (log10f (absf q))
+            if magnitude < -4. || magnitude > 6. then (Expression.toSigDigitString 3 q).Length
+            else (q.ToString("N" + string (min places 15))).Length
+        | None -> (snd (roundedCoefficient 2 coefficient)).Length
 
     let private groupCoefficient isLatex (shown : Expression) text =
         let isQuotient = function
@@ -339,15 +348,25 @@ type Units(q : Expression, u : Expression, ?altUnit, ?dispAltUnit) =
             basis <- b |> Option.filter (fun b -> b.Dimension = u && UnitDisplayBasis.isUsableScale b.Scale)
 
     /// Legacy label. Reading gives the infix notation of exactly one of this value, e.g.
-    /// km for km, (2*km) for 2*km, and "" without a preference. Setting names this
-    /// value's current magnitude with an opaque name; "" clears the preference.
+    /// km for km, (2*km) for 2*km, (a*km) for a*km, and "" without a preference. It
+    /// divides only by the stored preferred Scale, so symbolic and zero quantities are
+    /// described too; that does not make them conversion targets (see BasisOfOne).
+    /// Setting names this value's current magnitude with an opaque name; "" clears
+    /// the preference.
     member t.AltUnit
         with get () =
             match basis with
             | None -> ""
             | Some preferred ->
-                let one = Units.BasisOfOne t |> Option.defaultValue preferred
-                UnitDisplay.format false one.Notation
+                let notation =
+                    match Expression.simplify (q / preferred.Scale) with
+                    | Number n when n = 1N -> preferred.Notation
+                    | Approximation(Real r) when r = 1.0 -> preferred.Notation
+                    | ratio ->
+                        UnitDisplayBasis.prefixedNotation ratio preferred
+                        |> Option.defaultWith (fun () ->
+                            UnitDisplay.scaled ratio preferred.Notation)
+                UnitDisplay.format false notation
         and set (name : string) = basis <- UnitDisplayBasis.ofName q u name
 
     member __.DisplayWithAltUnit
@@ -464,13 +483,12 @@ type Units(q : Expression, u : Expression, ?altUnit, ?dispAltUnit) =
             match Units.BasisOfOne b with
             | Some target ->
                 let coefficient = UnitDisplayBasis.coefficient target a.Quantity
-                let _, qstr = UnitDisplay.roundedCoefficient 1 coefficient
-                Some(UnitDisplay.formatQuantity (UnitDisplay.roundedCoefficient 1) coefficient target.Notation, qstr.Length)
+                Some(UnitDisplay.formatQuantity (UnitDisplay.roundedCoefficient 3) coefficient target.Notation, UnitDisplay.writtenLength coefficient)
             | None ->
                 // b's dimension has no notation, e.g. meters^(1/2): the legacy label.
                 let altunit = Units.numstr b.Quantity + " " + b.Unit.ToFormattedString()
-                let _, qstr = UnitDisplay.roundedCoefficient 1 (a / b).Quantity
-                Some(sprintf "%s%s%s" qstr (space()) altunit, qstr.Length)
+                let _, qstr = UnitDisplay.roundedCoefficient 3 (a / b).Quantity
+                Some(sprintf "%s%s%s" qstr (space()) altunit, UnitDisplay.writtenLength (a / b).Quantity)
 
     static member ToUnitQuantity(a : Units, b : Units) =
         if a.Unit = b.Unit then
@@ -480,27 +498,24 @@ type Units(q : Expression, u : Expression, ?altUnit, ?dispAltUnit) =
     override t.ToString() =
         match basis with
         | Some preferred when dispaltunit ->
-            UnitDisplay.formatQuantity (UnitDisplay.roundedCoefficient 3)
+            UnitDisplay.formatQuantity (UnitDisplay.roundedCoefficient 4)
                 (UnitDisplayBasis.coefficient preferred t.Quantity) preferred.Notation
         | _ ->
         match Expression.simplify t.Quantity with
         | IntervalF i ->
             let struct(l,r) = i.Pair
-            let ql, rl = smartroundEx 3 l
-            let qr, rr = smartroundEx 3 r
-            let qstrl = Expression.toSciNumString rl ql
-            let qstrr = Expression.toSciNumString rr qr
+            let qstrl = Expression.toSigDigitString 4 l
+            let qstrr = Expression.toSigDigitString 4 r
             let unitstr = if t.Unit = 1Q then "" else  " " + t.Unit.ToFormattedString()
             $"[{qstrl}{unitstr}..{qstrr}{unitstr}]"
         | _ ->
             match t.Quantity.ToFloat() with
             | Some f ->
-                let q, r = smartroundEx 3 f
-                let qstr = Expression.toSciNumString r q
+                let qstr = Expression.toSigDigitString 4 f
                 if t.Unit = 1Q then qstr
                 else sprintf "%s%s%s" qstr (space()) (t.Unit.ToFormattedString())
             | _ ->
-                let qstr = (Rational.simplifyNumbers 3 (Expression.simplify t.Quantity)).ToFormattedString()
+                let qstr = (Rational.simplifyNumbers 4 (Expression.simplify t.Quantity)).ToFormattedString()
                 if t.Unit = 1Q then qstr
                 else sprintf "%s%s%s" qstr (space()) (t.Unit.ToFormattedString())
 
@@ -518,10 +533,10 @@ let item = items
 
 let unitless = Units(1Q, 1Q, "")
 let percent = 0.01
-let pico = Expression.fromFloat64 1e-12
-let nano = Expression.fromFloat64 1e-9
-let micro = Expression.fromFloat64 1e-6
-let milli = Expression.fromFloat64 (0.001)
+let pico = Expression.FromRational(1N / 1_000_000_000_000N)
+let nano = Expression.FromRational(1N / 1_000_000_000N)
+let micro = Expression.FromRational(1N / 1_000_000N)
+let milli = Expression.FromRational(1N / 1000N)
 let centi = Expression.FromRational(1N / 100N)
 let kilo = 1000Q
 let mega = 1_000_000Q
@@ -556,7 +571,7 @@ let ton = 1000 * kg |> setAlt "metric ton"
 let meter = Units(1Q, Operators.symbol "meters", "meter")
 let km = kilo * meter |> setAlt "km"
 let cm = centi * meter |> setAlt "cm"
-let ft =  0.3048  * meter |> setAlt "ft"
+let ft = 381Q / 1250Q * meter |> setAlt "ft" // exactly 0.3048 m
 let mile = 1.609344 * km |> setAlt "mile" 
 let yard = 3 * ft |> setAlt "yards"
 let inches = 1Q/12Q * ft |> setAlt "inches"
@@ -715,6 +730,7 @@ let trylookupUnit e =
     | Some s -> s
 
 let mostSimilarUnit (unitExpr : Units) =
+    // Preserve registry order and all scale variants for structural selection.
     [ for (u, s) in units do
           let unitAdj = unitExpr.Unit * Rational.reciprocal u.Unit
           yield "*" + " " + s, unitAdj, u, sprintf "%s * %s" (fmt unitAdj) (u.AltUnit),
@@ -722,9 +738,6 @@ let mostSimilarUnit (unitExpr : Units) =
           let unitAdj2 = unitExpr.Unit * u.Unit
           yield "/" + " " + s, unitAdj2, u, sprintf "%s/%s" (fmt unitAdj2) (u.AltUnit),
                 Structure.size (unitAdj2) ]
-    |> List.groupBy fst5
-    |> List.map (snd >> List.minBy (fourth5 >> String.length))
-    |> List.sortBy fifth
 
 let toUnitQuantity (b : Units) (a : Units) =
     if a.Unit = b.Unit then
@@ -755,61 +768,114 @@ let toUnits2 major minor x = toUnitsN [major;minor] x
 
 let simplifyUnitDescAux suppressDesc numsimplify (u : Units) =
     let dollar() = if expressionFormat = InfixFormat then "$" else " \\$"
+    let shown c = let s = numsimplify c in s, fmt s
+    let render basis =
+        UnitDisplay.formatQuantity shown
+            (UnitDisplayBasis.coefficient basis u.Quantity) basis.Notation
+    let basic () =
+        match (if u.DisplayWithAltUnit then u.DisplayBasis else None)
+              |> Option.orElseWith (fun () -> UnitDisplayBasis.canonical u.Unit) with
+        | Some basis -> render basis
+        | None ->
+            // Noninteger powers are outside the display grammar; retain the
+            // dimension expression without applying another numeric policy.
+            UnitDisplay.formatQuantity shown u.Quantity UnitDisplay.One
+            + space() + fmt u.Unit
     
     let fmtString n (e : Expression) =
         let e' = Expression.simplify e
         let s = Rational.toEnglish n e'
         if s = "" then fmt (numsimplify e') else s
         
-    // A candidate writes u against a registered unit: the registered unit times
-    // (uop '*') or under (uop '/') a residual in base symbols, e.g. W/sec.
-    let renderCandidate (uop : string, adjustedunit, adjustingunit : Units, _, _) =
-        let adjdesc = trylookupUnit adjustedunit
-
-        let desc =
-            if adjdesc = "" || suppressDesc then ""
-            else space() + "(" + adjdesc + space() + uop + ")"
-
-        match UnitDisplayBasis.canonical adjustedunit, Units.BasisOfOne adjustingunit with
-        | Some residual, Some registered ->
-            let basis =
-                if uop.[0] = '*' then UnitDisplayBasis.mul registered residual
-                else UnitDisplayBasis.div residual registered
-            if basis.Dimension <> u.Unit then None
-            else
-                let coefficient = UnitDisplayBasis.coefficient basis u.Quantity
-                let shown c = let s = numsimplify c in s, fmt s
-                Some(UnitDisplay.formatQuantity shown coefficient basis.Notation, desc)
-        | _ -> None
-
     if u.Unit = usd.Unit then 
         let amount = tounits usd u   
         let stramnt = fmtString 2 amount
         let r = dollar() + stramnt + if suppressDesc then "" else " (Currency)" 
         r.Replace(" ", space())
-    else 
-        let matched =
-            List.filter (fun (um : Units, _) -> u.Unit = um.Unit) units
-            |> List.map (fun (u', t) ->
-                   let s, len = Units.To(u, u') |> Option.get
-                   len, s + if suppressDesc then "" else space() + "(" + t + ")")
+    else
+        let registered =
+            mostSimilarUnit u
+            |> List.choose (fun (op, dimension, target, _, _) ->
+                match UnitDisplayBasis.canonical (Expression.simplify dimension), Units.BasisOfOne target with
+                | Some residual, Some named ->
+                    let basis =
+                        if op.[0] = '*' then UnitDisplayBasis.mul named residual
+                        else UnitDisplayBasis.div residual named
+                    if basis.Dimension <> u.Unit then None
+                    else
+                        let description =
+                            if dimension = 1Q && op.[0] = '*' then op.Substring(2)
+                            else
+                                let desc = trylookupUnit dimension
+                                if desc = "" then "" else desc + space() + op
+                        Some(basis, residual.Notation, description)
+                | _ -> None)
+        // Only registered derived names hide base dimensions. Unknown names and
+        // base-unit aliases still count as visible residual factors in preferences.
+        let derivedNames =
+            units |> List.choose (fun (value, _) ->
+                match value.Unit, value.DisplayBasis with
+                | Identifier _, _ -> None
+                | _, Some { Notation = UnitDisplay.Named name } -> Some name
+                | _ -> None) |> Set.ofList
+        let rec residualPowers exponent notation =
+            match notation with
+            | UnitDisplay.One -> []
+            | UnitDisplay.Named name -> [name, exponent]
+            | UnitDisplay.Product(a, b) -> residualPowers exponent a @ residualPowers exponent b
+            | UnitDisplay.Quotient(a, b) -> residualPowers exponent a @ residualPowers -exponent b
+            | UnitDisplay.Power(a, n) -> residualPowers (exponent * n) a
+            | UnitDisplay.Scaled(_, a) -> residualPowers exponent a
+        let residualSize ignoreDerived notation =
+            residualPowers 1 notation
+            |> List.filter (fun (name, _) -> not ignoreDerived || not (Set.contains name derivedNames))
+            |> List.groupBy fst
+            |> List.map (snd >> List.sumBy snd)
+            |> List.filter ((<>) 0)
+            |> fun powers -> powers.Length, List.sumBy abs powers
+        let rec complexity = function
+            | UnitDisplay.One -> 0
+            | UnitDisplay.Named _ -> 1
+            | UnitDisplay.Product(a,b) | UnitDisplay.Quotient(a,b) -> 1 + complexity a + complexity b
+            | UnitDisplay.Power(a,_) | UnitDisplay.Scaled(_,a) -> 1 + complexity a
+        let score order (basis, residual, _, preferred) =
+            let count, powers = residualSize preferred residual
+            let coefficient = UnitDisplayBasis.coefficient basis u.Quantity
+            let scalePenalty =
+                let rank magnitude =
+                    if magnitude < 1N then 1, 1N / magnitude
+                    elif magnitude >= 1000N then 1, magnitude / 1000N
+                    else 0, magnitude
+                match coefficient with
+                | Number n when n <> 0N -> rank (abs n)
+                | Approximation(Real r) when System.Double.IsFinite r && r <> 0. ->
+                    // Compare the represented float exactly; never round for selection.
+                    rank (BigRational.fromFloat64 (abs r))
+                | _ -> 0, 0N
+            count, powers, complexity basis.Notation, scalePenalty,
+            (Infix.format coefficient).Length + (UnitDisplay.format false basis.Notation).Length, order
+        let candidates =
+            [ if u.Unit <> 1Q then
+                  for basis, residual, desc in registered do
+                      yield basis, residual, desc, false
+              match UnitDisplayBasis.canonical u.Unit with
+              | Some basis -> yield basis, basis.Notation, "", false
+              | None -> ()
+              match u.DisplayBasis with
+              | Some basis when basis.Dimension = u.Unit ->
+                  yield basis, basis.Notation, trylookupUnit u.Unit, true
+              | _ -> () ]
+        match candidates with
+        | [] -> basic ()
+        | _ ->
+            let basis, _, description, _ =
+                candidates |> List.mapi (fun i candidate -> score i candidate, candidate)
+                |> List.minBy fst |> snd
+            render basis + (if suppressDesc || description = "" then "" else space() + "(" + description + ")")
 
-        match matched with
-        | [] ->
-            // A dimensionless value has only degenerate candidates such as K/K.
-            if u.Unit = 1Q then u.ToString()
-            elif Seq.forall unitsName.ContainsKey (Expression.findVariables u.Unit) then
-                let basic = u.ToString()
-                match mostSimilarUnit u |> List.choose renderCandidate with
-                | [] -> basic
-                | candidates ->
-                    let text, desc = candidates |> List.minBy (fst >> String.length)
-                    if basic.Length <= text.Length then basic
-                    else text + desc
-            else u.ToString()
-        | l -> l |> List.minBy fst |> snd
-
-let simplifyUnitDesc (u : Units) = simplifyUnitDescAux false (Rational.simplifyNumbers 3) u
+/// Describes a quantity in the best-fitting registered unit, its number to 4 significant digits.
+let simplifyUnitDesc (u : Units) =
+    simplifyUnitDescAux false (fun c -> Rational.round(c, sigDigits = 4)) u
 
 let rec replace (defs : seq<Expression * Units>) e =
     let map = dict defs

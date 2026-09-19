@@ -3,9 +3,22 @@
 ## Status and scope
 
 Phase 1 is implemented and verified, including review fixes and prefix-name
-compatibility. The library build and Phase 1 smoke checks pass. Phases 2-4 remain
-pending; the calculator's standalone conversion-label fix does not constitute
-the shared-renderer integration described in Phase 2.
+compatibility. Phase 4 precision routing is implemented: ordinary descriptions
+apply numsimplify once to the selected coefficient, including exact matches and
+fallbacks; small SI prefixes are exact. The library build and focused precision
+checks pass (Lab/unit-description-precision.fsx). Phase 1 display
+snapshots have been updated and revalidated after the rounding changes.
+Phase 3 structural selection is implemented. All registry candidates, the
+canonical basis and any compatible preference are scored before rendering;
+the final text-length tie-break uses exact infix coefficient and unit text.
+Focused selection checks cover physical reconstruction, both format modes,
+symbolic/zero/interval coefficients and policy independence
+(Lab/unit-description-selection.fsx). Phase 2 is implemented in calc.fsx:
+parsed units map to shared display bases, compound conversions render the
+requested basis, and split conversions use shared unit labels. Explicit
+conversions display decimal coefficients while preserving exact arithmetic.
+Quantity parsing includes plural and parenthesized unit powers; split
+conversions retain the full remainder in the final unit.
 
 Read AGENTS.md and PHILOSOPHY_AND_GUIDE.md before implementation. Work in small
 increments: implement one phase, verify it, and report before widening scope.
@@ -216,6 +229,10 @@ Choose a deterministic lexicographic score for automatic selection:
 3. Number of factors/operators in the complete display tree, treating a Named
    derived unit such as W as one atom.
 4. Whether the absolute, nonzero numeric coefficient lies outside [1,1000).
+   Within that range prefer the smaller magnitude. Outside it prefer the
+   smaller multiplicative distance to the range: 1/magnitude below 1,
+   magnitude/1000 at or above 1000. Compare exact rational coefficients without
+   rounding; finite float coefficients are compared as their represented values.
    This is only a tie-breaker for scale variants, not a reason to choose a more
    complicated dimension expression. Give symbolic/zero coefficients a neutral
    value instead of forcing them to floating point.

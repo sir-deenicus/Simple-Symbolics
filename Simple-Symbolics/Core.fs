@@ -1392,7 +1392,7 @@ module Expression =
             | Function(Ln, Power(Constant Constant.E, x))
             | Function(Ln, Function(Exp, x)) -> simplifyLoop x
             | Function(Ln, Number n) -> Number (BigRational.log n) 
-            | Function(Floor, Number n) -> ofBigInteger (n.Numerator / n.Denominator)
+            | Function(Floor, Number n) -> ofBigInteger (BigRational.floor n)
             | Function(Floor, Approximation (Real r)) -> ofFloat (floorf r)
             | Function(Ceil, Number n) -> ofBigInteger (BigRational.ceil n) 
             | Function(Ceil, Approximation (Real r)) -> ofFloat (ceilf r)
@@ -2180,65 +2180,110 @@ module Rational =
             | None -> ""
             | Some f -> numberToEnglish n f
 
-    let private simplifynumber (roundto:int) num (f:BigRational) = 
-        let npow = function
-            | f when f <> 0N -> Some(BigRational.floor (BigRational.log10 (abs f)))
-            | _ -> None
-            
-        let test = function | Some x -> x < -3I || x > 3I | _ -> false 
-        let fn, fd = BigRational.FromBigInt (f.Numerator), BigRational.FromBigInt (f.Denominator)
-        let fpow = npow f
-        if test(fpow) || test(npow fn) || test(npow fd) then
-            let n = fpow.Value 
-            let pow10 = if absf n < 3I then 10Q ** (ofBigInteger n) else Power(10Q, seal(ofBigInteger n))
-            let num = f / (10N ** int n)  
-            let numf = smartround roundto (float num)
-        
-            if BigRational.Abs (BigRational.log10(BigRational.Abs num) + BigRational.FromBigInt n) <= 3N then numf * pow10
-            else Product[ofFloat numf ; pow10 ]
-        else num
+    /// floor(log10 |f|) for a nonzero rational, counted from the digits of its numerator and
+    /// denominator, so it is exact where a float logarithm overflows or loses the last place.
+    let internal orderOfMagnitude (f : BigRational) =
+        let digits (i : BigInteger) = (BigInteger.Abs i).ToString().Length
+        let guess = digits f.Numerator - digits f.Denominator
+        if BigRational.Abs f >= BigRational.Pow(10N, guess) then guess else guess - 1
 
-    let private simplifyAtoms roundto = function  
-        | Approximation (Approximation.Real r) -> 
-            simplifynumber roundto (Approximation (Approximation.Real (round roundto r))) (BigRational.fromFloat64 r)  
-      
-        | IntervalF i -> 
-            let (l,r) = i.Pair.ToTuple() 
-            let a = simplifynumber roundto (Approximation (Approximation.Real (round roundto l))) (BigRational.fromFloat64 l)
-            let b = simplifynumber roundto (Approximation (Approximation.Real (round roundto r))) (BigRational.fromFloat64 r) 
+    /// |f| / 10^magnitude as a float in [1, 10). The division happens on integers, so a numerator
+    /// or denominator too large for a float does no harm.
+    let internal mantissa (f : BigRational) magnitude =
+        let m = BigRational.Abs f / BigRational.Pow(10N, magnitude)
+        float (BigInteger.Divide(m.Numerator * BigInteger.Pow(10I, 17), m.Denominator)) / 1e17
+
+    /// A rational as a float, safe for any numerator and denominator while the value itself fits.
+    let internal rationalToFloat (f : BigRational) =
+        let fits (i : BigInteger) = BigInteger.Abs i < BigInteger.Pow(10I, 300)
+        if f.IsZero then 0.
+        elif fits f.Numerator && fits f.Denominator then float f.Numerator / float f.Denominator
+        else
+            let magnitude = orderOfMagnitude f
+            float f.Sign * mantissa f magnitude * 10. ** float magnitude
+
+    /// mantissa * 10^n to the given significant digits when |f| is below 10^-3 or at least 10^4.
+    let private scientific (digits : int) (f : BigRational) =
+        if f.IsZero then None
+        else
+            let magnitude = orderOfMagnitude f
+            if magnitude >= -3 && magnitude <= 3 then None
+            else
+                let m, magnitude =
+                    match smartround digits (mantissa f magnitude) with
+                    | m when m >= 10. -> m / 10., magnitude + 1 //9.996 to 3 digits is 10.0
+                    | m -> m, magnitude
+                let pow10 = Power(10Q, seal (ofBigInteger (BigInteger magnitude)))
+                let shown = if m = 1. then pow10 else Product [ ofFloat m; pow10 ]
+                //a negative mantissa inside the product prints as 10^4*(-1.23); -1 times the sealed pair prints as -1.23*10^4
+                if f.Sign < 0 then Some(Product [ -1Q; (if m = 1. then pow10 else seal shown) ]) else Some shown
+
+    let private simplifyFloat digits (r : float) =
+        if Double.IsNaN r || Double.IsInfinity r then ofFloat r
+        else
+            match scientific digits (BigRational.fromFloat64 r) with
+            | Some sci -> sci
+            | None -> ofFloat (smartround digits r)
+
+    let private simplifyAtoms digits = function
+        | Approximation (Approximation.Real r) -> simplifyFloat digits r
+        | IntervalF i ->
+            let (l,r) = i.Pair.ToTuple()
+            let a = simplifyFloat digits l
+            let b = simplifyFloat digits r
             if a = b then a else Interval (a, b)
-   
-        | Number n as num ->
-            simplifynumber roundto num n 
+        | Number n as num -> defaultArg (scientific digits n) num
         | x -> x
-        
-    /// <summary>
-    /// Recursively simplifies numeric values in an expression by rounding large/small numbers to scientific notation.
-    /// </summary>
-    /// <param name="roundto">Number of significant digits to retain.</param>
-    /// <returns>Expression with numbers simplified.</returns>
-    let rec simplifyNumbers (roundto : int) =
-        function  
-        | Interval(a,b) -> Interval(simplifyNumbers roundto a, simplifyNumbers roundto b)
-        | Power(x, n) -> Power(simplifyNumbers roundto x, n)
-        | Sum l -> Sum(List.map (simplifyNumbers roundto) l)
-        | Product l -> 
-            List.map (simplifyNumbers roundto) l 
-            |> List.reduce (*)  
-            |> simplifyAtoms roundto
-        | Function(f, x) -> Function(f, simplifyNumbers roundto x)
-        | x -> simplifyAtoms roundto x 
 
     /// <summary>
-    /// Rounds all numeric values in an expression to a specified number of significant digits.
+    /// Puts the numbers of an expression into a readable form, to the given significant digits.
+    /// A number below 10^-3 or at least 10^4 in size becomes mantissa * 10^n, floats are rounded,
+    /// and exact rationals of ordinary size stay exact. Exponents are left alone.
     /// </summary>
-    /// <param name="r">Number of significant digits.</param>
-    /// <param name="x">Expression to round.</param>
-    /// <returns>Rounded expression.</returns>
-    let round r x =
-        rm (simplifyNumbers r) x
-        |> rm (Expression.evalToDecimalFn (smartround2 r))
-        |> rm (simplifyNumbers r) 
+    /// <param name="digits">Significant digits to keep.</param>
+    /// <returns>Expression with numbers simplified.</returns>
+    let rec simplifyNumbers (digits : int) =
+        function
+        | Interval(a,b) -> Interval(simplifyNumbers digits a, simplifyNumbers digits b)
+        | Power(x, n) -> Power(simplifyNumbers digits x, n)
+        | Sum l -> Sum(List.map (simplifyNumbers digits) l)
+        | Product l ->
+            List.map (simplifyNumbers digits) l
+            |> List.reduce (*)
+            |> simplifyAtoms digits
+        | Function(f, x) -> Function(f, simplifyNumbers digits x)
+        | FunctionN(f, l) -> FunctionN(f, List.map (simplifyNumbers digits) l)
+        | x -> simplifyAtoms digits x
+
+    /// Rounds every closed numeric part of an expression: numbers, constants and functions of
+    /// them. Exact integers, exponents and anything holding a symbol are left alone. The numeric
+    /// factors of a product, and the numeric terms of a sum, are combined before they are rounded,
+    /// so 2*pi*x rounds 2*pi once.
+    let rec internal roundParts (roundRational : BigRational -> Expression) (roundFloat : float -> Expression) e =
+        let go = roundParts roundRational roundFloat
+        match e with
+        | Number n when n.IsInteger -> e
+        | Number n -> roundRational n
+        | _ ->
+            match Expression.toFloat e with
+            | Some v when Double.IsNaN v || Double.IsInfinity v -> e
+            | Some v -> roundFloat v
+            | None ->
+                let children combine l =
+                    let closed, rest = List.partition (Expression.toFloat >> Option.isSome) l
+                    let rest = List.map go rest
+                    match closed with
+                    | [] -> rest
+                    | _ -> go (combine closed) :: rest
+                match e with
+                | Sum l -> children List.sum l |> List.sum
+                | Product l -> children (List.reduce (*)) l |> List.reduce (*)
+                | Power(b, p) -> Power(go b, p)
+                | Function(fn, x) -> Function(fn, go x)
+                | FunctionN(fn, l) -> FunctionN(fn, List.map go l)
+                | Interval(a, b) -> Interval(go a, go b)
+                | Id(x, tag) -> Id(go x, tag)
+                | x -> x
 
     /// <summary>
     /// Rationalizes the denominator of an expression by multiplying numerator and denominator by the denominator.
@@ -2359,6 +2404,45 @@ module Rational =
               |> List.map (snd >> List.sum >> Rational.expand)
               |> Sum
         | f -> f
+
+type Rational() =
+    /// <summary>
+    /// Rounds the numeric parts of an expression, evaluating constants and functions of numbers
+    /// on the way: <c>Rational.round(x)</c> to the nearest integer, <c>Rational.round(x, 2)</c> to two
+    /// decimal places, <c>Rational.round(x, sigDigits = 3)</c> to three significant digits, where
+    /// very large and very small numbers come back as mantissa * 10^n. Midpoints round away from
+    /// zero. Exact integers, exponents and symbols are left alone.
+    /// </summary>
+    static member round(x : Expression, ?places : int, ?sigDigits : int) =
+        match places, sigDigits with
+        | Some _, Some _ ->
+            invalidArg "sigDigits" "Rational.round takes decimal places or significant digits, one of the two"
+        | None, Some digits ->
+            if digits < 1 then invalidArg "sigDigits" "Rational.round needs at least 1 significant digit"
+            let roundRational (n : BigRational) =
+                let magnitude = Rational.orderOfMagnitude n
+                //outside this range simplifyNumbers writes the number as mantissa * 10^n, from the exact value
+                if magnitude < -3 || magnitude > 3 then Number n
+                else ofFloat (smartround digits (Rational.rationalToFloat n))
+            Rational.roundParts roundRational (smartround digits >> ofFloat) x
+            |> Rational.simplifyNumbers digits
+        | _, None ->
+            let places = defaultArg places 0
+            if places < 0 || places > 15 then invalidArg "places" "Rational.round takes 0 to 15 decimal places"
+            let scale = BigRational.Pow(10N, places)
+            let roundRational (n : BigRational) =
+                let shifted = BigRational.floor (BigRational.Abs n * scale + 1N / 2N) * System.Numerics.BigInteger n.Sign
+                let exact = BigRational.FromBigInt shifted / scale
+                if places = 0 then Number exact
+                else
+                    match Rational.rationalToFloat exact with
+                    | v when System.Double.IsInfinity v -> Number exact
+                    | v -> ofFloat v
+            let roundFloat (v : float) =
+                let rounded = System.Math.Round(v, places, System.MidpointRounding.AwayFromZero)
+                if places = 0 && abs rounded < 1e15 then ofBigInteger (System.Numerics.BigInteger rounded)
+                else ofFloat rounded
+            Rational.roundParts roundRational roundFloat x
 
 type Prob () =
     /// <summary>

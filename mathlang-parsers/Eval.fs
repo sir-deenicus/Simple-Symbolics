@@ -184,8 +184,8 @@ type ExpressionChoice =
                     | Expression.Number n when n.IsInteger ->
                         let i = BigRational.ToBigInt n
                         i.ToString()
-                    | Expression.Number n -> fmt (Rational.round 3 n)
-                    | Approximation (Real r) -> sprintf "%.3f" r
+                    | Expression.Number _ -> fmt (Rational.round(qty, 3))
+                    | Approximation (Real r) -> r.ToString("0.###", Globalization.CultureInfo.InvariantCulture)
                     | _ -> fmt qty
                 sprintf "%s %s" qtyStr unitStr)
             |> String.concat ", "
@@ -254,7 +254,7 @@ type ExpressionChoice =
                 $"{fmt q} m{u} ({basicUnitToPhysicsTerm u})"
             | Some q, UnitExpr.Scale(n, UnitExpr.BasicUnit Ft) when n = 1 / 12Q -> $"{fmt q} in (length)"
             | Some q, _ -> 
-                $"{fmt (Rational.simplifyNumbers 3 q)} {prettifyUnits asUnit}"
+                $"{fmt (Rational.simplifyNumbers 4 q)} {prettifyUnits asUnit}"
             | _ -> "invalid unit conversion"
         | PureExpression e -> fmt e
         | String s -> s
@@ -354,7 +354,7 @@ let evalExpr e =
             | _ ->
                 None
         | FormatFloat e ->
-            Option.map (fun e -> Rational.round 0 e) (eval e)
+            Option.map (fun e -> Rational.round(e, sigDigits = 6)) (eval e)
         | _ -> None 
     eval e
 

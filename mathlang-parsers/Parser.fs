@@ -1,4 +1,4 @@
-﻿module SimpleSymbolics.MathLang.Parser
+module SimpleSymbolics.MathLang.Parser
 
 open System
 open Prelude.Common 
@@ -189,22 +189,34 @@ let customUnitParser : Parser<UnitExpr, unit> =
         elif seenCustomUnits.Contains key then preturn (UnitExpr.BasicUnit(Custom key))
         else fail "unknown custom unit"
 
-// Parser for unit power
-let unitPower =
-    pipe2
+// Read a complete name before looking it up, so plural units retain their powers.
+let knownUnitName =
+    many1SatisfyL isLetter "unit name"
+    >>= fun name ->
+        match knownUnits.TryGetValue (depluralize name) with
+        | true, unit -> preturn unit
+        | _ -> fail "unknown unit"
+
+// Powers bind to either a named unit or a parenthesized unit expression.
+let unitAtom =
+    attempt knownUnitName
+    <|> attempt (
         ((attempt prefixedScaledUnit)
          <|> prefixedUnit
          <|> basicScaledUnitParser
-         <|> basicUnitParser
-         <|> customUnitParser)
-        (opt (pstring "^" >>. pint32))
+         <|> basicUnitParser)
+        .>> notFollowedBy (satisfy isLetter))
+    <|> customUnitParser
+    <|> between (str_ws "(") (ws >>. str_ws ")") unitExpr
+
+let unitPower =
+    pipe2 unitAtom (opt (pstring "^" >>. pint32))
         (fun unitexpr exp ->
             match exp with
             | Some e -> UnitExpr.Power(unitexpr, e)
             | None -> unitexpr)
 
-// Parser for basic unit or unit in parentheses
-let unitTerm = unitPower <|> (between (str_ws "(") (ws >>. str_ws ")") unitExpr)
+let unitTerm = unitPower
 
 // Build the unitExpr parser. Spaces are allowed around * and /, but an operator only joins the
 // unit when a unit follows it: in `(1 + 2) m / 2` the `/ 2` is left for arithmetic.
@@ -258,19 +270,19 @@ let scaleFactors =
       "trillion", 1_000_000_000_000Q
       "quadrillion", 1_000_000_000_000_000Q ]
 
+// `attempt` gives the space back when no scale word follows, so `5 m` leaves ` m` for a unit.
 let scaledNumber: Parser<_, unit> =
     let choices = List.map (fun (str, factor) -> stringCIReturn str factor) scaleFactors
 
-    pipe2 simpleNumber (opt (ws >>. choice choices)) (fun num scaleOpt ->
+    pipe2 simpleNumber (opt (attempt (ws >>. choice choices))) (fun num scaleOpt ->
         match num, scaleOpt with
         | Number n, Some scale -> Number(n * scale)
         | _ -> num)
 
+// A number and the unit expression after it: `1000 m^3` is 1000 * (m^3). The unit stops before
+// arithmetic, so `5 m^3 * 3 kg` is two quantities. Unit names include plural forms.
 let numberWithUnit =
-    pipe2 (scaledNumber .>> ws) (opt (unitExpr .>> ws)) (fun num unit ->
-        match unit with
-        | Some u -> UnitExpr(num, u)
-        | None -> num)
+    pipe2 (scaledNumber .>> ws) (unitExpr .>> notFollowedBy (satisfy isLetter)) (fun num u -> UnitExpr(num, u))
 
 let simpleNumberWithCustomUnit: Parser<_, unit> =
     pipe2
@@ -315,18 +327,20 @@ let numberWithCustomUnit: Parser<_, unit> =
         (scaledNumber .>> ws) // Parse a floating-point number followed by optional spaces
         (many1SatisfyL isLetter "custom unit") // Parse one or more letters
         (fun num unit ->
-            if knownUnits.ContainsKey(depluralize unit) then
-                UnitExpr(num, knownUnits[depluralize unit])
+            let key = depluralize unit
+            if knownUnits.ContainsKey key then
+                UnitExpr(num, knownUnits[key])
             else
-                UnitExpr(num, UnitExpr.BasicUnit(Custom(depluralize unit)))) // Combine the parsed number and unit into a tuple
+                seenCustomUnits.Add key |> ignore
+                UnitExpr(num, UnitExpr.BasicUnit(Custom key)))
 
 let private unary (f: Expression -> Expression) =
     { MinArgs = 1; MaxArgs = 1; Apply = List.exactlyOne >> f }
 
 let private roundBuiltin =
     function
-    | [ e ] -> Rational.round 0 e
-    | [ e; Expression.Number n ] when n.IsInteger -> Rational.round (int n.Numerator) e
+    | [ e ] -> Rational.round e
+    | [ e; Expression.Number n ] when n.IsInteger -> Rational.round(e, int n.Numerator)
     | _ -> failwith "round: the precision must be an integer, as in round(x, 3)"
 
 let private factorPolynomial x p =
@@ -438,6 +452,7 @@ let choices: Parser<Expr, unit> =
           attempt logParser
           attempt (callParser .>> ws)
           attempt (parens .>> ws)
+          attempt (numberWithUnit .>> ws)
           attempt (numberWithCustomUnit .>> ws)
           attempt (simpleNumberWithCustomUnit .>> ws)
           attempt (standaloneUnitAsOne .>> ws)
@@ -558,4 +573,3 @@ let mparse (input:string) =
             | Success(result, _, _) -> result
             | Failure(msg, _, _) -> failwithf "Line parse error: %s\nLine: %s" msg line)
         |> Array.toList
-          

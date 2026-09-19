@@ -110,22 +110,28 @@ module BigRational =
             BigRational.FromIntFraction
                 (int (df * pow10 - floor df), int (pow10 - 1M))
 
-    /// <summary>Integer floor of a BigRational.</summary>
-    let floor (q : BigRational) = q.Numerator / q.Denominator
+    /// <summary>Integer floor of a BigRational: the largest integer not above it, so -5/2 gives -3.</summary>
+    let floor (q : BigRational) =
+        let quotient = BigInteger.Divide(q.Numerator, q.Denominator)
+        let inexact = not (BigInteger.Remainder(q.Numerator, q.Denominator)).IsZero
+        if q.Numerator.Sign < 0 && inexact then quotient - 1I else quotient
 
-    /// <summary>Integer ceiling of a BigRational.</summary>
-    let ceil (q : BigRational) =
-        if BigInteger.Remainder(q.Numerator, q.Denominator) <> 0I then
-            floor q + 1I
-        else floor q
+    /// <summary>Integer ceiling of a BigRational: the smallest integer not below it, so -5/2 gives -2.</summary>
+    let ceil (q : BigRational) = -(floor (-q))
+
+    let private requirePositive name (q : BigRational) =
+        if q.Numerator.Sign <= 0 then
+            invalidArg "q" (sprintf "BigRational.%s needs a positive number, got %s" name (q.ToString()))
 
     /// <summary>Base-10 logarithm of a BigRational, returned as a BigRational.</summary>
     let log10 (q : BigRational) =
+        requirePositive "log10" q
         BigInteger.Log10(q.Numerator) - BigInteger.Log10(q.Denominator)
         |> decimal |> BigRational.FromDecimal
 
     /// <summary>Natural logarithm of a BigRational, returned as a BigRational.</summary>
     let log (q : BigRational) =
+        requirePositive "log" q
         BigInteger.Log(q.Numerator) - BigInteger.Log(q.Denominator)
         |> decimal |> BigRational.FromDecimal
 
@@ -242,22 +248,28 @@ module Expression =
     let toPlainString = Infix.format
     /// <summary>Formats an expression using its structured formatter.</summary>
     let toFormattedString (e : Expression) = e.ToFormattedString()
-    /// <summary>Formats a float in scientific notation with a given rounding precision.</summary>
-    let toSciNumString r (x : float) =
-        let npow =
-            if x > 0. then Some(floor (log10 x))
-            elif x < 0. then Some(floor (log10 -x))
-            else None
-        match npow with
-        | Some n when n < -4. || n > 6. ->
-            let pow10 = Power(10Q, Expression.FromInt32(int n))
-            let num = Math.Round(x / (10. ** n), 2)
-            let prefix = if abs num = 1. then sprintf "%s" (signstr num) else sprintf "%s × " (num.ToString("N2"))
-            sprintf "%s%s" prefix
-                (pow10.ToFormattedString())
-        | _ ->
-            if r > 6 then string x
-            else x.ToString("N" + string r)
+    /// <summary>
+    /// Writes a float to the given significant digits, with no trailing zeros: 5 for 5.000 and
+    /// 1.65 for 1.650. Digits left of the decimal point are always kept. Below 10^-4 or from
+    /// 10^7 up the number is written as mantissa × 10^n, the mantissa to the same digits.
+    /// </summary>
+    let toSigDigitString digits (x : float) =
+        if x = 0. || Double.IsNaN x || Double.IsInfinity x then x.ToString()
+        else
+            let n = floor (log10 (abs x))
+            if n < -4. || n > 6. then
+                let m, n =
+                    match smartround digits (x / (10. ** n)) with
+                    | m when abs m >= 10. -> m / 10., n + 1. //9.996 to 3 digits is 10.0
+                    | m -> m, n
+                let pow10 = Power(10Q, Expression.FromInt32(int n))
+                let prefix =
+                    if abs m = 1. then signstr m
+                    else m.ToString("0." + String('#', max 0 (digits - 1))) + " × "
+                prefix + pow10.ToFormattedString()
+            else
+                let q, places = smartroundEx digits x
+                q.ToString("#,0." + String('#', places))
 
     /// <summary>Returns true if the expression is a rational number literal.</summary>
     let isRationalNumber =

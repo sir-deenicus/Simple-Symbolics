@@ -510,11 +510,11 @@ module Riemann =
 
 module Units =
     open Units
-    let integrate (dx:Units) (fx : Units) = 
-        Units (evalIntegral (integral dx.Quantity fx.Quantity), fx.Unit * dx.Unit, fx.AltUnit + " " + dx.AltUnit) 
+    let integrate (dx:Units) (fx : Units) =
+        Units.Create (evalIntegral (integral dx.Quantity fx.Quantity), fx.Unit * dx.Unit, Units.ComposeBases(UnitDisplayBasis.mul, fx, dx))
 
-    let definiteIntegrate a b (dx:Units) (fx : Units) = 
-        Units (evalDefiniteIntegral (defintegral dx.Quantity a b fx.Quantity), fx.Unit * dx.Unit, fx.AltUnit + " " + dx.AltUnit) 
+    let definiteIntegrate a b (dx:Units) (fx : Units) =
+        Units.Create (evalDefiniteIntegral (defintegral dx.Quantity a b fx.Quantity), fx.Unit * dx.Unit, Units.ComposeBases(UnitDisplayBasis.mul, fx, dx))
 
     type Units with
         static member Integrate(differential:Units,fn : Units) =

@@ -333,22 +333,34 @@ let customUnitParser : Parser<UnitExpr, ParseState> =
             elif Set.contains key st.CustomUnits then preturn (UnitExpr.BasicUnit(Custom key))
             else fail "unknown custom unit"
 
-// Parser for unit power
-let unitPower =
-    pipe2
+// Read a complete name before looking it up, so plural units retain their powers.
+let knownUnitName =
+    many1SatisfyL isLetter "unit name"
+    >>= fun name ->
+        match knownUnits.TryGetValue (depluralize name) with
+        | true, unit -> preturn unit
+        | _ -> fail "unknown unit"
+
+// Powers bind to either a named unit or a parenthesized unit expression.
+let unitAtom =
+    attempt knownUnitName
+    <|> attempt (
         ((attempt prefixedScaledUnit)
          <|> prefixedUnit
          <|> basicScaledUnitParser
-         <|> basicUnitParser
-         <|> customUnitParser)
-        (opt (pstring "^" >>. pint32))
+         <|> basicUnitParser)
+        .>> notFollowedBy (satisfy isLetter))
+    <|> customUnitParser
+    <|> between (str_ws "(") (ws >>. str_ws ")") unitExpr
+
+let unitPower =
+    pipe2 unitAtom (opt (pstring "^" >>. pint32))
         (fun unitexpr exp ->
             match exp with
             | Some e -> UnitExpr.Power(unitexpr, e)
             | None -> unitexpr)
 
-// Parser for basic unit or unit in parentheses
-let unitTerm = unitPower <|> (between (str_ws "(") (ws >>. str_ws ")") unitExpr)
+let unitTerm = unitPower
 
 // Build the unitExpr parser. Spaces are allowed around * and /, but an operator only joins the
 // unit when a unit follows it: in `(1 + 2) m / 2` the `/ 2` is left for arithmetic.
@@ -402,19 +414,19 @@ let scaleFactors =
       "trillion", 1_000_000_000_000Q
       "quadrillion", 1_000_000_000_000_000Q ]
 
+// `attempt` gives the space back when no scale word follows, so `5 m` leaves ` m` for a unit.
 let scaledNumber: Parser<_, ParseState> =
     let choices = List.map (fun (str, factor) -> stringCIReturn str factor) scaleFactors
 
-    pipe2 simpleNumber (opt (ws >>. choice choices)) (fun num scaleOpt ->
+    pipe2 simpleNumber (opt (attempt (ws >>. choice choices))) (fun num scaleOpt ->
         match num, scaleOpt with
         | Number n, Some scale -> Number(n * scale)
         | _ -> num)
 
+// A number and the unit expression after it: `1000 m^3` is 1000 * (m^3). The unit stops before
+// arithmetic, so `5 m^3 * 3 kg` is two quantities. Unit names include plural forms.
 let numberWithUnit =
-    pipe2 (scaledNumber .>> ws) (opt (unitExpr .>> ws)) (fun num unit ->
-        match unit with
-        | Some u -> UnitExpr(num, u)
-        | None -> num)
+    pipe2 (scaledNumber .>> ws) (unitExpr .>> notFollowedBy (satisfy isLetter)) (fun num u -> UnitExpr(num, u))
 
 let simpleNumberWithCustomUnit: Parser<_, ParseState> =
     pipe2
@@ -458,19 +470,18 @@ let numberWithCustomUnit: Parser<_, ParseState> =
     pipe2
         (scaledNumber .>> ws) // Parse a floating-point number followed by optional spaces
         (many1SatisfyL isLetter "custom unit") // Parse one or more letters
-        (fun num unit ->
-            if knownUnits.ContainsKey(depluralize unit) then
-                UnitExpr(num, knownUnits[depluralize unit])
-            else
-                UnitExpr(num, UnitExpr.BasicUnit(Custom(depluralize unit)))) // Combine the parsed number and unit into a tuple
+        (fun num unit -> num, depluralize unit)
+    >>= fun (num, key) ->
+        if knownUnits.ContainsKey key then preturn (UnitExpr(num, knownUnits[key]))
+        else addCustomUnit key >>% UnitExpr(num, UnitExpr.BasicUnit(Custom key))
 
 let private unary (f: Expression -> Expression) =
     { MinArgs = 1; MaxArgs = 1; Apply = List.exactlyOne >> f }
 
 let private roundBuiltin =
     function
-    | [ e ] -> Rational.round 0 e
-    | [ e; Expression.Number n ] when n.IsInteger -> Rational.round (int n.Numerator) e
+    | [ e ] -> Rational.round e
+    | [ e; Expression.Number n ] when n.IsInteger -> Rational.round(e, int n.Numerator)
     | _ -> failwith "round: the precision must be an integer, as in round(x, 3)"
 
 let private factorPolynomial x p =
@@ -594,6 +605,7 @@ let choices: Parser<Expr, ParseState> =
           attempt logParser
           attempt (callParser .>> ws)
           attempt (parens .>> ws)
+          attempt (numberWithUnit .>> ws)
           attempt (numberWithCustomUnit .>> ws)
           attempt (simpleNumberWithCustomUnit .>> ws)
           attempt (standaloneUnitAsOne .>> ws)
@@ -804,21 +816,30 @@ let rec unitExprToSymbolicUnits =
         let u' = unitExprToSymbolicUnits u
         Units.UnitsExpr.Pow(u', Units.UnitsExpr.Const n)
 
+/// The physical quantity a unit measures, when it is one of the built-in ones; a custom unit
+/// has no known quantity.
 let unitTypesToPhysicsUnits =
     function
-    | UnitExpr.BasicUnit M -> Length
-    | UnitExpr.BasicUnit S -> Time
-    | UnitExpr.BasicUnit G -> Mass
-    | UnitExpr.BasicUnit L -> Length
-    | UnitExpr.BasicUnit LB -> Mass
-    | UnitExpr.BasicUnit Ft -> Length
-    | UnitExpr.BasicUnit N -> Force
-    | UnitExpr.BasicUnit J -> Energy
-    | UnitExpr.BasicUnit Bits -> Information
-    | UnitExpr.Power(UnitExpr.BasicUnit M, 3) -> Volume
-    | UnitExpr.BasicUnit USD -> Currency
-    | UnitExpr.BasicUnit Unitless -> PhysicsUnits.Unitless
-    | _ -> failwith "unit type not supported"
+    | UnitExpr.BasicUnit M -> Some Length
+    | UnitExpr.BasicUnit S -> Some Time
+    | UnitExpr.BasicUnit G -> Some Mass
+    | UnitExpr.BasicUnit L -> Some Volume
+    | UnitExpr.BasicUnit LB -> Some Mass
+    | UnitExpr.BasicUnit Ft -> Some Length
+    | UnitExpr.BasicUnit N -> Some Force
+    | UnitExpr.BasicUnit J -> Some Energy
+    | UnitExpr.BasicUnit W -> Some PhysicsUnits.Power
+    | UnitExpr.BasicUnit Bits -> Some Information
+    | UnitExpr.Power(UnitExpr.BasicUnit M, 3) -> Some Volume
+    | UnitExpr.BasicUnit USD -> Some Currency
+    | UnitExpr.BasicUnit Unitless -> Some PhysicsUnits.Unitless
+    | _ -> None
+
+/// " (Length)" after a quantity, or nothing for a unit with no known quantity.
+let physicsTerm u =
+    match unitTypesToPhysicsUnits u with
+    | Some p -> $" ({p})"
+    | None -> ""
 
 let currencyCodeToSymbol = function 
     | "usd" -> "$"
@@ -835,43 +856,70 @@ let scaledUnitLookUp =
     |> Dict.ofSeq
 
 scaledUnitLookUp.MergeWith(konst, unitStringsLookUp)
-     
+
+/// A parsed unit as the library's display basis: the magnitude of one unit, its dimension, and
+/// its notation. Scaled units take their names from scaledUnitLookUp or a k, c or m prefix;
+/// any other scale keeps its multiplier, as in (8000000*bits). Expects a simplified UnitExpr.
+let rec unitExprToBasis (unitExpr: UnitExpr) : Units.UnitDisplayBasis =
+    match unitExpr with
+    | UnitExpr.BasicUnit u ->
+        let v = basicUnitTypeToUnit u
+        { Units.UnitDisplayBasis.Scale = v.Quantity
+          Dimension = v.Unit
+          Notation = Units.UnitDisplay.Named(string u) }
+    | UnitExpr.Scale(n, inner) ->
+        let b = unitExprToBasis inner
+        let name =
+            match scaledUnitLookUp.TryGetValue unitExpr, inner with
+            | (true, label), _ -> Some label
+            | _, UnitExpr.BasicUnit u when n = 1000Q -> Some("k" + string u)
+            | _, UnitExpr.BasicUnit u when n = 1 / 100Q -> Some("c" + string u)
+            | _, UnitExpr.BasicUnit u when n = 1 / 1000Q -> Some("m" + string u)
+            | _ -> None
+        { b with
+            Scale = n * b.Scale
+            Notation =
+                match name with
+                | Some label -> Units.UnitDisplay.Named label
+                | None -> Units.UnitDisplay.scaled n b.Notation }
+    | UnitExpr.Multiply(a, b) -> Units.UnitDisplayBasis.mul (unitExprToBasis a) (unitExprToBasis b)
+    | UnitExpr.Divide(a, b) -> Units.UnitDisplayBasis.div (unitExprToBasis a) (unitExprToBasis b)
+    | UnitExpr.Power(u, n) -> Units.UnitDisplayBasis.pow (unitExprToBasis u) n
+
+/// The requested unit's label in the current format, without converting it or attaching a quantity.
+let unitLabel (unitExpr: UnitExpr) =
+    Units.UnitDisplay.format (expressionFormat = LatexFormat) (unitExprToBasis (unitExpr.Simplify())).Notation
+
 let toCompoundUnits (targetUnitExprs: UnitExpr list) (x: Units.Units) : (Expression * string) list =
     let rec iterate x converted = function
         | [] -> List.rev converted
         | unitExpr:UnitExpr::rest ->
-            let targetUnit : Units.Units = unitExprToUnits (unitExpr.Simplify()) 
-            let label = 
-                match scaledUnitLookUp.TryGetValue(unitExpr.Simplify()) with
-                | true, lbl -> lbl
-                | false, _ -> 
-                    // Fallback: use the UnitExpr's string representation
-                    match unitExpr with
-                    | UnitExpr.BasicUnit ut -> ut.ToString()
-                    | UnitExpr.Scale(_, UnitExpr.BasicUnit ut) -> ut.ToString()
-                    | _ -> targetUnit.AltUnit
-            
+            let targetUnit : Units.Units = unitExprToUnits (unitExpr.Simplify())
+            let label = unitLabel unitExpr
+
             printfn "%A" targetUnit
             printfn "%A" label 
 
             // Calculate how many of this unit fit
             let qty = Units.tounits targetUnit x
             printfn "%A" qty
-            match Expression.toRational qty with 
-            | Some qtyRat -> 
-                // Get the integer part (major component)
-                let majorQty = BigRational.FromBigInt (BigRational.floor qtyRat) 
-                let remainder = Expression.FromRational (qtyRat - majorQty) * targetUnit
-                
-                iterate remainder ((Expression.FromRational majorQty, label)::converted) rest
-            | None -> 
-                match qty with
-                | Approximation (Real r) ->
-                    let majorQty = Math.Floor r
-                    let remainder = ofFloat (r - majorQty) * targetUnit
-                    iterate remainder ((ofFloat majorQty, label)::converted) rest
-                | _ -> []
-    
+            if List.isEmpty rest then List.rev ((qty, label)::converted)
+            else
+                match Expression.toRational qty with
+                | Some qtyRat ->
+                    // Get the integer part (major component)
+                    let majorQty = BigRational.FromBigInt (BigRational.floor qtyRat)
+                    let remainder = Expression.FromRational (qtyRat - majorQty) * targetUnit
+
+                    iterate remainder ((Expression.FromRational majorQty, label)::converted) rest
+                | None ->
+                    match qty with
+                    | Approximation (Real r) ->
+                        let majorQty = Math.Floor r
+                        let remainder = ofFloat (r - majorQty) * targetUnit
+                        iterate remainder ((ofFloat majorQty, label)::converted) rest
+                    | _ -> []
+
     iterate x [] targetUnitExprs
 
 /// Replaces unbound unit variables with dimensionless symbols, so `a kg` can be printed.
@@ -913,29 +961,19 @@ type ExpressionChoice =
                     | Expression.Number n when n.IsInteger ->
                         let i = BigRational.ToBigInt n
                         i.ToString()
-                    | Expression.Number n -> fmt (Rational.round 3 n)
-                    | Approximation (Real r) -> sprintf "%.3f" r
+                    | Expression.Number _ -> fmt (Rational.round(qty, 3))
+                    | Approximation (Real r) -> r.ToString("0.###", Globalization.CultureInfo.InvariantCulture)
                     | _ -> fmt qty
                 sprintf "%s %s" qtyStr unitStr)
             |> String.concat ", "
             
-        let prettifyUnits (u: Units.Units) =
-            match u.Quantity with
-            | Expression.Number n when n = 1N -> fmt u.Unit
-            | Expression.Number n when n = 1000N -> $"kilo{fmt u.Unit}"
-            | Expression.Number n when
-                n.IsInteger
-                && BigInteger.Remainder(BigRational.ToBigInt(n), 8I) = 0I
-                && containsVar ! "bits" u.Unit
-                ->
-                let rep = replaceSymbolWith ! "bytes" ! "bits" u.Unit
-
-                match pow10ToPrefix n with
-                | None -> $"{Units.simplifyUnitDesc u}"
-                | Some s -> $"{s}{fmt rep}"
-            | _ -> $"{Units.simplifyUnitDesc u}"
-
-        let basicUnitToPhysicsTerm = UnitExpr.BasicUnit >> unitTypesToPhysicsUnits
+        // Explicit conversions show decimals; the physical coefficient stays exact.
+        let conversionCoefficient q =
+            match q with
+            | Expression.Number n when n.IsInteger -> q, fmt q
+            | _ -> Units.UnitDisplay.roundedCoefficient 4 q
+        let conversionText q = snd (conversionCoefficient q)
+        let basicUnitToPhysicsTerm = UnitExpr.BasicUnit >> physicsTerm
 
         match this with
         | NoExpression -> ""
@@ -964,7 +1002,7 @@ type ExpressionChoice =
                     if absf qf <= 0.01 then Prelude.Math.significantFiguresStr 2 qf 
                     else qf.ToString("N2", Globalization.CultureInfo.InvariantCulture)
                 "$" + qfstr 
-            | Some q, UnitExpr.BasicUnit u -> $"{fmt q} {u} ({unitTypesToPhysicsUnits (UnitExpr.BasicUnit u)})"
+            | Some q, UnitExpr.BasicUnit u -> $"{conversionText q} {u}{basicUnitToPhysicsTerm u}"
             | Some q, (UnitExpr.Scale(_, UnitExpr.BasicUnit USD) as currscale) -> 
                 let qfstr = 
                     let qf = Expression.forceToFloat q 
@@ -976,14 +1014,17 @@ type ExpressionChoice =
                     | false, _ -> "usd" 
                 $"""{currencyCodeToSymbol currlbl}{qfstr}"""
             | Some q, UnitExpr.Scale(n, UnitExpr.BasicUnit u) when n = 1 / 100Q ->
-                $"{fmt q} c{u} ({basicUnitToPhysicsTerm u})"
+                $"{conversionText q} c{u}{basicUnitToPhysicsTerm u}"
             | Some q, UnitExpr.Scale(n, UnitExpr.BasicUnit u) when n = 1000Q ->
-                $"{fmt q} k{u} ({basicUnitToPhysicsTerm u})"
+                $"{conversionText q} k{u}{basicUnitToPhysicsTerm u}"
             | Some q, UnitExpr.Scale(n, UnitExpr.BasicUnit u) when n = 1 / 1000Q ->
-                $"{fmt q} m{u} ({basicUnitToPhysicsTerm u})"
-            | Some q, UnitExpr.Scale(n, UnitExpr.BasicUnit Ft) when n = 1 / 12Q -> $"{fmt q} in (length)"
-            | Some q, _ -> 
-                $"{fmt (Rational.simplifyNumbers 3 q)} {prettifyUnits asUnit}"
+                $"{conversionText q} m{u}{basicUnitToPhysicsTerm u}"
+            | Some q, UnitExpr.Scale(n, UnitExpr.BasicUnit Ft) when n = 1 / 12Q -> $"{conversionText q} in (length)"
+            | Some _, _ ->
+                // The coefficient counts units of the requested basis, and that basis is what prints.
+                let basis = unitExprToBasis (tounitexpr.Simplify())
+                let coefficient = Units.UnitDisplayBasis.coefficient basis e.Quantity
+                Units.UnitDisplay.formatQuantity conversionCoefficient coefficient basis.Notation
             | _ -> "invalid unit conversion"
         | PureExpression e -> fmt e
         | String s -> s
@@ -1131,7 +1172,7 @@ let rec evalExpr (scope: Scope) e =
             | _ ->
                 None
         | FormatFloat e ->
-            Option.map (fun e -> Rational.round 0 e) (eval e)
+            Option.map (fun e -> Rational.round(e, sigDigits = 6)) (eval e)
         | _ -> None 
     eval e
 
@@ -1540,7 +1581,80 @@ assertEqual "binding a formerly free name updates live results" "6" (show liveTv
 printfn "Assignment tests PASSED."
 
 // Custom units live in the env: one line's `2 things` makes `thing` a unit for later lines.
-assertEqual "a number introduces a custom unit" "5.000 thing" (evalPrint "2 things + 3 thing")
-assertEqual "the unit is known bare on the next line" "4.000 thing" (evalPrint "thing * 4")
+assertEqual "a number introduces a custom unit" "5 thing" (evalPrint "2 things + 3 thing")
+assertEqual "the unit is known bare on the next line" "4 thing" (evalPrint "thing * 4")
 assertEqual "function names ignore case" "9" (evalPrint "TSQ(3)")
 printfn "Env tests PASSED."
+assertTrue "a forced custom unit prints without a quantity label" ((evalPrint "(1 thing + 1 thing) : thing").StartsWith "2")
+assertTrue "watts are power" ((evalPrint "5 W").EndsWith(" W (Power)", StringComparison.OrdinalIgnoreCase))
+assertTrue "litres are volume" ((evalPrint "2 L").EndsWith(" L (Volume)", StringComparison.OrdinalIgnoreCase))
+assertTrue "converted litres are volume" ((evalPrint "1000 m^3 : L").EndsWith " L (Volume)")
+printfn "Physics term tests PASSED."
+
+// Requested units print through the library's display basis: one coefficient, counted in that unit.
+assertEqual "7.5 m/s in km/hr" "27 km/hr" (evalPrint "(7.5 m/s) : (km/hr)")
+sameAs "long spellings convert like short ones" "(7.5 meter/second) : (kilometer/hour)" "(7.5 m/s) : (km/hr)"
+assertEqual "a mismatched conversion" "invalid unit conversion" (evalPrint "1 m : kg")
+assertTrue "an unnamed scale keeps its multiplier" ((evalPrint "2 gigabytes : megabytes").EndsWith " (8000000*bits)")
+assertTrue "a compound target keeps its prefix" ((evalPrint "2.5 km : km m").Contains " km, ")
+printfn "Unit label tests PASSED."
+
+// Rounding: round(x, n) is decimal places, `: float` is six significant digits
+assertEqual "round to the nearest integer" "1764" (evalPrint "round(12345/7)")
+assertEqual "round to two places" "1763.57" (evalPrint "round(12345/7, 2)")
+assertEqual "round a third to two places" "0.33" (evalPrint "round(1/3, 2)")
+assertEqual "round a midpoint away from zero" "2.35" (evalPrint "round(2.345, 2)")
+assertEqual "round a negative midpoint away from zero" "-3" (evalPrint "round(-5/2)")
+assertEqual "round zero" "0" (evalPrint "round(0)")
+assertEqual "round a small float to an integer" "0" (evalPrint "round(0.04)")
+assertEqual "round leaves an integer exact" "1267650600228229401496703205376" (evalPrint "round(2^100)")
+assertEqual "round keeps symbols and exponents" "0.33*x³" (evalPrint "round(x^3/3, 2)")
+assertEqual "a third as a float" "0.333333" (evalPrint "1/3 : float")
+assertEqual "a root as a float" "1.41421" (evalPrint "sqrt(2) : float")
+assertEqual "float noise is rounded off" "0.3" (evalPrint "0.1 + 0.2 : float")
+assertEqual "zero as a float" "0" (evalPrint "0 : float")
+assertEqual "a small float takes scientific form" "8.10045*10^(-5)" (evalPrint "1/12345 : float")
+assertEqual "a large float takes scientific form" "1.26765*10^30" (evalPrint "2^100 : float")
+assertEqual "a negative float in scientific form" "-8.10045*10^(-5)" (evalPrint "-1/12345 : float")
+assertEqual "a symbolic coefficient as a float" "0.333333*x" (evalPrint "x/3 : float")
+printfn "Rounding tests PASSED."
+
+// A number takes the whole unit expression after it, powers included. The unit stops before arithmetic.
+assertEqual "the power belongs to the unit" "1000000 L (Volume)" (evalPrint "1000 m^3 : L")
+sameAs "a bracketed unit power" "1000 (m^3) : L" "1000 m^3 : L"
+assertEqual "a bracketed quantity takes the power" "1000000000000 L (Volume)" (evalPrint "(1000 m)^3 : L")
+assertEqual "a scaled number takes a unit power" "5000000000 L (Volume)" (evalPrint "5 million m^3 : L")
+assertTrue "a unit stops before arithmetic" (
+    match parse "5 m^3 * 3 kg * 2" with
+    | Multiply(Multiply(UnitExpr(_, UnitExpr.Power(UnitExpr.BasicUnit M, 3)), UnitExpr(_, _)), Number _) -> true
+    | _ -> false)
+sameAs "a plural unit name" "2 meters" "2 m"
+// Feet and inches are exact, so splitting a length has no float error.
+assertEqual "feet and inches split exactly" "5 ft, 9 in" (evalPrint "5 ft + 9 in : ft in")
+assertEqual "inches split into feet and inches" "5 ft, 9 in" (evalPrint "69 in : ft in")
+printfn "Quantity parse tests PASSED."
+
+// Conversion regressions: powers belong to units; rounding belongs only to display.
+sameAs "plural units retain their powers" "2 meters^3 : L" "2 m^3 : L"
+sameAs "a parenthesized unit takes a power" "1000 (m*s)^2" "1000 m^2*s^2"
+assertTrue "unit powers preserve the coefficient" (
+    match parse "1000 (m*s)^2" with
+    | UnitExpr(Number(Expression.Number n), UnitExpr.Power(UnitExpr.Multiply(_, _), 2)) -> n = 1000N
+    | _ -> false)
+assertTrue "metres to feet display decimals" ((evalPrint "1 m : ft").StartsWith "3.281 ft")
+assertTrue "minutes to hours display decimals" ((evalPrint "1 minute : hr").StartsWith "0.01667 hr")
+assertTrue "grams to kilograms display decimals" ((evalPrint "7 g : kg").StartsWith "0.007 kg")
+assertEqual "the last split unit retains its fraction" "5 ft, 6.929 in" (evalPrint "1.7 m : ft in")
+let splitExactLength = toCompoundUnits [UnitExpr.BasicUnit Ft; UnitExpr.Scale(1Q/12Q, UnitExpr.BasicUnit Ft)] (17Q/10Q * Units.meter)
+assertTrue "split components reconstruct the exact length" (
+    match splitExactLength with
+    | [feet, _; inches, _] ->
+        (feet * Units.ft + inches * Units.inches).Quantity = (17Q/10Q * Units.meter).Quantity
+        && inches = 880Q/127Q
+    | _ -> false)
+let splitOneUnit = toCompoundUnits [UnitExpr.BasicUnit Ft] (17Q/10Q * Units.meter)
+assertTrue "a single split target keeps the full quantity" (
+    match splitOneUnit with
+    | [feet, _] -> feet * Units.ft.Quantity = (17Q/10Q * Units.meter).Quantity
+    | _ -> false)
+printfn "Conversion regression tests PASSED."

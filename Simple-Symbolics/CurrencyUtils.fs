@@ -38,7 +38,7 @@ let buildCurrencyMap(useDir) =
                 r.CurrencyCode,
                 (1M / r.Rate)
                 |> float
-                |> smartround2 2)
+                |> smartround 3)
         |> Dict.ofSeq        
 
 let mutable currencyMap = Dict()

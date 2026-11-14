@@ -1391,7 +1391,7 @@ module Expression =
             | Function(Function.Acos, Function(Cos, x)) -> simplifyLoop x
             | Function(Ln, Power(Constant Constant.E, x))
             | Function(Ln, Function(Exp, x)) -> simplifyLoop x
-            | Function(Ln, Number n) -> Number (BigRational.log n) 
+            | Function(Ln, Number n) -> ln (Number n) 
             | Function(Floor, Number n) -> ofBigInteger (BigRational.floor n)
             | Function(Floor, Approximation (Real r)) -> ofFloat (floorf r)
             | Function(Ceil, Number n) -> ofBigInteger (BigRational.ceil n) 
@@ -1404,7 +1404,7 @@ module Expression =
             | FunctionN(Log, [_;n]) when n = 1Q -> 0Q
             | FunctionN(Log, [a;Power(b,x)]) when a = b -> simplifyLoop x 
             | FunctionN(Log, [a;b]) when a = b -> 1Q
-            | FunctionN(Log, [b;Number n]) -> Number (BigRational.log n) / (ln (simplifyLoop b))
+            | FunctionN(Log, [b;Number n]) -> ln (Number n) / (ln (simplifyLoop b))
             | Power(Constant Constant.E, Function(Ln,x))
             | Function(Exp, Function(Ln, x)) -> simplifyLoop x
             | Function(f,x) when Trigonometry.isTrigonometricFunction f ->

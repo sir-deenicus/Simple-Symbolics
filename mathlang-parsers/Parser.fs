@@ -25,7 +25,9 @@ let getUsdExchangeRates () : Dictionary<string, float> =
         let jsonString = client.GetStringAsync(url).Result
         use jsonDoc = JsonDocument.Parse(jsonString)
         let ratesProperty = jsonDoc.RootElement.GetProperty("rates")
-        ratesProperty.Deserialize<Dictionary<string, float>>()
+        match ratesProperty.Deserialize<Dictionary<string, float>>() with
+        | null -> Dictionary<string, float>()
+        | rates -> rates
     with
     | ex ->
         eprintfn "An error occurred: %s" ex.Message
@@ -52,10 +54,18 @@ let addCustomUnit key : Parser<unit, ParseState> =
 
 let usdExchangeRates = getUsdExchangeRates () 
  
-let tryGetCurrencyExchangeValue (target:string) =
-    match usdExchangeRates.TryGetValue(target.ToUpperInvariant()) with
-    | true, rate -> 1Q/Expression.fromDecimal(decimal rate)
-    | _ -> Operators.undefined 
+let currencyDefinition (rates: Dictionary<string, float>) (target: string) =
+    let code = target.ToUpperInvariant()
+    let unavailable = 1Q, UnavailableCurrency code
+    match rates.TryGetValue code with
+    | true, value ->
+        let rate =
+            try Some (decimal value)
+            with :? OverflowException -> None
+        match rate with
+        | Some rate when rate > 0M -> 1Q / Expression.fromDecimal rate, USD
+        | _ -> unavailable
+    | _ -> unavailable
 
 
 let unitPrefixes =
@@ -112,10 +122,10 @@ let basicScaledUnit =
       "month", (30.436875 * 24Q * 3600, S)
       "yr", (365.2425 * 24Q * 3600, S)
       "year", (365.2425 * 24Q * 3600, S)
-      "ngn", (tryGetCurrencyExchangeValue "NGN", USD) 
-      "gbp", (tryGetCurrencyExchangeValue "GBP", USD)
-      "eur", (tryGetCurrencyExchangeValue "EUR", USD)
-      "jpy", (tryGetCurrencyExchangeValue "JPY", USD)
+      "ngn", currencyDefinition usdExchangeRates "NGN"
+      "gbp", currencyDefinition usdExchangeRates "GBP"
+      "eur", currencyDefinition usdExchangeRates "EUR"
+      "jpy", currencyDefinition usdExchangeRates "JPY"
       "mm", (1 / 1000Q, M) ] 
 
 let allUnits =

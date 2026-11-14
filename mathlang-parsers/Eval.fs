@@ -46,6 +46,7 @@ let basicUnitTypeToUnit =
     | UnitTypes.USD -> Units.usd
     | UnitTypes.Bits -> Units.bits
     | UnitTypes.Custom s -> Units.Units(depluralize s, s)
+    | UnitTypes.UnavailableCurrency code -> failwithf "Exchange rate unavailable for %s" code
     | _ -> failwith "unit type not supported"
 
 let rec unitExprToUnits =
@@ -437,8 +438,12 @@ let rec evalStatement (scope: Scope) =
             EvaluationError(sprintf "Unknown function: %s" name)
 
     | DefineUnit _ -> NoExpression
-    | ForcedUnitOutput(e, u) -> ForcedUnitExpression(evalUnitExpr e, u)
-    | ForcedCompoundUnitOutput(e, us) -> ForcedUnitCompoundExpr(evalUnitExpr e, us)
+    | ForcedUnitOutput(e, u) ->
+        unitExprToUnits (u.Simplify()) |> ignore
+        ForcedUnitExpression(evalUnitExpr e, u)
+    | ForcedCompoundUnitOutput(e, us) ->
+        us |> List.iter (fun u -> unitExprToUnits (u.Simplify()) |> ignore)
+        ForcedUnitCompoundExpr(evalUnitExpr e, us)
     | FormatFloat _ as e ->
         match evalExpr e with
         | Some v -> PureExpression v

@@ -30,6 +30,7 @@ type UnitTypes =
     | Bits
     | Unitless
     | Custom of string 
+    | UnavailableCurrency of string
     override this.ToString() =
         match this with
         | M -> "m"
@@ -45,6 +46,7 @@ type UnitTypes =
         | Bits -> "bits"
         | Unitless -> "unitless"
         | Custom s -> s
+        | UnavailableCurrency code -> code.ToLowerInvariant()
 
 // Compound unit expression
 [<RequireQualifiedAccess>]

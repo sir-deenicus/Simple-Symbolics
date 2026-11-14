@@ -1,4 +1,5 @@
 ﻿open System
+open SimpleSymbolics.MathLang.Types
 open SimpleSymbolics.MathLang.Parser
 open System.Collections.Generic
 open SimpleSymbolics.MathLang.Eval
@@ -74,8 +75,6 @@ let rec getInputWithHistory prefillmsg pos (prevMsg:string) =
     Console.WriteLine()
     currentInput
 
-seenCustomUnits.Clear()
-
 let rec generalRepl prefilloutput parseFunc evalFunc prettyPrintFunc counter prevOutput =
     printf $"In [{counter}]: "
     let input = getInputWithHistory prefilloutput (previousMsgs.Count - 1) prevOutput
@@ -94,12 +93,14 @@ let rec generalRepl prefilloutput parseFunc evalFunc prettyPrintFunc counter pre
     else 
         printfn "Exiting REPL."
 
-let repl = 
-    generalRepl 
-        true 
-        parse 
-        eval 
-        (fun s exprchoice -> 
+let env = Env.Create()
+
+let repl =
+    generalRepl
+        true
+        (parse env)
+        (eval env)
+        (fun s exprchoice ->
             ExpressionChoice.PrettyPrint(exprchoice))
 
 let dicerepl = 

@@ -6,6 +6,7 @@ open Prelude.Common
 open MathNet.Symbolics.Core
 open MathNet.Symbolics.Utils
 open System
+open FSharp.Data.Adaptive
 open MathNet.Symbolics.NumberProperties
 open SimpleSymbolics.MathLang.Types 
 
@@ -44,9 +45,7 @@ let basicUnitTypeToUnit =
     | UnitTypes.Unitless -> Units.unitless
     | UnitTypes.USD -> Units.usd
     | UnitTypes.Bits -> Units.bits
-    | UnitTypes.Custom s ->
-        seenCustomUnits.Add(depluralize s) |> ignore
-        Units.Units(depluralize s, s)
+    | UnitTypes.Custom s -> Units.Units(depluralize s, s)
     | _ -> failwith "unit type not supported"
 
 let rec unitExprToUnits =
@@ -293,10 +292,51 @@ let rec substitute (env: Map<string, Expr>) (expr: Expr) : Expr =
 
     | DefineFunction(name, ps, body) -> DefineFunction(name, ps, body)
     | UserFunctionCall(name, args) -> UserFunctionCall(name, List.map sub args)
+    | Assign(name, body) -> Assign(name, sub body)
+
+/// The names an expression's value can depend on: its free variables, plus those in the
+/// bodies of the user functions it calls (minus their parameters).
+let dependencies (funs: string -> (string list * Expr) option) (expr: Expr) : Set<string> =
+    let visitedFuns = Hashset<string>(StringComparer.OrdinalIgnoreCase)
+    let rec go bound expr =
+        let go' = go bound
+        match expr with
+        | Variable(Identifier(Symbol s)) -> if Set.contains s bound then Set.empty else Set.singleton s
+        | Variable _ | Number _ | DefineUnit _ -> Set.empty
+        | UnitExpr(e, _) | ForcedUnitOutput(e, _) | ForcedCompoundUnitOutput(e, _)
+        | FormatFloat e | FormatToEnglish(e, _) -> go' e
+        | Add(a, b) | Subtract(a, b) | Multiply(a, b) | Divide(a, b) | Power(a, b)
+        | Log(a, b) | Equation(a, b) | SolveFor(a, b) -> Set.union (go' a) (go' b)
+        | Differential(Variable(Identifier(Symbol name)), body) -> go (Set.add name bound) body
+        | Differential(_, body) -> go' body
+        | FunctionCall(_, args) -> Set.unionMany (List.map go' args)
+        | UserFunctionCall(name, args) ->
+            let fromArgs = Set.unionMany (List.map go' args)
+            match funs name with
+            | Some(ps, body) when visitedFuns.Add name -> Set.union fromArgs (go (Set.ofList ps) body)
+            | _ -> fromArgs
+        | DefineFunction(_, ps, body) -> go (Set.ofList ps) body
+        | Assign(_, body) -> go' body
+    go Set.empty expr
+
+/// `name <- body` is refused when following body's names through the existing bindings leads
+/// back to `name`. Gives the path, e.g. ["x"; "y"; "x"], when it does.
+let findCycle (env: Env) (name: string) (body: Expr) : string list option =
+    let vars = env.CurrentVars
+    let deps e = dependencies env.CurrentFun e
+    let rec search path visited current =
+        if String.Equals(current, name, StringComparison.Ordinal) then Some(List.rev (current :: path))
+        elif Set.contains current visited then None
+        else
+            match HashMap.tryFind current vars with
+            | None -> None
+            | Some e -> deps e |> Seq.tryPick (search (current :: path) (Set.add current visited))
+    deps body |> Seq.tryPick (search [ name ] Set.empty)
 
 
-let rec evalUnitExpr =
-    function 
+let rec evalUnitExpr (scope: Scope) =
+    let evalUnitExpr e = evalUnitExpr scope e
+    function
     | Number n -> Units.UnitsExpr.Const n
     | UnitExpr(Number(Expression.Number _ as n), unit) -> Units.UnitsExpr.Val(n * unitExprToUnits unit)
     | UnitExpr(expr, unit) -> Units.UnitsExpr.Mul(evalUnitExpr expr, unitExprToSymbolicUnits unit)
@@ -305,13 +345,14 @@ let rec evalUnitExpr =
     | Multiply(a, b) -> Units.UnitsExpr.Mul(evalUnitExpr a, evalUnitExpr b)
     | Divide(a, b) -> Units.UnitsExpr.Div(evalUnitExpr a, evalUnitExpr b)
     | Power(a, b) -> Units.UnitsExpr.Pow(evalUnitExpr a, evalUnitExpr b)
+    | Variable(Identifier(Symbol s)) when (scope.Var s).IsSome -> evalUnitExpr (scope.Var s).Value
     | Variable(Identifier(Symbol s)) when knownUnits.ContainsKey s -> unitExprToSymbolicUnits knownUnits.[s]
-    | Variable(Identifier(Symbol s)) when seenCustomUnits.Contains s -> Units.UnitsExpr.Val(Units.Units(s))
+    | Variable(Identifier(Symbol s)) when scope.IsCustomUnit s -> Units.UnitsExpr.Val(Units.Units(s))
     | Variable(Identifier(Symbol s)) -> Units.UnitsExpr.Var s
     | Variable v -> Units.UnitsExpr.Const v
     | UserFunctionCall(name, args) ->
-        match userFunctions.TryGetValue(name) with
-        | true, (ps, body) ->
+        match scope.Fun name with
+        | Some(ps, body) ->
             let argc = List.length args
             let arity = List.length ps
             if arity <> argc then
@@ -319,13 +360,13 @@ let rec evalUnitExpr =
             else
                 let env = List.zip ps args |> Map.ofList
                 evalUnitExpr (substitute env body)
-        | _ ->
+        | None ->
             failwithf "Unknown function: %s" name
     | FormatFloat _ | FormatToEnglish _ ->
         failwith "format not valid in unit expression context"
     | _ -> failwith "invalid unit expression"
 
-let evalExpr e =
+let evalExpr (scope: Scope) e =
     let opfun op a b =
         match (a, b) with
         | Some a', Some b' -> Some(op a' b')
@@ -340,15 +381,16 @@ let evalExpr e =
         | Multiply(a, b) -> opfun (*) (eval a) (eval b)
         | Divide(a, b) -> opfun (/) (eval a) (eval b)
         | Power(a, b) -> opfun (fun a b -> a ** b) (eval a) (eval b)
-        | Variable v -> Some v 
+        | Variable(Identifier(Symbol s)) when (scope.Var s).IsSome -> eval (scope.Var s).Value
+        | Variable v -> Some v
         | Log(base_, arg) -> Option.map2 (fun b a -> Expression.Log(b, a)) (eval base_) (eval arg)
         | FunctionCall(f, args) ->
             let values = List.map eval args
             if List.forall Option.isSome values then Some(applyBuiltin f (List.map Option.get values))
             else None
         | UserFunctionCall(name, args) ->
-            match userFunctions.TryGetValue(name) with
-            | true, (ps, body) when List.length ps = List.length args ->
+            match scope.Fun name with
+            | Some(ps, body) when List.length ps = List.length args ->
                 let env = List.zip ps args |> Map.ofList
                 eval (substitute env body)
             | _ ->
@@ -358,26 +400,26 @@ let evalExpr e =
         | _ -> None 
     eval e
 
-let rec evalStatement =
+let rec evalStatement (scope: Scope) =
+    let evalStatement e = evalStatement scope e
+    let evalExpr = evalExpr scope
+    let evalUnitExpr e = evalUnitExpr scope e
     function
-    | DefineFunction(name, ps, body) ->
-        userFunctions.[name] <- (ps, body)
-        String(sprintf "defined %s/%d" name ps.Length)
+    | DefineFunction(name, _, _) -> String(sprintf "%s can only be defined at the start of a line" name)
+    | Assign(name, _) -> String(sprintf "%s can only be assigned at the start of a line" name)
 
     | UserFunctionCall(name, args) ->
-        match userFunctions.TryGetValue(name) with
-        | true, (ps, body) ->
+        match scope.Fun name with
+        | Some(ps, body) ->
             if List.length ps <> List.length args then
                 String(sprintf "Arity mismatch: %s expects %d args, got %d" name (List.length ps) (List.length args))
             else
                 let env = List.zip ps args |> Map.ofList
                 evalStatement (substitute env body)
-        | _ ->
+        | None ->
             String(sprintf "Unknown function: %s" name)
- 
-    | DefineUnit s ->
-        seenCustomUnits.Add(depluralize s) |> ignore
-        NoExpression
+
+    | DefineUnit _ -> NoExpression
     | ForcedUnitOutput(e, u) -> ForcedUnitExpression(evalUnitExpr e, u)
     | ForcedCompoundUnitOutput(e, us) -> ForcedUnitCompoundExpr(evalUnitExpr e, us)
     | FormatFloat _ as e ->
@@ -404,8 +446,56 @@ let rec evalStatement =
         | Some e -> PureExpression e
         | None -> UnitExpression(evalUnitExpr e)
 
-/// Evaluates a parsed line. Errors raised with failwith, such as a built-in called with the
-/// wrong number of arguments, come back as a String result instead of an exception.
-let eval e =
-    try evalStatement e with Microsoft.FSharp.Core.Operators.Failure msg -> String msg
-        
+/// Lookups for one computation. Reading the maps through the token registers them as
+/// dependencies of the adaptive value being computed, so it re-runs when they change.
+let private scopeOf (env: Env) (token: AdaptiveToken) : Scope =
+    { Var = fun name -> (env.Var name).GetValue token
+      Fun = fun name -> (env.Fun name).GetValue token
+      IsCustomUnit = fun name -> (env.IsCustomUnit name).GetValue token }
+
+/// The custom units a line introduces: `defunit:widget`, and every `Custom` unit in it, which
+/// the parser accepted because it followed a number (`2 widgets`).
+let customUnitsIn (expr: Expr) : Set<string> =
+    let rec ofUnit =
+        function
+        | UnitExpr.BasicUnit(Custom s) -> Set.singleton s
+        | UnitExpr.BasicUnit _ -> Set.empty
+        | UnitExpr.Multiply(a, b) | UnitExpr.Divide(a, b) -> Set.union (ofUnit a) (ofUnit b)
+        | UnitExpr.Power(u, _) | UnitExpr.Scale(_, u) -> ofUnit u
+    let rec go =
+        function
+        | DefineUnit s -> Set.singleton s
+        | UnitExpr(e, u) | ForcedUnitOutput(e, u) -> Set.union (go e) (ofUnit u)
+        | ForcedCompoundUnitOutput(e, us) -> Set.union (go e) (Set.unionMany (List.map ofUnit us))
+        | Number _ | Variable _ -> Set.empty
+        | FormatFloat e | FormatToEnglish(e, _) | DefineFunction(_, _, e) | Assign(_, e) -> go e
+        | Add(a, b) | Subtract(a, b) | Multiply(a, b) | Divide(a, b) | Power(a, b)
+        | Log(a, b) | Equation(a, b) | SolveFor(a, b) | Differential(a, b) -> Set.union (go a) (go b)
+        | FunctionCall(_, args) | UserFunctionCall(_, args) -> Set.unionMany (List.map go args)
+    go expr
+
+/// Evaluates a parsed line against `env`. Definitions, assignments and custom units update
+/// `env` at once; every other line, and the value shown for an assignment, is a live result
+/// that changes when a binding it read changes. Errors raised with failwith, such as a built-in
+/// called with the wrong number of arguments, come back as a String result instead of an
+/// exception.
+let evalLive (env: Env) (e: Expr) : aval<ExpressionChoice> =
+    let live e =
+        AVal.custom (fun token ->
+            try evalStatement (scopeOf env token) e
+            with Microsoft.FSharp.Core.Operators.Failure msg -> String msg)
+    env.AddCustomUnits(customUnitsIn e)
+    match e with
+    | DefineFunction(name, ps, body) ->
+        env.Define(name, ps, body)
+        AVal.constant (String(sprintf "defined %s/%d" name ps.Length))
+    | Assign(name, body) ->
+        match findCycle env name body with
+        | Some path -> AVal.constant (String(sprintf "%s would be circular: %s" name (String.concat " -> " path)))
+        | None ->
+            env.Assign(name, body)
+            live (Variable(Expression.Symbol name))
+    | e -> live e
+
+/// One-shot evaluation for a REPL: the live result, forced once.
+let eval (env: Env) e = evalLive env e |> AVal.force

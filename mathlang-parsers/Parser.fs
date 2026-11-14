@@ -47,8 +47,8 @@ let depluralize (s: string) : string =
             s.Substring(0, s.Length - 1)
         else s
 
-let seenCustomUnits = Hashset<string>()
-let userFunctions = Dictionary<string, string list * Expr>(StringComparer.OrdinalIgnoreCase)
+let addCustomUnit key : Parser<unit, ParseState> =
+    updateUserState (fun st -> { st with CustomUnits = Set.add key st.CustomUnits })
 
 let usdExchangeRates = getUsdExchangeRates () 
  
@@ -132,25 +132,24 @@ let knownUnits = Dict.ofSeq allUnits
   
 let ws = manySatisfy (fun c -> c = ' ' || c = '\t')
 
-let ws1 : Parser<string,unit> = many1Satisfy (fun c -> c = ' ' || c = '\t')
+let ws1 : Parser<string, ParseState> = many1Satisfy (fun c -> c = ' ' || c = '\t')
 
 let str_ws s = pstring s >>. ws
  
 let defineUnitParser =
     pstring "defunit:" >>. ws >>. many1Satisfy isLetter
-    |>> fun s ->
+    >>= fun s ->
         let key = depluralize s
-        seenCustomUnits.Add key |> ignore
-        DefineUnit key
+        addCustomUnit key >>% DefineUnit key
         
 // Parser for simple non-basic units
-let basicScaledUnitParser: Parser<UnitExpr, unit> =
+let basicScaledUnitParser: Parser<UnitExpr, ParseState> =
     choice
         [ for (str, (multiplier, unit)) in basicScaledUnit ->
               stringCIReturn str (UnitExpr.Scale(multiplier, UnitExpr.BasicUnit unit)) ]
 
 // Parser for basic units
-let basicUnitParser: Parser<UnitExpr, unit> =
+let basicUnitParser: Parser<UnitExpr, ParseState> =
     choice
         [ for (str, unit) in unitStrings do
               if str.Length = 1 then
@@ -159,14 +158,14 @@ let basicUnitParser: Parser<UnitExpr, unit> =
                   yield stringCIReturn str (UnitExpr.BasicUnit unit) ]
 
 // Parser for unit prefixes
-let prefixParser: Parser<Expression, unit> =
+let prefixParser: Parser<Expression, ParseState> =
     choice (
         unitPrefixes
         |> List.map (fun (prefix, multiplier) -> stringReturn prefix multiplier)
     )
 
 // Forward reference for unitExpr parser
-let unitExpr, unitExprRef = createParserForwardedToRef<UnitExpr, unit> ()
+let unitExpr, unitExprRef = createParserForwardedToRef<UnitExpr, ParseState> ()
 
 // Parser for prefixed units
 let prefixedUnit =
@@ -181,13 +180,14 @@ let prefixedScaledUnit =
         | Some multiplier -> UnitExpr.Scale(multiplier, unitexpr)
         | None -> unitexpr)
 
-let customUnitParser : Parser<UnitExpr, unit> =
+let customUnitParser : Parser<UnitExpr, ParseState> =
     many1SatisfyL isLetter "custom unit"
     >>= fun s ->
         let key = depluralize s
-        if knownUnits.ContainsKey key then fail "handled by known unit parser"
-        elif seenCustomUnits.Contains key then preturn (UnitExpr.BasicUnit(Custom key))
-        else fail "unknown custom unit"
+        getUserState >>= fun st ->
+            if knownUnits.ContainsKey key then fail "handled by known unit parser"
+            elif Set.contains key st.CustomUnits then preturn (UnitExpr.BasicUnit(Custom key))
+            else fail "unknown custom unit"
 
 // Read a complete name before looking it up, so plural units retain their powers.
 let knownUnitName =
@@ -229,7 +229,7 @@ do
 
 let expr, exprRef = createParserForwardedToRef ()
  
-let simpleNumber: Parser<_, unit> =
+let simpleNumber: Parser<_, ParseState> =
     let signParser = opt (pchar '+' <|> pchar '-')
     let integerPartParser =
         many1Satisfy isDigit
@@ -271,7 +271,7 @@ let scaleFactors =
       "quadrillion", 1_000_000_000_000_000Q ]
 
 // `attempt` gives the space back when no scale word follows, so `5 m` leaves ` m` for a unit.
-let scaledNumber: Parser<_, unit> =
+let scaledNumber: Parser<_, ParseState> =
     let choices = List.map (fun (str, factor) -> stringCIReturn str factor) scaleFactors
 
     pipe2 simpleNumber (opt (attempt (ws >>. choice choices))) (fun num scaleOpt ->
@@ -284,7 +284,7 @@ let scaledNumber: Parser<_, unit> =
 let numberWithUnit =
     pipe2 (scaledNumber .>> ws) (unitExpr .>> notFollowedBy (satisfy isLetter)) (fun num u -> UnitExpr(num, u))
 
-let simpleNumberWithCustomUnit: Parser<_, unit> =
+let simpleNumberWithCustomUnit: Parser<_, ParseState> =
     pipe2
         (simpleNumber .>> ws)
         (many1SatisfyL isLetter "custom unit")
@@ -301,38 +301,35 @@ let simpleNumberWithCustomUnit: Parser<_, unit> =
                     else
                         None)
             match tryScale, num with
-            | Some factor, Number n -> Number(n * factor)
-            | Some _, _ -> num
+            | Some factor, Number n -> preturn (Number(n * factor))
+            | Some _, _ -> preturn num
             | None, _ ->
                 if knownUnits.ContainsKey key then
-                    UnitExpr(num, knownUnits[key])
+                    preturn (UnitExpr(num, knownUnits[key]))
                 else
-                    seenCustomUnits.Add key |> ignore
-                    UnitExpr(num, UnitExpr.BasicUnit(Custom key)))
+                    addCustomUnit key >>% UnitExpr(num, UnitExpr.BasicUnit(Custom key)))
+    >>= id
  
-let identifierString: Parser<string, unit> =
+let identifierString: Parser<string, ParseState> =
     many1Satisfy2L isLetter (fun c -> isLetter c || isDigit c || c = '_') "identifier"
 
-let variableParser: Parser<Expr, unit> =
+let variableParser: Parser<Expr, ParseState> =
     identifierString
     |>> (Expression.Symbol >> Variable)
 
 // A variable, optionally followed by a unit: `a kg`.
-let variableWithUnit : Parser<Expr, unit> =
+let variableWithUnit : Parser<Expr, ParseState> =
     variableParser >>= fun var ->
         (attempt (ws1 >>. unitExpr |>> fun u -> UnitExpr(var, u))) <|> preturn var
 
-let numberWithCustomUnit: Parser<_, unit> =
+let numberWithCustomUnit: Parser<_, ParseState> =
     pipe2
         (scaledNumber .>> ws) // Parse a floating-point number followed by optional spaces
         (many1SatisfyL isLetter "custom unit") // Parse one or more letters
-        (fun num unit ->
-            let key = depluralize unit
-            if knownUnits.ContainsKey key then
-                UnitExpr(num, knownUnits[key])
-            else
-                seenCustomUnits.Add key |> ignore
-                UnitExpr(num, UnitExpr.BasicUnit(Custom key)))
+        (fun num unit -> num, depluralize unit)
+    >>= fun (num, key) ->
+        if knownUnits.ContainsKey key then preturn (UnitExpr(num, knownUnits[key]))
+        else addCustomUnit key >>% UnitExpr(num, UnitExpr.BasicUnit(Custom key))
 
 let private unary (f: Expression -> Expression) =
     { MinArgs = 1; MaxArgs = 1; Apply = List.exactlyOne >> f }
@@ -400,21 +397,21 @@ let applyBuiltin name (args: Expression list) =
     b.Apply args
 
 // Every call, built-in or user-defined, is name(arg, ...). Arguments are full expressions.
-let argList : Parser<Expr list, unit> =
+let argList : Parser<Expr list, ParseState> =
     between (str_ws "(") (pstring ")") (sepBy1 (expr .>> ws) (str_ws ","))
 
-let callParser : Parser<Expr, unit> =
+let callParser : Parser<Expr, ParseState> =
     pipe2 (identifierString .>> ws) argList (fun name args ->
         if isBuiltin name then FunctionCall(name, args) else UserFunctionCall(name, args))
 
-let solveForParser: Parser<Expr, unit> =
+let solveForParser: Parser<Expr, ParseState> =
     skipStringCI "solve"
     >>. ws1
     >>. skipStringCI "for"
     >>. ws1
     >>. pipe2 variableParser (ws >>. skipStringCI "in" >>. ws >>. expr) (fun v e -> SolveFor(v, e))
 
-let solveForAltParser: Parser<Expr, unit> =
+let solveForAltParser: Parser<Expr, ParseState> =
     skipStringCI "solveFor"
     >>. ws1
     >>. pipe2 variableParser (ws1 >>. expr) (fun v e -> SolveFor(v, e))
@@ -426,7 +423,7 @@ let logParser =
     .>> str_ws ")"
     |>> fun (base_, arg) -> Log(base_, arg)
 
-let parens : Parser<Expr, unit> =
+let parens : Parser<Expr, ParseState> =
     let openParen  = pstring "(" >>. ws
     let closeParen = ws >>. pstring ")"
     pipe2
@@ -438,13 +435,13 @@ let parens : Parser<Expr, unit> =
             | None -> expr)
 
 // Replace the previous standaloneUnitAsOne with a unitExpr-based version
-let standaloneUnitAsOne : Parser<Expr, unit> =
+let standaloneUnitAsOne : Parser<Expr, ParseState> =
     // Try to interpret a bare unit expression as an implicit 1 * unit.
     // This supports composite units too (e.g., kg*m/s^2).
     unitExpr
     |>> fun u -> UnitExpr(Number (Expression.FromInteger 1I), u)
 
-let choices: Parser<Expr, unit> =
+let choices: Parser<Expr, ParseState> =
     choice
         [ attempt defineUnitParser
           attempt solveForParser
@@ -459,8 +456,8 @@ let choices: Parser<Expr, unit> =
           attempt (variableWithUnit .>> ws)
           attempt (scaledNumber .>> ws)
           simpleNumber .>> ws ]
- 
-let powchoices: Parser<Expr, unit> =
+
+let powchoices: Parser<Expr, ParseState> =
     choice
         [ attempt logParser
           attempt (callParser .>> ws)
@@ -469,11 +466,11 @@ let powchoices: Parser<Expr, unit> =
           attempt (scaledNumber .>> ws)
           simpleNumber .>> ws ]
 
-let addOp: Parser<_, unit> = ws >>. str_ws "+" >>% Add
-let subOp: Parser<_, unit> = ws >>. str_ws "-" >>% Subtract
-let mulOp: Parser<_, unit> = ws >>. str_ws "*" >>% Multiply
-let divOp: Parser<_, unit> = ws >>. str_ws "/" >>% Divide
-let powOp: Parser<_, unit> = pstring "^" >>% Power
+let addOp: Parser<_, ParseState> = ws >>. str_ws "+" >>% Add
+let subOp: Parser<_, ParseState> = ws >>. str_ws "-" >>% Subtract
+let mulOp: Parser<_, ParseState> = ws >>. str_ws "*" >>% Multiply
+let divOp: Parser<_, ParseState> = ws >>. str_ws "/" >>% Divide
+let powOp: Parser<_, ParseState> = pstring "^" >>% Power
 
 let term =
     pipe2 choices (opt (powOp >>. powchoices)) (fun baseexpr exp ->
@@ -484,7 +481,7 @@ let term =
 // Parser for unit output specification
 let unitOutputParser = str_ws ":" >>. unitExpr
   
-let compoundUnitParser : Parser<UnitExpr list, unit> =
+let compoundUnitParser : Parser<UnitExpr list, ParseState> =
     pipe2 
         (unitExpr .>> ws1)           // first unit followed by required whitespace
         (sepBy1 unitExpr ws1)        // one or more additional units
@@ -504,7 +501,7 @@ let engModifier =
     >>. opt (ws >>. pint32)
     |>> EngMod
  
-let outputModifierParser : Parser<OutputModifier, unit> =
+let outputModifierParser : Parser<OutputModifier, ParseState> =
     str_ws ":" >>.
         (attempt floatModifier
          <|> attempt engModifier
@@ -517,7 +514,7 @@ let opApply op a b = op (a, b)
 let factor = chainl1 term (mulOp <|> divOp |>> opApply)
 
 // A whole line: a function definition or an expression.
-let statement, statementRef = createParserForwardedToRef<Expr, unit> ()
+let statement, statementRef = createParserForwardedToRef<Expr, ParseState> ()
 
 // Parse addition and subtraction
 do
@@ -530,16 +527,21 @@ do
             | None -> left)
 
     // f(x, y) = body. Built-in names can't be redefined, so `cos(x) = 1/2` stays an equation.
-    let functionDefParser : Parser<Expr, unit> =
+    let functionDefParser : Parser<Expr, ParseState> =
         let name =
             identifierString >>= fun n -> if isBuiltin n then fail "built-in function name" else preturn n
         let parameters = between (str_ws "(") (str_ws ")") (sepBy1 (identifierString .>> ws) (str_ws ","))
         pipe3 (name .>> ws) parameters (pchar '=' >>. ws >>. arithmetic) (fun name ps body ->
             DefineFunction(name, ps, body))
 
+    // x <- body. Only at the start of a line, like a definition. `<` is not an operator yet;
+    // if comparisons are added, `<-` stays assignment and `x < -3` needs the space.
+    let assignParser : Parser<Expr, ParseState> =
+        pipe2 (identifierString .>> ws) (pstring "<-" >>. ws >>. arithmetic) (fun name body -> Assign(name, body))
+
     // Definitions are recognised only at the start of a line, so `f(x) = 3` inside an
     // expression (e.g. after `solve for x in`) is an equation.
-    statementRef.Value <- attempt functionDefParser <|> expr
+    statementRef.Value <- attempt assignParser <|> attempt functionDefParser <|> expr
 
     exprRef.Value <-
         pipe2 equationParser (opt outputModifierParser) (fun e modifierOpt ->
@@ -550,26 +552,42 @@ do
             | Some FloatMod -> FormatFloat e
             | Some (EngMod n) -> FormatToEnglish(e, n))
  
-// Parse the input
-let parse (input:string) =
-    if String.IsNullOrWhiteSpace (input.Trim()) then
-        failwith "input is empty"
-    else
-        match run (ws >>. statement .>> ws .>> eof) input with
-        | Success(result, _, _) -> Result.Ok result
-        | Failure(errorMsg, _, _) -> Result.Error errorMsg
+let private lineParser = ws >>. statement .>> ws .>> eof
 
-// Simple line-based multi-parse: ignore blank/whitespace-only lines, parse each remaining line independently.
-let mparse (input:string) =
+/// Parses one line starting from `state`, returning the result and the state after it.
+let parseLine (state: ParseState) (input: string) : Expr * ParseState =
+    match runParserOnString lineParser state "" input with
+    | Success(result, state', _) -> result, state'
+    | Failure(errorMsg, _, _) -> failwith errorMsg
+
+let parseStateOf (env: Env) = { CustomUnits = Set.ofSeq env.CurrentCustomUnits }
+
+/// Parses one line against what `env` has defined so far.
+let parseIn (env: Env) (input: string) : Expr =
+    if String.IsNullOrWhiteSpace (input.Trim()) then failwith "input is empty"
+    else parseLine (parseStateOf env) input |> fst
+
+/// Parses several lines in order, ignoring blank ones. A custom unit introduced on one line
+/// is known to the lines after it, as it would be if the lines were parsed one at a time.
+let mparseIn (env: Env) (input: string) : Expr list =
     if String.IsNullOrWhiteSpace input then
         []
     else
-        // Normalize line endings, split, drop blanks
         input.Replace("\r\n", "\n").Split('\n')
-        |> Array.map (fun l -> l.TrimEnd())          // keep leading spaces if meaningful for future, trim end only
-        |> Array.filter (fun l -> l.Trim() <> "")    // drop blank / whitespace-only lines
-        |> Array.map (fun line ->
-            match run (ws >>. statement .>> ws .>> eof) line with
-            | Success(result, _, _) -> result
-            | Failure(msg, _, _) -> failwithf "Line parse error: %s\nLine: %s" msg line)
+        |> Array.map (fun l -> l.TrimEnd())
+        |> Array.filter (fun l -> l.Trim() <> "")
+        |> Array.mapFold
+            (fun state line ->
+                try parseLine state line
+                with Microsoft.FSharp.Core.Operators.Failure msg -> failwithf "Line parse error: %s\nLine: %s" msg line)
+            (parseStateOf env)
+        |> fst
         |> Array.toList
+
+/// Parses one line against what `env` has defined so far. A syntax error comes back as `Error`.
+let parse (env: Env) (input: string) : Result<Expr, string> =
+    if String.IsNullOrWhiteSpace (input.Trim()) then failwith "input is empty"
+    else
+        match runParserOnString lineParser (parseStateOf env) "" input with
+        | Success(result, _, _) -> Result.Ok result
+        | Failure(errorMsg, _, _) -> Result.Error errorMsg

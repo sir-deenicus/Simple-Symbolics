@@ -1,6 +1,8 @@
 module SimpleSymbolics.MathLang.Types
- 
-open MathNet.Symbolics 
+
+open System.Collections.Generic
+open MathNet.Symbolics
+open FSharp.Data.Adaptive
 
 type PhysicsUnits =
     | Mass
@@ -86,6 +88,7 @@ type Expr =
     | FormatToEnglish of Expr * int option 
     | DefineFunction of string * string list * Expr
     | UserFunctionCall of string * Expr list
+    | Assign of string * Expr
 
 /// A built-in function: the range of argument counts it accepts, and its implementation.
 type Builtin =
@@ -93,4 +96,50 @@ type Builtin =
       MaxArgs: int
       Apply: Expression list -> Expression }
 
- 
+/// Everything a document has defined: variables, functions and custom units. Bindings are
+/// stored unevaluated and looked up when a result is computed, so a result that mentions `x`
+/// depends on whatever `x <- ...` currently says. The collections are adaptive, and each name
+/// gets one cached adaptive lookup, so a result built by `evalLive` depends only on the names
+/// it read and re-runs when one of them changes. Function names are case-insensitive.
+type Env private (vars: cmap<string, Expr>, funs: cmap<string, string list * Expr>, units: cset<string>) =
+    let varLookups = Dictionary<string, aval<Expr option>>()
+    let funLookups = Dictionary<string, aval<(string list * Expr) option>>()
+    let unitLookups = Dictionary<string, aval<bool>>()
+    let cached (table: Dictionary<string, 'a>) key (make: string -> 'a) =
+        match table.TryGetValue key with
+        | true, v -> v
+        | _ ->
+            let v = make key
+            table.[key] <- v
+            v
+    static member Create() = Env(cmap (), cmap (), cset ())
+
+    member _.Var(name: string) : aval<Expr option> = cached varLookups name (fun k -> AMap.tryFind k vars)
+    member _.Fun(name: string) : aval<(string list * Expr) option> =
+        cached funLookups (name.ToLowerInvariant()) (fun k -> AMap.tryFind k funs)
+    member _.IsCustomUnit(name: string) : aval<bool> = cached unitLookups name (fun k -> ASet.contains k units)
+
+    /// Snapshots, for work that must not register dependencies (the cycle check, seeding a parse).
+    member _.CurrentVars = AMap.force vars
+    member _.CurrentFun(name: string) = HashMap.tryFind (name.ToLowerInvariant()) (AMap.force funs)
+    member _.CurrentCustomUnits = ASet.force units
+
+    member _.Assign(name: string, body: Expr) = transact (fun () -> vars.[name] <- body)
+    member _.Define(name: string, ps: string list, body: Expr) =
+        transact (fun () -> funs.[name.ToLowerInvariant()] <- (ps, body))
+    //TODO: Env needs operations to clear all custom units, remove a specific custom unit, and list the custom units.
+    member _.AddCustomUnits(names: seq<string>) =
+        let fresh = names |> Seq.filter (fun n -> not (units.Contains n)) |> Seq.toList
+        if not fresh.IsEmpty then transact (fun () -> for n in fresh do units.Add n |> ignore)
+
+/// What the evaluator sees while computing one result. The lookups go through the adaptive
+/// token the result is being built with, which is what records its dependencies.
+type Scope =
+    { Var: string -> Expr option
+      Fun: string -> (string list * Expr) option
+      IsCustomUnit: string -> bool }
+
+/// State threaded through a parse: the custom units known so far, seeded from the `Env` and
+/// extended by `defunit:` and by `2 widgets` as the parse goes, so later text on the same
+/// line or a later line of the same batch can use `widget` as a unit.
+type ParseState = { CustomUnits: Set<string> }

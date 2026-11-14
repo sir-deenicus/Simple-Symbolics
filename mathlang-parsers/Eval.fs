@@ -106,6 +106,9 @@ let scaledUnitLookUp =
 
 scaledUnitLookUp.MergeWith(konst, unitStringsLookUp)
      
+/// Splits x across the target units in order. Each unit except the last takes the whole number
+/// of that unit that fits, and the remainder passes on. The last unit takes the whole remaining
+/// quantity, and so does a unit whose count cannot be floored, such as a symbolic count.
 let toCompoundUnits (targetUnitExprs: UnitExpr list) (x: Units.Units) : (Expression * string) list =
     let rec iterate x converted = function
         | [] -> List.rev converted
@@ -120,25 +123,22 @@ let toCompoundUnits (targetUnitExprs: UnitExpr list) (x: Units.Units) : (Express
                     | UnitExpr.BasicUnit ut -> ut.ToString()
                     | UnitExpr.Scale(_, UnitExpr.BasicUnit ut) -> ut.ToString()
                     | _ -> targetUnit.AltUnit
-            
-
-            // Calculate how many of this unit fit
             let qty = Units.tounits targetUnit x
-            match Expression.toRational qty with 
-            | Some qtyRat -> 
-                // Get the integer part (major component)
-                let majorQty = BigRational.FromBigInt (BigRational.floor qtyRat) 
-                let remainder = Expression.FromRational (qtyRat - majorQty) * targetUnit
-                
-                iterate remainder ((Expression.FromRational majorQty, label)::converted) rest
-            | None -> 
-                match qty with
-                | Approximation (Real r) ->
-                    let majorQty = Math.Floor r
-                    let remainder = ofFloat (r - majorQty) * targetUnit
-                    iterate remainder ((ofFloat majorQty, label)::converted) rest
-                | _ -> []
-    
+            let wholeAndFraction =
+                if List.isEmpty rest then None
+                else
+                    match Expression.toRational qty, qty with
+                    | Some q, _ ->
+                        let whole = BigRational.FromBigInt (BigRational.floor q)
+                        Some (Expression.FromRational whole, Expression.FromRational (q - whole))
+                    | None, Approximation (Real r) ->
+                        let whole = Math.Floor r
+                        Some (ofFloat whole, ofFloat (r - whole))
+                    | None, _ -> None
+            match wholeAndFraction with
+            | Some (whole, fraction) -> iterate (fraction * targetUnit) ((whole, label)::converted) rest
+            | None -> List.rev ((qty, label)::converted)
+
     iterate x [] targetUnitExprs
 
 /// Replaces unbound unit variables with dimensionless symbols, so `a kg` can be printed.
@@ -170,11 +170,12 @@ type ExpressionChoice =
     member this.PrettyPrint() =
         let prettifyCompoundUnits (values: (Expression * string) list) : string =
             values
-            |> List.filter (fun (qty, _) ->          
+            |> List.filter (fun (qty, _) ->
+                // Drop only components known to be zero; symbolic components stay.
                 match qty with
-                | Expression.Number n when n <> 0N -> true
-                | Approximation (Real r) when abs r > 1e-10 -> true
-                | _ -> false)
+                | Expression.Number n -> n <> 0N
+                | Approximation (Real r) -> abs r > 1e-10
+                | _ -> true)
             |> List.map (fun (qty, unitStr) ->
                 let qtyStr = 
                     match qty with

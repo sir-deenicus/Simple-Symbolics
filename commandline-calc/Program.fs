@@ -110,19 +110,59 @@ let dicerepl =
         (_.Eval()) 
         (fun _ -> function Result.Ok dice -> DiceRollerMathParser.DiceExpr.InfoString dice | Result.Error s -> s)
 
+let evaluateFileLine env source =
+    match parse env source with
+    | Result.Error message -> Result.Error message
+    | Result.Ok expression ->
+        match eval env expression with
+        | EvaluationError message -> Result.Error message
+        | result -> try Result.Ok (result.PrettyPrint()) with Failure msg -> Result.Error msg
+
+let runFile path =
+    let env = Env.Create()
+    try
+        let _, failed =
+            IO.File.ReadLines path
+            |> Seq.fold (fun (previousLine, failed) source ->
+                let lineNumber = previousLine + 1
+                if String.IsNullOrWhiteSpace source then
+                    lineNumber, failed
+                else
+                    printfn $"In [{lineNumber}]: {source}"
+                    let lineFailed =
+                        match evaluateFileLine env source with
+                        | Result.Ok output ->
+                            printfn $"Out[{lineNumber}]: {output}"
+                            false
+                        | Result.Error message ->
+                            printfn "Error on line %d: %s" lineNumber message
+                            true
+                    lineNumber, (failed || lineFailed)) (0, false)
+        if failed then 1 else 0
+    with
+    | error when (error :? ArgumentException || error :? IO.IOException || error :? UnauthorizedAccessException) ->
+        eprintfn "File error: %s" error.Message
+        1
+
 [<EntryPoint>]
 let main argv =
-    printfn "Welcome to the mathlang REPL. Type 'q' to quit."
+    match argv with
+    | [| "--file"; path |] when not (String.IsNullOrWhiteSpace path) -> runFile path
+    | args when Array.contains "--file" args ->
+        eprintfn "Usage: commandline-calc --file <path>"
+        1
+    | _ ->
+        printfn "Welcome to the mathlang REPL. Type 'q' to quit."
 
-    let replChoice =
-        if argv.Length > 0 then argv.[0]
-        else
-            printfn "Choose REPL mode: 0 for calc, 1 for dice"
-            Console.ReadLine()
+        let replChoice =
+            if argv.Length > 0 then argv.[0]
+            else
+                printfn "Choose REPL mode: 0 for calc, 1 for dice"
+                Console.ReadLine()
 
-    match replChoice with
-    | "0" | "--calc" | "-c" -> printfn "Calculator mode selected."; repl 1 ""
-    | "1" | "--dice" | "-d" -> printfn "Dice calculator mode selected."; dicerepl 1 ""
-    | _ -> printfn "Invalid choice. Exiting."
-    
-    0
+        match replChoice with
+        | "0" | "--calc" | "-c" -> printfn "Calculator mode selected."; repl 1 ""
+        | "1" | "--dice" | "-d" -> printfn "Dice calculator mode selected."; dicerepl 1 ""
+        | _ -> printfn "Invalid choice. Exiting."
+
+        0

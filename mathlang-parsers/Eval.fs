@@ -121,12 +121,9 @@ let toCompoundUnits (targetUnitExprs: UnitExpr list) (x: Units.Units) : (Express
                     | UnitExpr.Scale(_, UnitExpr.BasicUnit ut) -> ut.ToString()
                     | _ -> targetUnit.AltUnit
             
-            printfn "%A" targetUnit
-            printfn "%A" label 
 
             // Calculate how many of this unit fit
             let qty = Units.tounits targetUnit x
-            printfn "%A" qty
             match Expression.toRational qty with 
             | Some qtyRat -> 
                 // Get the integer part (major component)
@@ -168,6 +165,7 @@ type ExpressionChoice =
     | EquationExpression of Equations.Equation
     | EquationListExpression of Equations.Equation list
     | String of string
+    | EvaluationError of string
 
     member this.PrettyPrint() =
         let prettifyCompoundUnits (values: (Expression * string) list) : string =
@@ -256,7 +254,7 @@ type ExpressionChoice =
                 $"{fmt (Rational.simplifyNumbers 4 q)} {prettifyUnits asUnit}"
             | _ -> "invalid unit conversion"
         | PureExpression e -> fmt e
-        | String s -> s
+        | String s | EvaluationError s -> s
 
     static member PrettyPrint(e: ExpressionChoice) = e.PrettyPrint()
 
@@ -405,19 +403,19 @@ let rec evalStatement (scope: Scope) =
     let evalExpr = evalExpr scope
     let evalUnitExpr e = evalUnitExpr scope e
     function
-    | DefineFunction(name, _, _) -> String(sprintf "%s can only be defined at the start of a line" name)
-    | Assign(name, _) -> String(sprintf "%s can only be assigned at the start of a line" name)
+    | DefineFunction(name, _, _) -> EvaluationError(sprintf "%s can only be defined at the start of a line" name)
+    | Assign(name, _) -> EvaluationError(sprintf "%s can only be assigned at the start of a line" name)
 
     | UserFunctionCall(name, args) ->
         match scope.Fun name with
         | Some(ps, body) ->
             if List.length ps <> List.length args then
-                String(sprintf "Arity mismatch: %s expects %d args, got %d" name (List.length ps) (List.length args))
+                EvaluationError(sprintf "Arity mismatch: %s expects %d args, got %d" name (List.length ps) (List.length args))
             else
                 let env = List.zip ps args |> Map.ofList
                 evalStatement (substitute env body)
         | None ->
-            String(sprintf "Unknown function: %s" name)
+            EvaluationError(sprintf "Unknown function: %s" name)
 
     | DefineUnit _ -> NoExpression
     | ForcedUnitOutput(e, u) -> ForcedUnitExpression(evalUnitExpr e, u)
@@ -477,13 +475,13 @@ let customUnitsIn (expr: Expr) : Set<string> =
 /// Evaluates a parsed line against `env`. Definitions, assignments and custom units update
 /// `env` at once; every other line, and the value shown for an assignment, is a live result
 /// that changes when a binding it read changes. Errors raised with failwith, such as a built-in
-/// called with the wrong number of arguments, come back as a String result instead of an
+/// called with the wrong number of arguments, come back as an EvaluationError instead of an
 /// exception.
 let evalLive (env: Env) (e: Expr) : aval<ExpressionChoice> =
     let live e =
         AVal.custom (fun token ->
             try evalStatement (scopeOf env token) e
-            with Microsoft.FSharp.Core.Operators.Failure msg -> String msg)
+            with Microsoft.FSharp.Core.Operators.Failure msg -> EvaluationError msg)
     env.AddCustomUnits(customUnitsIn e)
     match e with
     | DefineFunction(name, ps, body) ->
@@ -491,7 +489,7 @@ let evalLive (env: Env) (e: Expr) : aval<ExpressionChoice> =
         AVal.constant (String(sprintf "defined %s/%d" name ps.Length))
     | Assign(name, body) ->
         match findCycle env name body with
-        | Some path -> AVal.constant (String(sprintf "%s would be circular: %s" name (String.concat " -> " path)))
+        | Some path -> AVal.constant (EvaluationError(sprintf "%s would be circular: %s" name (String.concat " -> " path)))
         | None ->
             env.Assign(name, body)
             live (Variable(Expression.Symbol name))

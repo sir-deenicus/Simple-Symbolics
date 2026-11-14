@@ -19,7 +19,7 @@ open SimpleSymbolics.MathLang.Types
 let getUsdExchangeRates () : Dictionary<string, float> =
     let url = "https://open.er-api.com/v6/latest/USD"
     try
-        printfn "Downloading exchange rates. Please wait..."
+        eprintfn "Downloading exchange rates. Please wait..."
         use client = new HttpClient()
         client.Timeout <- TimeSpan.FromSeconds(3.0) // Set timeout here
         let jsonString = client.GetStringAsync(url).Result
@@ -28,7 +28,7 @@ let getUsdExchangeRates () : Dictionary<string, float> =
         ratesProperty.Deserialize<Dictionary<string, float>>()
     with
     | ex ->
-        printfn "An error occurred: %s" ex.Message
+        eprintfn "An error occurred: %s" ex.Message
         new Dictionary<string, float>()
 
 let depluralize (s: string) : string =

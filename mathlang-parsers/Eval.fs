@@ -164,6 +164,7 @@ type ExpressionChoice =
     | PureExpression of MathNet.Symbolics.Expression
     | EquationExpression of Equations.Equation
     | EquationListExpression of Equations.Equation list
+    | SolveResultExpression of Solving.ScalarDomain * Expression * Equations.Equation * Solving.SolveBranch list
     | String of string
     | EvaluationError of string
 
@@ -215,6 +216,23 @@ type ExpressionChoice =
             eql
             |> List.map (fun eq -> eq.ToString())
             |> String.concat "\n"
+        | SolveResultExpression(_, _, _, []) -> "No solutions."
+        | SolveResultExpression(domain, target, equation, branches) ->
+            let describe (branch: Solving.SolveBranch) =
+                let answer =
+                    match branch.Outcome with
+                    | Solving.SolveOutcome.ExactRoot value -> string (Equations.Equation(target, value))
+                    | Solving.SolveOutcome.ApproximateRoot value -> sprintf "%s ≈ %s" (fmt target) (fmt value)
+                    | Solving.SolveOutcome.AllValues -> sprintf "All values of %s" (fmt target)
+                    | Solving.SolveOutcome.Unresolved(residual, reason) ->
+                        let diagnostic = sprintf "Unresolved: %O. %O" residual reason
+                        if reason = Solving.UnresolvedReason.ComplexExponentialFamily then
+                            sprintf "%s For real solutions, use solve for real %s in %O." diagnostic (fmt target) equation
+                        else diagnostic
+                match branch.Conditions with
+                | [] -> answer
+                | conditions -> answer + " when " + (conditions |> List.map fmt |> String.concat " and ")
+            branches |> List.map describe |> String.concat "\n"
 
         | ForcedUnitCompoundExpr(unitexpr, tounitexprs) -> 
             let e = evalForDisplay unitexpr 
@@ -286,7 +304,7 @@ let rec substitute (env: Map<string, Expr>) (expr: Expr) : Expr =
     | FormatToEnglish(e, n) -> FormatToEnglish(sub e, n)
 
     | Equation(l, r) -> Equation(sub l, sub r)
-    | SolveFor(t, e) -> SolveFor(sub t, sub e)
+    | SolveFor(domain, t, e) -> SolveFor(domain, sub t, sub e)
     | Differential(a, b) -> Differential(sub a, sub b)
 
     | DefineFunction(name, ps, body) -> DefineFunction(name, ps, body)
@@ -305,7 +323,7 @@ let dependencies (funs: string -> (string list * Expr) option) (expr: Expr) : Se
         | UnitExpr(e, _) | ForcedUnitOutput(e, _) | ForcedCompoundUnitOutput(e, _)
         | FormatFloat e | FormatToEnglish(e, _) -> go' e
         | Add(a, b) | Subtract(a, b) | Multiply(a, b) | Divide(a, b) | Power(a, b)
-        | Log(a, b) | Equation(a, b) | SolveFor(a, b) -> Set.union (go' a) (go' b)
+        | Log(a, b) | Equation(a, b) | SolveFor(_, a, b) -> Set.union (go' a) (go' b)
         | Differential(Variable(Identifier(Symbol name)), body) -> go (Set.add name bound) body
         | Differential(_, body) -> go' body
         | FunctionCall(_, args) -> Set.unionMany (List.map go' args)
@@ -435,11 +453,15 @@ let rec evalStatement (scope: Scope) =
         match evalExpr l, evalExpr r with
         | Some l', Some r' -> EquationExpression(Equations.Equation(l', r'))
         | _ -> String "Error evaluating equation."
-    | SolveFor(t,Equation(eql,eqr)) ->
+    | SolveFor(domain, t, Equation(eql, eqr)) ->
         match (evalExpr t, evalExpr eql, evalExpr eqr) with
         | Some t, Some l, Some r ->
-            EquationListExpression (Solving.solveFor t (Equations.Equation(l, r)))
-        | _ -> String "Error solving equation."
+            let equation = Equations.Equation(l, r)
+            match Solving.solveForChecked domain t equation with
+            | Result.Ok branches -> SolveResultExpression(domain, t, equation, branches)
+            | Result.Error message -> EvaluationError message
+        | _ -> EvaluationError "Solving requires a scalar target and a scalar equation."
+    | SolveFor _ -> EvaluationError "Solving requires an equation."
     | e ->
         match evalExpr e with
         | Some e -> PureExpression e
@@ -469,7 +491,7 @@ let customUnitsIn (expr: Expr) : Set<string> =
         | Number _ | Variable _ -> Set.empty
         | FormatFloat e | FormatToEnglish(e, _) | DefineFunction(_, _, e) | Assign(_, e) -> go e
         | Add(a, b) | Subtract(a, b) | Multiply(a, b) | Divide(a, b) | Power(a, b)
-        | Log(a, b) | Equation(a, b) | SolveFor(a, b) | Differential(a, b) -> Set.union (go a) (go b)
+        | Log(a, b) | Equation(a, b) | SolveFor(_, a, b) | Differential(a, b) -> Set.union (go a) (go b)
         | FunctionCall(_, args) | UserFunctionCall(_, args) -> Set.unionMany (List.map go args)
     go expr
 

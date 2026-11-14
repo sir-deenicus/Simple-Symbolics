@@ -124,47 +124,67 @@ type Composer =
 
     //After the function has worked out domains from a forward pass, a backwards pass then needs to work out--to then work backwards to adjust the domains and ranges at each level of iteration/application below root to be correct with respect to the one above. This involves solving for x in a simple dummy equation of f(x) = r where f is the applied function. The allowable range of the final input to the function can be worked out in this way.
     member r.Align() =
-        let rec downprop inputrange (composed : Composer) =
-            match composed.Input with
-            | Some(input) ->
-                match input.Expr with
-                | Var x ->
-                    let (r1, r2) = defaultArg inputrange input.Range
-                    let expr = composed.ToExpr()
-                    let r1' =
-                        (expr <=> r1 |> Solving.reArrangeEquation x).Right
-                        |> Expression.FullerSimplify
-                    let r2' =
-                        (expr <=> r2 |> Solving.reArrangeEquation x).Right
-                        |> Expression.FullerSimplify
-                    { composed with Range = (r1, r2)
-                                    Domain = (r1', r2')
-                                    Input = Some { input with Range = (r1', r2') } }
-                | _ ->
-                    let f = getFunc composed.Expr
+        // Only literals, infinities and identical expressions give exact endpoint comparisons here.
+        let atMost a b =
+            match a, b with
+            | _ when a = b -> true
+            | NegativeInfinity, _ | _, PositiveInfinity -> true
+            | Number l, Number u -> l <= u
+            | _ -> false
 
-                    let (r1', r2') as domain' =
-                        match inputrange with
-                        | None -> composed.Domain
-                        | Some(r1, r2) ->
-                            let fexpr = fapply x f
-                            (fexpr <=> r1 |> Solving.reArrangeEquation x).Right
-                            |> Expression.FullerSimplify,
-                            (fexpr <=> r2 |> Solving.reArrangeEquation x).Right
-                            |> Expression.FullerSimplify
+        let contained (lo, hi) (lower, upper) =
+            atMost lower lo && atMost hi upper
 
-                    let modifiedinput = downprop (Some(r1', r2')) input
-                    { composed with Domain = domain'
-                                    Range = applyRange (f, domain')
-                                    Input = Some modifiedinput }
-            | None -> failwith "unreachable"
-        if r.Depth = 1 then
-            match r.Expr, r.Input with
-            | VarType.Application f, Some i -> 
-                {r with Range = applyRange (f, i.Range)}
-            | _ -> r            
-        else downprop None r
+        let direction f (lo, hi) =
+            match f with
+            | ApplyAble.Exp -> Some true
+            | ApplyAble.Log ->
+                match lo with
+                | Number n when n.IsPositive -> Some true
+                | _ -> None
+            | ApplyAble.Sqrt when atMost 0Q lo -> Some true
+            | ApplyAble.ArcCos when contained (lo, hi) (-1Q, 1Q) -> Some false
+            | ApplyAble.Cos when contained (lo, hi) (0Q, pi) -> Some false
+            | _ -> None
 
+        let preimage f domain (lo, hi) =
+            let inverse endpoint =
+                let equation = Equations.Equation(fapply x f, endpoint)
+                match Solving.solveForChecked Solving.ScalarDomain.Real x equation with
+                | Result.Ok [{ Conditions = []; Outcome = Solving.SolveOutcome.ExactRoot value }] -> Some value
+                | _ -> None
+            match direction f domain with
+            | Some increasing when atMost lo hi ->
+                match inverse lo, inverse hi with
+                | Some a, Some b ->
+                    let bounds = if increasing then a, b else b, a
+                    if contained bounds domain then Some bounds else None
+                | _ -> None
+            | _ -> None
+
+        let rec downprop requested (node : Composer) =
+            match node.Expr, node.Input with
+            | Var _, _ when contained requested node.Range -> { node with Range = requested }
+            | Application f, Some input when contained requested node.Range ->
+                let domain =
+                    if requested = node.Range then Some node.Domain
+                    else preimage f node.Domain requested
+                match domain with
+                | Some bounds ->
+                    { node with Range = requested; Domain = bounds; Input = Some (downprop bounds input) }
+                | None -> node
+            | _ -> node
+
+        match r.Depth, r.Expr, r.Input with
+        | 1, Application f, Some _ ->
+            match direction f r.Domain with
+            | Some increasing ->
+                let a, b = applyRange (f, r.Domain)
+                let bounds = if increasing then a, b else b, a
+                if contained bounds r.Range then downprop bounds { r with Range = bounds }
+                else downprop r.Range r
+            | None -> downprop r.Range r
+        | _ -> downprop r.Range r
 
 let rsqrt = Composer.New((0Q, infinity), (0Q, infinity), ApplyAble.Sqrt)
 let logx = Composer.New((0Q, infinity), (-infinity, infinity),ApplyAble.Log)

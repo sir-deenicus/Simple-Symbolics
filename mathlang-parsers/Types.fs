@@ -82,7 +82,7 @@ type Expr =
     | FunctionCall of string * Expr list
     | Log of Expr * Expr
     | FormatFloat of Expr
-    | SolveFor of Expr * Expr          
+    | SolveFor of Solving.ScalarDomain * Expr * Expr
     | Differential of Expr * Expr 
     | Equation of Expr * Expr        
     | FormatToEnglish of Expr * int option 

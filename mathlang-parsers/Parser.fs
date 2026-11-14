@@ -405,16 +405,22 @@ let callParser : Parser<Expr, ParseState> =
         if isBuiltin name then FunctionCall(name, args) else UserFunctionCall(name, args))
 
 let solveForParser: Parser<Expr, ParseState> =
+    let target = variableParser .>> ws .>> skipStringCI "in" .>> ws
+    // Include "in" in the attempted prefix so "solve for real in ..." keeps its target.
+    let realTarget =
+        attempt (skipStringCI "real" >>. ws1 >>. target)
+        |>> fun v -> Solving.ScalarDomain.Real, v
+    let complexTarget = target |>> fun v -> Solving.ScalarDomain.Complex, v
     skipStringCI "solve"
     >>. ws1
     >>. skipStringCI "for"
     >>. ws1
-    >>. pipe2 variableParser (ws >>. skipStringCI "in" >>. ws >>. expr) (fun v e -> SolveFor(v, e))
+    >>. pipe2 (realTarget <|> complexTarget) expr (fun (domain, v) e -> SolveFor(domain, v, e))
 
 let solveForAltParser: Parser<Expr, ParseState> =
     skipStringCI "solveFor"
     >>. ws1
-    >>. pipe2 variableParser (ws1 >>. expr) (fun v e -> SolveFor(v, e))
+    >>. pipe2 variableParser (ws1 >>. expr) (fun v e -> SolveFor(Solving.ScalarDomain.Complex, v, e))
 
 let logParser =
     pstring "log" >>. str_ws "_" >>. (variableParser <|> simpleNumber)

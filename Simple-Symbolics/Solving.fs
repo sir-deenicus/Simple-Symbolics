@@ -167,7 +167,7 @@ module Polynomial =
     ///Distinct rational roots of fx, by the rational root theorem: after scaling fx to integer
     ///coefficients, every nonzero root p/q in lowest terms has p dividing the lowest nonzero
     ///coefficient and q dividing the leading one. Returns [] if a coefficient is not a rational
-    ///number. Nonzero candidates are skipped if a required coefficient is outside int32 range
+    ///number, except that a zero constant term still establishes a zero root. Nonzero candidates are skipped if a required coefficient is outside int32 range
     ///(factorsExpr's limit); a zero root can still be returned.
     let private rationalRoots x fx =
         let coeffs = Polynomial.coefficients x (toIntegerCoefficients x fx |> snd)
@@ -185,6 +185,7 @@ module Polynomial =
 
             [ if coeffs.[0] = 0Q then yield 0Q
               yield! List.distinct candidates |> List.filter (fun r -> eval r = 0Q) ]
+        | Some _ when coeffs.[0] = 0Q -> [0Q]
         | _ -> []
 
     ///Splits fx into linear factors, one per rational root counted with multiplicity, and what is
@@ -250,75 +251,6 @@ module Polynomial =
          | _ -> Some(Product(factors @ [ rest ]))),
         List.map snd linear
 
-let internal reArrangeExprEquation previnstr prevops focusVar (left, right) =
-     let rec iter fx instrs ops =
-         match fx with
-         | f when f = focusVar -> f, instrs, ops
-         | Power(b, x) when containsVar focusVar x -> iter x ($"take log base {fmt b} of {fmt x}"::instrs) ((fun x -> log b x) :: ops)
-         | Power(f, p) -> 
-             iter f ($"take nth root of {fmt f} with n = {fmt p}" ::instrs) ((fun (x: Expression) -> x ** (1 / p)) :: ops)
-         | Sum []
-         | Sum [ _ ]
-         | Product []
-         | Product [ _ ] -> fx, instrs, ops
-         | Product l ->
-
-             let matched, novar = List.partition (containsVar focusVar) l
-
-             let ops', instrs' =
-                 match novar with
-                 | [] -> ops, instrs 
-                 | _ -> (fun x -> x / (Product novar)) :: ops, $"divide {fmt fx} by {fmt (Product novar)}"::instrs
-
-             match matched with
-             | [] -> fx, instrs', ops'
-             | [ h ] -> iter h instrs' ops'
-             | hs -> Product hs, instrs', ops'
-         | Sum l -> 
-
-             let matched, novar = List.partition (containsVar focusVar) l
-
-             let ops', instrs' =
-                 match novar with
-                 | [] -> ops, instrs 
-                 | _ -> (fun x -> x - (Sum novar)) :: ops, $"subtract {fmt fx} by {fmt (Sum novar)}"::instrs
-
-             match matched with
-             | [] -> fx, instrs',ops'
-             | [ h ] -> iter h instrs' ops'
-             | hs -> Sum hs, instrs', ops'
-         | FunctionN(Log, [ b; x ]) -> 
-             iter x ($"exponentiate {fmt b} to the power of {fmt x}"::instrs) ((fun x -> b ** x) :: ops)
-
-         | Function(Ln, x) -> 
-             iter x ($"exponentiate e to the power of {fmt x}"::instrs) (exp :: ops)
-         | Function(Exp, x) ->    
-             iter x ($"apply log to {fmt x}"::instrs) (ln :: ops) 
-         | Function(Tan, x) -> 
-             iter x ("apply arctan"::instrs) ((fun x -> Function(Atan, x)) :: ops)
-         | Function(Erf, x) ->
-
-             iter x ("apply inverse error function"::instrs) ((fun x -> Function(ErfInv, x)) :: ops)
-         | Function(Cos, x) ->  
-
-             iter x ("apply arccos"::instrs) ((fun x -> Function(Acos, x)) :: ops)
-         | Function(Sin, x) ->
-
-             iter x ("apply arcsin"::instrs) ((fun x -> Function(Asin, x)) :: ops)
-         | IsDerivative(_, f, dx) ->
-
-             iter f ("integrate"::instrs) ((fun x -> integral dx x) :: ops)
-         | IsIntegral(f, dx) -> 
-
-             iter f ("differentiate"::instrs) ((fun x -> diff dx x) :: ops)         
-         | IsMatrix m -> 
-
-             iter m ("multiply left side by matrix inverse"::instrs) ((fun e -> inverse m * e) :: ops)
-         | _ -> Undefined, instrs, ops //failwith "err"
-
-     let f, instrs, ops = iter left previnstr prevops
-     (f, ops |> List.rev |> List.fold (fun e f -> f e) right |> Expression.simplify), (instrs, ops, (left, right))
-
 let reArrangeExprUnits silent focusVar (left, right) =
     let rec iter fx ops =
         match fx with
@@ -376,9 +308,6 @@ let reArrangeExprUnits silent focusVar (left, right) =
     let res = ops |> List.rev |> List.fold (fun e f -> f e) right
     (f, res)  
 
-let reArrangeEquation focusVar (e: Equation) =
-     reArrangeExprEquation [] [] focusVar e.Definition |> fst |> Equation
-      
 let processOpsTrace annotate ops =
      let instrs, ops, (_, startexpr) = ops
      let ops' = Expression.simplify :: ops 
@@ -400,61 +329,246 @@ let processOpsTraceAsEquation annotate ops =
         stepTracer true true string (left <=> right) (List.map TraceExplain.Op (List.rev ops'))
   
 
-let solveForWithTrace targetVar (eq: Equation) =
-    let adjust (eq: Equation) = //move it left collect as polyonmial
-        eq - eq.Right
-        |> Equation.Apply Algebraic.expand
-        |> Equation.ApplyToLeft(fun f ->
-            if Polynomial.isPolynomial targetVar f then
-                Polynomial.collectTerms targetVar f
-            else f)
-    let peq = adjust eq
-    let nonlinearPolynomial =
-        Polynomial.isPolynomial targetVar peq.Left &&
-        (match Polynomial.degree targetVar peq.Left with
-         | AsBigInteger degree -> degree >= 2I
-         | _ -> false)
-    let noTrace = ([], [], (undefined, undefined))
-    let res, instrs =
-        if nonlinearPolynomial then
-            //Rearranging powers or dividing by the unknown can discard polynomial roots.
-            peq.Definition, noTrace
-        else
-            let eq' = if containsVar targetVar eq.Right then peq else eq
-            reArrangeExprEquation [] [] targetVar eq'.Definition
-    match res with
-    | Identifier _, r -> [ targetVar <=> r ], instrs
-    | e ->
-        if Polynomial.isPolynomial targetVar peq.Left then
-            let linear, rest = Polynomial.rationalLinearFactors targetVar peq.Left
+[<RequireQualifiedAccess>]
+type ScalarDomain = Real | Complex
 
-            //No further rational roots were found; solve rest by formula if quadratic, cubic or quartic
-            let restRoots =
-                match Polynomial.degree targetVar rest with
-                | IsIntegerLiteral 2 ->
-                    let r1, r2 = quadraticSolve targetVar rest
-                    Some([ r1; r2 ], instrs)
-                | IsIntegerLiteral 3 ->
-                    let res = cubicSolveSymbolic (Polynomial.coefficients targetVar rest)
-                    Some([ for r in res -> Complex.toExpression (r.Simplify()) ], noTrace)
-                | IsIntegerLiteral 4 ->
-                    let res = quarticSolve (Polynomial.coefficients targetVar rest)
-                    Some([ for r in res -> Complex.toExpression (Complex.simplify r) ], noTrace)
-                | _ -> None
+[<RequireQualifiedAccess>]
+type UnresolvedReason =
+    | ComplexExponentialFamily
+    | Other of string
+    override this.ToString() =
+        match this with
+        | ComplexExponentialFamily -> "The complex exponential has a periodic family of solutions."
+        | Other reason -> reason
 
-            let toEquations = List.map (fun r -> targetVar <=> r)
+[<RequireQualifiedAccess>]
+type SolveOutcome =
+    | ExactRoot of Expression
+    | ApproximateRoot of Expression
+    | AllValues
+    | Unresolved of Equation * UnresolvedReason
 
-            match linear, restRoots with
-            | [], None -> [ Equation e ], instrs
-            | [], Some(roots, trace) -> toEquations roots, trace
-            | _ ->
-                let formulaRoots = restRoots |> Option.map fst |> Option.defaultValue []
-                toEquations (List.map snd linear @ formulaRoots), instrs
-        else
-            [ Equation e ], instrs
+type SolveBranch =
+    { Conditions: Expression list
+      Outcome: SolveOutcome }
 
+let private branch conditions outcome = { Conditions = conditions; Outcome = outcome }
 
-let solveFor targetVar (eq:Equation) = solveForWithTrace targetVar eq |> fst
+let private hasApproximation =
+    Core.Structure.exists (function Approximation _ -> true | _ -> false)
+
+let rec private invalidScalar expression =
+    match expression with
+        | Undefined | ComplexInfinity | PositiveInfinity | NegativeInfinity -> true
+        | Approximation (Real r) -> not (Double.IsFinite r)
+        | Approximation (Approximation.Complex c) -> not (Double.IsFinite c.Real && Double.IsFinite c.Imaginary)
+        | _ -> MathNet.Symbolics.Structure.fold (fun found child -> found || invalidScalar child) false expression
+
+let private root conditions value =
+    let outcome =
+        if hasApproximation value then SolveOutcome.ApproximateRoot value
+        else SolveOutcome.ExactRoot value
+    branch conditions outcome
+
+let private residual conditions equation reason =
+    branch conditions (SolveOutcome.Unresolved (equation, UnresolvedReason.Other reason))
+
+let private constantEquation conditions left right =
+    let all guards = [branch guards SolveOutcome.AllValues]
+    if left = right then all conditions
+    else
+        match left - right with
+        | Number n -> if n.IsZero then all conditions else []
+        | _ -> all ((left ==. right) :: conditions)
+
+let private polynomialSolutions domain target polynomial =
+    let unresolved p reason = residual [] (Equation(p, 0Q)) reason
+    let coefficients = Polynomial.coefficients target polynomial
+    // A symbolic leading coefficient can vanish. The factor helpers assume fixed degree.
+    let leading = Array.last coefficients
+    match leading with
+    | Number n when not n.IsZero ->
+        let factors, rest = Polynomial.rationalLinearFactors target polynomial
+        let known = factors |> List.map (snd >> root [])
+        let unavailable () = [unresolved rest "The remaining polynomial has no complete supported formula."]
+        let fromFormula approximate values =
+            if List.isEmpty values || List.exists invalidScalar values then unavailable ()
+            else values |> List.map (fun v -> if approximate then branch [] (SolveOutcome.ApproximateRoot v) else root [] v)
+        let remainder =
+            match Polynomial.degree target rest with
+            | IsIntegerLiteral 0 -> constantEquation [] rest 0Q
+            | IsIntegerLiteral 2 ->
+                let c = Polynomial.coefficients target rest
+                let d = c.[1] ** 2 - 4 * c.[2] * c.[0]
+                let roots () = let a,b = quadraticSolve target rest in fromFormula false [a;b]
+                match domain, d with
+                | ScalarDomain.Complex, _ -> roots ()
+                | ScalarDomain.Real, Number n -> if n.IsNegative then [] else roots ()
+                | _ -> [unresolved rest "The sign of the quadratic discriminant is unknown."]
+            | IsIntegerLiteral 3 | IsIntegerLiteral 4 ->
+                let coeffs = Polynomial.coefficients target rest
+                let cubic = coeffs.Length = 4
+                if domain = ScalarDomain.Real then
+                    [unresolved rest "The real roots of the remaining polynomial require certification."]
+                else
+                    let values = if cubic then cubicSolveSymbolic coeffs else quarticSolve coeffs
+                    let expressions = values |> Array.map Complex.toExpression |> Array.toList
+                    fromFormula (not cubic || List.exists hasApproximation expressions) expressions
+            | _ -> unavailable ()
+        known @ remainder
+    | _ -> [unresolved polynomial "The leading coefficient may vanish and change the polynomial degree."]
+
+let solveForCheckedWithTrace domain target (equation: Equation) =
+    let free = MathNet.Symbolics.Structure.freeOf target
+    let initial =
+        if free equation.Left && not (free equation.Right) then equation.Right, equation.Left
+        else equation.Definition
+    let (|Reciprocal|_|) = function
+        | Power (baseValue, AsBigInteger n) when n < 0I -> Some (baseValue, -n)
+        | _ -> None
+    let nonzeroGuard expression guards =
+        match expression with
+        | Number n when not n.IsZero -> guards
+        | _ ->
+            let condition = expression <>. 0Q
+            if List.contains condition guards then guards else condition :: guards
+    // Check the original operands before arithmetic can cancel a denominator.
+    let rec inputGuards guards = function
+        | Reciprocal (b, _) when free b ->
+            inputGuards guards b |> Option.map (nonzeroGuard b)
+        | Product terms | Sum terms -> guardTerms guards terms
+        | Power (b, AsBigInteger n) when n >= 0I -> inputGuards guards b
+        | Function ((Exp | Abs | Sin | Cos), arg) -> inputGuards guards arg
+        | Function (Ln, Number n) when n.IsPositive -> Some guards
+        | Power (Number n, Number p) when n.IsPositive || (not n.IsZero && p.IsInteger) || (n.IsZero && p.IsPositive) -> Some guards
+        | Constant Constant.I | Approximation (Approximation.Complex _) when domain = ScalarDomain.Real -> None
+        | Number _ | Identifier _ | Parameter _ | Constant _ | Approximation _ -> Some guards
+        | _ -> None
+    and guardTerms guards terms =
+        (Some guards, terms) ||> List.fold (fun acc term -> acc |> Option.bind (fun g -> inputGuards g term))
+    let rec isolate afterSplit conditions left right rightDefined instructions operations =
+        let result branches = branches, (instructions, operations, initial)
+        let stop reason = result [residual conditions (Equation(left,right)) reason]
+        let step label op next guards =
+            isolate afterSplit guards next (op right) rightDefined (label :: instructions) (op :: operations)
+        let polynomial () =
+            match inputGuards conditions left with
+            | Some conditions when rightDefined ->
+                let p = Algebraic.expand (left - right)
+                if free p then result (constantEquation conditions p 0Q)
+                elif Polynomial.isPolynomial target p then
+                    let collected = Polynomial.collectTerms target p
+                    if Polynomial.degree target collected = 1Q then
+                        let coeffs = Polynomial.coefficients target collected
+                        let rhs = -coeffs.[0]
+                        let a = coeffs.[1]
+                        match a with
+                        | Number n when not n.IsZero -> result [root conditions (rhs / a)]
+                        | Reciprocal (b, _) when free b && List.contains (b <>. 0Q) conditions ->
+                            result [root conditions (rhs / a)]
+                        | _ ->
+                            let divided = root ((a <>. 0Q) :: conditions) (rhs / a)
+                            result (divided :: constantEquation ((a ==. 0Q) :: conditions) rhs 0Q)
+                    else
+                        polynomialSolutions domain target collected
+                        |> List.map (fun b -> { b with Conditions = conditions @ b.Conditions })
+                        |> result
+                else result [residual conditions (Equation(left,right)) "Several target-dependent terms remain."]
+            | _ -> stop "The equation contains a domain restriction or unsupported operation."
+        match left with
+        | _ when left = target && free right ->
+            if invalidScalar right then stop "The isolated value is undefined."
+            elif rightDefined then result [root conditions right]
+            else stop "The domain of the isolated value is unresolved."
+        | _ when free left && free right && rightDefined ->
+            match inputGuards conditions left with
+            | Some guards -> result (constantEquation guards left right)
+            | None -> stop "The domain of the constant equation is unresolved."
+        | _ when not (free right) -> polynomial ()
+        | Sum terms ->
+            let dependent, constants = List.partition (free >> not) terms
+            match dependent, constants, guardTerms conditions constants with
+            | _ :: _, _ :: _, Some guards ->
+                let c = sum constants
+                step $"subtract {fmt c}" (fun r -> r - c) (sum dependent) guards
+            | _ -> polynomial ()
+        | Product factors ->
+            let dependent, constants = List.partition (free >> not) factors
+            let reciprocals, others =
+                constants |> List.partition (function Reciprocal _ -> true | _ -> false)
+            match reciprocals, dependent, others, guardTerms conditions constants with
+            | _ :: _, _ :: _, _, Some guards ->
+                let multiplier = 1Q / product reciprocals
+                step $"multiply by {fmt multiplier}" (fun r -> r * multiplier) (product (dependent @ others)) guards
+            | [], _ :: _, _ :: _, Some conditions ->
+                let c = product constants
+                match c with
+                | Number n when not n.IsZero -> step $"divide by {fmt c}" (fun r -> r / c) (product dependent) conditions
+                | _ when rightDefined ->
+                    let next = product dependent
+                    let guards = (c <>. 0Q) :: conditions
+                    let nonzero, trace =
+                        if not afterSplit then
+                            isolate true guards next (right / c) rightDefined
+                                ($"divide by {fmt c}" :: instructions) ((fun r -> r / c) :: operations)
+                        else result [residual guards (Equation(next, right / c)) "A further conditional rearrangement is required."]
+                    // Only the steps before the split are common to both branches.
+                    let zero =
+                        constantEquation ((c ==. 0Q) :: conditions) 0Q right
+                        |> List.map (fun b ->
+                            match inputGuards b.Conditions next with
+                            | Some guards -> { b with Conditions = guards }
+                            | None -> residual b.Conditions (Equation(left, right)) "The original denominator must be defined.")
+                    if zero.IsEmpty then nonzero, trace else result (nonzero @ zero)
+                | _ -> polynomial ()
+            | _ -> polynomial ()
+        | Reciprocal (arg, n) when rightDefined ->
+            if right = 0Q then result []
+            else step "take reciprocals" (fun r -> 1Q / r) (arg ** (Expression.FromInteger n)) (nonzeroGuard right conditions)
+        | Function (Exp, arg) when domain = ScalarDomain.Real && rightDefined ->
+            match right with
+            | Number n when not n.IsPositive -> result []
+            | Number _ -> step "take the natural logarithm" ln arg conditions
+            | _ -> step "take the natural logarithm" ln arg ((right >. 0Q) :: conditions)
+        | Function (Exp, _) when domain = ScalarDomain.Complex ->
+            result [branch conditions (SolveOutcome.Unresolved (Equation(left,right), UnresolvedReason.ComplexExponentialFamily))]
+        | Function (Ln, arg) when domain = ScalarDomain.Real && rightDefined ->
+            step "exponentiate" exp arg conditions
+        | Function (fn, _) -> stop $"The complete preimage of {fn} is unresolved in the {domain} domain."
+        | _ -> polynomial ()
+    match target with
+    | Identifier _ when invalidScalar equation.Left || invalidScalar equation.Right ->
+        Result.Error "A scalar equation contains an undefined or nonfinite value."
+    | Identifier _ ->
+        let left, right = initial
+        let guards = inputGuards [] right
+        Result.Ok (isolate false (Option.defaultValue [] guards) left right guards.IsSome [] [])
+    | _ -> Result.Error "The solve target must be a symbol."
+
+let solveForChecked domain target equation =
+    solveForCheckedWithTrace domain target equation |> Result.map fst
+
+let private projectionError detail =
+    invalidOp $"{detail} Use solveForChecked."
+
+let solveForWithTrace target equation =
+    match solveForCheckedWithTrace ScalarDomain.Complex target equation with
+    | Result.Error reason -> invalidArg "equation" reason
+    | Result.Ok (branches, trace) ->
+        let project = function
+            | { Conditions = []; Outcome = SolveOutcome.ExactRoot value }
+            | { Conditions = []; Outcome = SolveOutcome.ApproximateRoot value } -> Equation(target, value)
+            | { Outcome = SolveOutcome.Unresolved (eq, reason) } -> projectionError $"Unresolved: {eq}. {reason}"
+            | { Conditions = _::_ as guards } -> projectionError ("Conditional solution: " + (List.map fmt guards |> String.concat " and ") + ".")
+            | _ -> projectionError "Every value of the target is a solution."
+        List.map project branches, trace
+
+let solveFor target equation = solveForWithTrace target equation |> fst
+
+let reArrangeEquation target equation =
+    match solveFor target equation with
+    | [isolated] -> isolated
+    | _ -> projectionError "Rearrangement requires exactly one root."
 
 let reArrangeInEquality focusVar (e: InEquality) =
     let simplify expr = Expression.simplify expr
@@ -645,21 +759,13 @@ let reArrangeInEquality focusVar (e: InEquality) =
 
         normalized.OfExpr(comparer, focusVar, right)
 
-let invertFunction x expression = 
-    let rec iter instrs opslist e = 
-        let res, ops = reArrangeExprEquation instrs opslist x (e, x)
-        match res with
-        | Identifier(Symbol _) as y, inv when y = x -> inv, ops
-        | _, inv ->
-            let instrs' = $"Is it monomial in {fmt x}?"::"Did not completely reduce. Collecting terms"::[]
-            let monom = Polynomial.collectTerms x e
-
-            if Polynomial.isMonomial x monom then 
-                iter ("Yes"::instrs') [id; id; id] monom
-            else  
-                inv, ("No"::instrs' @ instrs, id::id::id::opslist, (undefined, snd res))
-    iter [] [] expression
-
+let invertFunction x expression =
+    let fresh = FreshVar("inverse")
+    let output = Seq.initInfinite (fun _ -> fresh.next()) |> Seq.find (fun v -> MathNet.Symbolics.Structure.freeOf v expression && v <> x)
+    match solveForWithTrace x (Equation(expression, output)) with
+    | [solution], (instructions, operations, _) ->
+        MathNet.Symbolics.Structure.substitute output x solution.Right, (instructions, operations, (expression, x))
+    | _ -> projectionError "An inverse requires exactly one root."
 
 let getCandidates (vset: Hashset<_>) vars knowns =
     knowns

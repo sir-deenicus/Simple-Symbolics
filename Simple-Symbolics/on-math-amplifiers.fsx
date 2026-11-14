@@ -59,13 +59,13 @@ Deriving Bayes Rule
 
 change of base
 
-[ eqapply (fun x -> b ** x |> Expression.Simplify)
-  eqapply (log a)
-  eqapply Logarithm.powerRule
-  Op Equation.swap
-  Op(Solving.reArrangeEquation z)
-  eqapply (replaceSymbol (log b x) z) ]
-|> equationTrace (log b x <=> z)
+For positive real bases a and b distinct from 1, and positive x, the change-of-base step solves
+z * log_a(b) = log_a(x). The coefficient of z is nonzero under these base assumptions.
+
+Solving.solveForChecked Solving.ScalarDomain.Real z ((z * log a b) <=> log a x)
+
+The checked result retains an unresolved equation when the solver cannot establish the domains
+of the logarithms. On the stated domain, division by log_a(b) gives z = log_a(x) / log_a(b).
 
 How to reverse integrals?
 

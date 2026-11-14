@@ -6,15 +6,25 @@ open Solving
 open Prelude.Common
 open NumberProperties
 open Equations 
+open Utils
 
+/// Rearranges physical formulas assuming their divisors are nonzero.
 let deriveTrivialEqualities eqs =
+    let nonzeroDivisor = function
+        | FunctionN (NotEqual, [_; IsIntegerLiteral 0]) -> true
+        | _ -> false
     //try to solve for all variables in `right`
     let deriveTrivialEqualitiesSingle (left, right) =
         [ yield Equation(left, right)
           for var in Expression.findVariables right do
-              match reArrangeExprEquation [] [] var (right, left) |> fst with
-              | Identifier _ as var, req ->
-                  yield Equation(var, Expression.simplify req)
+              match solveForChecked ScalarDomain.Complex var (Equation(right, left)) with
+              | Result.Ok branches ->
+                  let nondegenerate = branches |> List.filter (fun b ->
+                      b.Conditions |> List.exists (function FunctionN (Equal, [_; IsIntegerLiteral 0]) -> true | _ -> false) |> not)
+                  match nondegenerate with
+                  | [{ Conditions = guards; Outcome = SolveOutcome.ExactRoot value }] when List.forall nonzeroDivisor guards ->
+                      yield Equation(var, value)
+                  | _ -> ()
               | _ -> () ]
 
     let removeRepeats (eqlist : _ list) =

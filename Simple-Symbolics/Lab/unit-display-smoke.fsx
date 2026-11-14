@@ -5,7 +5,7 @@
 // dotnet fsi Lab/unit-display-smoke.fsx
 
 #r "nuget: MathNet.Numerics.FSharp, 5.0.0"
-#r "nuget: MathNet.Symbolic.Ext, 0.49.68"
+#r "nuget: MathNet.Symbolic.Ext, 0.49.71"
 #r "nuget: PeterO.Numbers, 1.8.2"
 #r "nuget: Prelude, 2.0.14"
 #r "nuget: FSharp.Data, 6.4.0"

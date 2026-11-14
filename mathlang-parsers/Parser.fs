@@ -274,7 +274,10 @@ let scaleFactors =
 let scaledNumber: Parser<_, ParseState> =
     let choices = List.map (fun (str, factor) -> stringCIReturn str factor) scaleFactors
 
-    pipe2 simpleNumber (opt (attempt (ws >>. choice choices))) (fun num scaleOpt ->
+    let scaleWord =
+        choice choices .>> opt (anyOf "sS") .>> notFollowedBy (satisfy isLetter)
+
+    pipe2 simpleNumber (opt (attempt (ws >>. scaleWord))) (fun num scaleOpt ->
         match num, scaleOpt with
         | Number n, Some scale -> Number(n * scale)
         | _ -> num)
@@ -284,32 +287,6 @@ let scaledNumber: Parser<_, ParseState> =
 let numberWithUnit =
     pipe2 (scaledNumber .>> ws) (unitExpr .>> notFollowedBy (satisfy isLetter)) (fun num u -> UnitExpr(num, u))
 
-let simpleNumberWithCustomUnit: Parser<_, ParseState> =
-    pipe2
-        (simpleNumber .>> ws)
-        (many1SatisfyL isLetter "custom unit")
-        (fun num unit ->
-            let raw = unit.ToLowerInvariant()
-            let key = depluralize unit
-            let keyLower = key.ToLowerInvariant()
-            let tryScale =
-                scaleFactors
-                |> List.tryPick (fun (label, factor) ->
-                    if label.Equals(raw, StringComparison.OrdinalIgnoreCase)
-                       || label.Equals(keyLower, StringComparison.OrdinalIgnoreCase) then
-                        Some factor
-                    else
-                        None)
-            match tryScale, num with
-            | Some factor, Number n -> preturn (Number(n * factor))
-            | Some _, _ -> preturn num
-            | None, _ ->
-                if knownUnits.ContainsKey key then
-                    preturn (UnitExpr(num, knownUnits[key]))
-                else
-                    addCustomUnit key >>% UnitExpr(num, UnitExpr.BasicUnit(Custom key)))
-    >>= id
- 
 let identifierString: Parser<string, ParseState> =
     many1Satisfy2L isLetter (fun c -> isLetter c || isDigit c || c = '_') "identifier"
 
@@ -457,7 +434,6 @@ let choices: Parser<Expr, ParseState> =
           attempt (parens .>> ws)
           attempt (numberWithUnit .>> ws)
           attempt (numberWithCustomUnit .>> ws)
-          attempt (simpleNumberWithCustomUnit .>> ws)
           attempt (standaloneUnitAsOne .>> ws)
           attempt (variableWithUnit .>> ws)
           attempt (scaledNumber .>> ws)

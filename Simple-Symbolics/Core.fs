@@ -1350,7 +1350,7 @@ module Expression =
                 (List.map simplifyLite
                      (collectNestedSumOrProduct isMinOrMax l)))
         | FunctionN(fn, l) -> FunctionN(fn, List.map simplifyLite l)
-        | Function(fn, f) -> Function(fn, simplifyLite f)
+        | Function(fn, f) -> Operators.apply fn (simplifyLite f)
         | x -> x
 
     /// <summary>
@@ -1398,13 +1398,16 @@ module Expression =
             | Power(a, FunctionN(Log,[b;c])) when a = b -> simplifyLoop c 
             //|a|^2 -> a^2
             | Power(Function(Abs, x), Number n) when n = 2N -> simplifyLoop (x ** 2Q)
+            | Power(Constant Constant.E, Function(Ln,x))
+            | Function(Exp, Function(Ln, x)) -> simplifyLoop x
+            | Power(Constant Constant.E, ExpOfIntegerLog r)
+            | Function(Exp, ExpOfIntegerLog r) -> r
             | Power(x, n) -> Power(simplifyLoop x, simplifyLoop n)
             | Interval(a,b) -> interval (simplifyLoop a) (simplifyLoop b)
             | Function(Function.Cos, Function(Acos, x))
             | Function(Function.Acos, Function(Cos, x)) -> simplifyLoop x
             | Function(Ln, Power(Constant Constant.E, x))
             | Function(Ln, Function(Exp, x)) -> simplifyLoop x
-            | Function(Ln, Number n) -> ln (Number n) 
             | Function(Floor, Number n) -> ofBigInteger (BigRational.floor n)
             | Function(Floor, Approximation (Real r)) -> ofFloat (floorf r)
             | Function(Ceil, Number n) -> ofBigInteger (BigRational.ceil n) 
@@ -1418,11 +1421,9 @@ module Expression =
             | FunctionN(Log, [a;Power(b,x)]) when a = b -> simplifyLoop x 
             | FunctionN(Log, [a;b]) when a = b -> 1Q
             | FunctionN(Log, [b;Number n]) -> ln (Number n) / (ln (simplifyLoop b))
-            | Power(Constant Constant.E, Function(Ln,x))
-            | Function(Exp, Function(Ln, x)) -> simplifyLoop x
             | Function(f,x) when Trigonometry.isTrigonometricFunction f ->
                 Trigonometry.simplifyWithTable (Function(f, (simplifyLoop x)))
-            | Function(f, x) -> Function(f, (simplifyLoop x))
+            | Function(f, x) -> Operators.apply f (simplifyLoop x)
             | IsFunctionExpr(_,_, (IsNumber _ as n)) -> simplifyLoop n
             | IsDerivative(_, IsFunctionExpr(Identifier(Symbol fname),x,e),dx) ->
                 Fn.fxn fname x (diff dx (simplifyLoop e))
@@ -1457,6 +1458,21 @@ module Expression =
             | IntervalF i when i.Infimum = i.Supremum -> ofFloat i.Infimum
             | Interval(a,b) when a = b -> a
             | x -> x
+        // exp(n*ln a) = a^n on the principal branch for an integer n and a finite a. An infinite a keeps
+        // the exponential: exp(3*ln(-infinity)) is +infinity, but (-infinity)^3 is -infinity. A negative n
+        // needs a nonzero number a, because at a = 0 the power is complex infinity and the exponential is
+        // +infinity. |n| stays within the exact-power bound above, so Algebraic.expand never casts a larger
+        // exponent to int.
+        and (|ExpOfIntegerLog|_|) = function
+            | Product [ Number n; Function(Ln, a) ] when n.IsInteger && BigRational.Abs n <= 100_000N ->
+                match simplifyLoop a with
+                | Undefined | PositiveInfinity | NegativeInfinity | ComplexInfinity -> None
+                | Approximation (Real r) when not (Double.IsFinite r) -> None
+                | Approximation (Complex c) when not (Numerics.Complex.IsFinite c) -> None
+                | Number m as a' when m <> 0N -> Some (a' ** Number n)
+                | a' when n > 0N -> Some (a' ** Number n)
+                | _ -> None
+            | _ -> None
         simplifyLoop fx |> Rational.reduce
     
     /// <summary>

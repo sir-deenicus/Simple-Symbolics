@@ -8,6 +8,7 @@
     <Compile Include="ScaleWordTests.fs" />
     <Compile Include="CurrencyRateTests.fs" />
     <Compile Include="UnitEvaluationTests.fs" />
+    <Compile Include="FunctionEvaluationTests.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>
   <ItemGroup>

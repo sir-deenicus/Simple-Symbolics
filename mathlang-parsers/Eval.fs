@@ -117,10 +117,11 @@ let toCompoundUnits (targets: (UnitExpr * Units.Units) list) (x: Units.Units) : 
                 else
                     match Expression.toRational qty, qty with
                     | Some q, _ ->
-                        let whole = BigRational.FromBigInt (BigRational.floor q)
+                        // Truncate toward zero, so every component carries the sign of q.
+                        let whole = BigRational.FromBigInt (if q.IsNegative then -(BigRational.floor (-q)) else BigRational.floor q)
                         Some (Expression.FromRational whole, Expression.FromRational (q - whole))
                     | None, Approximation (Real r) ->
-                        let whole = Math.Floor r
+                        let whole = Math.Truncate r
                         Some (ofFloat whole, ofFloat (r - whole))
                     | None, _ -> None
             match wholeAndFraction with
@@ -168,14 +169,29 @@ type ExpressionChoice =
                 | _ -> targetUnit.AltUnit
 
         let prettifyCompoundUnits (values: (Expression * (UnitExpr * Units.Units)) list) : string =
-            values
-            |> List.filter (fun (qty, _) ->
-                // Drop only components known to be zero; symbolic components stay.
+            let shown =
+                values
+                |> List.filter (fun (qty, _) ->
+                    // Drop only components known to be zero; symbolic components stay.
+                    match qty with
+                    | Expression.Number n -> n <> 0N
+                    | Approximation (Real r) -> abs r > 1e-10
+                    | _ -> true)
+            // One minus in front applies to the whole amount: the first shown component
+            // keeps its sign and the later ones, which share it, print their magnitudes.
+            let negative =
+                match shown with
+                | (Expression.Number n, _) :: _ -> n.IsNegative
+                | (Approximation (Real r), _) :: _ -> r < 0.0
+                | _ -> false
+            let magnitude qty =
                 match qty with
-                | Expression.Number n -> n <> 0N
-                | Approximation (Real r) -> abs r > 1e-10
-                | _ -> true)
-            |> List.map (fun (qty, target) ->
+                | Expression.Number n when n.IsNegative -> Expression.Number(-n)
+                | Approximation (Real r) when r < 0.0 -> Approximation (Real(-r))
+                | _ -> qty
+            shown
+            |> List.mapi (fun i (qty, target) ->
+                let qty = if negative && i > 0 then magnitude qty else qty
                 let qtyStr = 
                     match qty with
                     | Expression.Number n when n.IsInteger ->

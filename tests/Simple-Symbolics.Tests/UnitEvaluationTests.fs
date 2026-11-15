@@ -34,6 +34,23 @@ let private bindingChanges = gen {
     return if descending then List.rev values else values
 }
 
+let private signedMetres = gen {
+    let! sign = Gen.elements [-1; 1]
+    let! numerator = Gen.choose (1, 2000)
+    let! denominator = Gen.choose (1, 50)
+    return rational (sign * numerator) denominator
+}
+
+let private feetAndInches (source: Expr) =
+    let targets = [UnitExpr.BasicUnit UnitTypes.Ft; UnitExpr.Scale(Expression.FromRational(rational 1 12), UnitExpr.BasicUnit UnitTypes.Ft)]
+    evalLive (Env.Create()) (Expr.ForcedCompoundUnitOutput(source, targets)) |> AVal.force
+
+// The whole feet and the inches left over when `metres` (positive) is split, by exact arithmetic.
+let private splitModel (metres: BigRational) =
+    let feet = metres / rational 381 1250
+    let whole = BigRational.FromBigInt (System.Numerics.BigInteger.Divide(feet.Numerator, feet.Denominator))
+    whole, (feet - whole) * rational 12 1
+
 [<Tests>]
 let tests =
     testList "Unit evaluation" [
@@ -68,4 +85,28 @@ let tests =
                             feet * rational 381 1250 + inches * rational 127 5000 = metres
                         | _ -> false
                     | _ -> false)))
+
+        testPropertyWithConfig { FsCheckConfig.defaultConfig with maxTest = 200 }
+            "a negative compound split is the split of the magnitude with one sign in front"
+            (Prop.forAll (Arb.fromGen signedMetres) (fun metres ->
+                let negative = metres < rational 0 1
+                let magnitude = if negative then -metres else metres
+                let wholeFeet, inches = splitModel magnitude
+                let printed value = (feetAndInches (unitValue value UnitTypes.M)).PrettyPrint()
+                match feetAndInches (unitValue metres UnitTypes.M) with
+                | ForcedUnitCompoundExpr [(Expression.Number feet, _); (Expression.Number leftover, _)] ->
+                    let signOf (n: BigRational) = if negative then n <= rational 0 1 else n >= rational 0 1
+                    let minuses (s: string) = s |> Seq.filter ((=) '-') |> Seq.length
+                    feet * rational 381 1250 + leftover * rational 127 5000 = metres
+                    && signOf feet && signOf leftover
+                    && abs feet = wholeFeet && abs leftover = inches
+                    && printed metres = (if negative then "-" else "") + printed magnitude
+                    && minuses (printed metres) = (if negative then 1 else 0)
+                | _ -> false))
+
+        test "the sign goes on the first component that is shown" {
+            let feetOnly value = (feetAndInches (unitValue value UnitTypes.Ft)).PrettyPrint()
+            Expect.equal (feetOnly (rational -1 1)) "-1 ft" "a whole negative foot"
+            Expect.equal (feetOnly (rational -1 2)) "-6 in" "the zero feet are dropped and the inches take the sign"
+        }
     ]

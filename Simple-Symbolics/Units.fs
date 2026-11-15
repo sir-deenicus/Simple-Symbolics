@@ -338,6 +338,12 @@ type Units(q : Expression, u : Expression, ?altUnit, ?dispAltUnit) =
         r.DisplayBasis <- displayBasis
         r
 
+    /// One unit of a display basis, with that basis retained for later arithmetic.
+    static member FromBasis(displayBasis : UnitDisplayBasis) =
+        if not (UnitDisplayBasis.isUsableScale displayBasis.Scale) then
+            invalidArg "displayBasis" "The display basis must have a nonzero finite numeric scale."
+        Units.Create(displayBasis.Scale, displayBasis.Dimension, Some displayBasis)
+
     member __.Quantity = q
     member __.Unit = u
 
@@ -452,6 +458,18 @@ type Units(q : Expression, u : Expression, ?altUnit, ?dispAltUnit) =
         Units
             (Expression.simplify((sqrt x.Quantity) |> rm Exponents.expandRationalPower),
                 Expression.simplify((sqrt x.Unit) |> rm Exponents.expandRationalPower))
+
+    /// Rounds the retained-basis coefficient, or the physical scalar when dimensionless.
+    static member Round(places : int, x : Units) =
+        let basis = if x.Unit = 1Q then None else x.DisplayBasis
+        let coefficient =
+            basis |> Option.map (fun b -> UnitDisplayBasis.coefficient b x.Quantity)
+            |> Option.defaultValue x.Quantity
+        let rounded = Rational.round(coefficient, places)
+        let quantity =
+            basis |> Option.map (fun b -> rounded * b.Scale)
+            |> Option.defaultValue rounded
+        Units.Create(quantity, x.Unit, basis)
 
     static member Pow(a : Units, b : int) =
         Units.Create(a.Quantity ** b, a.Unit ** b, a.DisplayBasis |> Option.map (fun p -> UnitDisplayBasis.pow p b))

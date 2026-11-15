@@ -369,9 +369,8 @@ let builtins =
 
 let isBuiltin name = builtins.ContainsKey name
 
-let applyBuiltin name (args: Expression list) =
+let validateBuiltinArity name n =
     let b = builtins[name]
-    let n = List.length args
 
     if n < b.MinArgs || n > b.MaxArgs then
         let expected =
@@ -381,7 +380,9 @@ let applyBuiltin name (args: Expression list) =
             else sprintf "%d to %d arguments" b.MinArgs b.MaxArgs
         failwithf "%s expects %s, got %d" name expected n
 
-    b.Apply args
+let applyBuiltin name (args: Expression list) =
+    validateBuiltinArity name (List.length args)
+    builtins[name].Apply args
 
 // Every call, built-in or user-defined, is name(arg, ...). Arguments are full expressions.
 let argList : Parser<Expr list, ParseState> =

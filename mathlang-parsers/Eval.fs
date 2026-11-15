@@ -58,22 +58,13 @@ let rec unitExprToUnits =
     | UnitExpr.Divide(u1, u2) -> unitExprToUnits u1 / unitExprToUnits u2
     | UnitExpr.Power(u, n) -> unitExprToUnits u ** n
 
-let rec unitExprToSymbolicUnits =
-    function
-    | UnitExpr.BasicUnit u -> Units.UnitsExpr.Val(basicUnitTypeToUnit u)
-    | UnitExpr.Scale(multiplier, UnitExpr.BasicUnit u) -> Units.UnitsExpr.Val(basicUnitTypeToUnit u * multiplier)
-    | UnitExpr.Scale(multiplier, u) -> Units.UnitsExpr.Mul(Units.UnitsExpr.Const multiplier, unitExprToSymbolicUnits u)
-    | UnitExpr.Multiply(u1, u2) ->
-        let u1' = unitExprToSymbolicUnits u1
-        let u2' = unitExprToSymbolicUnits u2
-        Units.UnitsExpr.Mul(u1', u2')
-    | UnitExpr.Divide(u1, u2) ->
-        let u1' = unitExprToSymbolicUnits u1
-        let u2' = unitExprToSymbolicUnits u2
-        Units.UnitsExpr.Div(u1', u2')
-    | UnitExpr.Power(u, n) ->
-        let u' = unitExprToSymbolicUnits u
-        Units.UnitsExpr.Pow(u', Units.UnitsExpr.Const n)
+/// One parsed unit, before applying a literal's coefficient, retains its complete scale.
+let private unitLiteralValue unit =
+    unitExprToUnits unit
+    |> Units.Units.BasisOfOne
+    |> Option.map Units.Units.FromBasis
+    |> Option.defaultWith (fun () ->
+        failwith "unit literal: the unit must have a nonzero finite numeric scale")
 
 let unitTypesToPhysicsUnits =
     function
@@ -354,18 +345,32 @@ let rec evalUnitExpr (scope: Scope) =
     let evalUnitExpr e = evalUnitExpr scope e
     function
     | Number n -> Units.UnitsExpr.Const n
-    | UnitExpr(Number(Expression.Number _ as n), unit) -> Units.UnitsExpr.Val(n * unitExprToUnits unit)
-    | UnitExpr(expr, unit) -> Units.UnitsExpr.Mul(evalUnitExpr expr, unitExprToSymbolicUnits unit)
+    | UnitExpr(Number(Expression.Number _ as n), unit) -> Units.UnitsExpr.Val(n * unitLiteralValue unit)
+    | UnitExpr(expr, unit) -> Units.UnitsExpr.Mul(evalUnitExpr expr, Units.UnitsExpr.Val(unitLiteralValue unit))
     | Add(a, b) -> Units.UnitsExpr.Add(evalUnitExpr a, evalUnitExpr b)
     | Subtract(a, b) -> Units.UnitsExpr.Add(evalUnitExpr a, -evalUnitExpr b)
     | Multiply(a, b) -> Units.UnitsExpr.Mul(evalUnitExpr a, evalUnitExpr b)
     | Divide(a, b) -> Units.UnitsExpr.Div(evalUnitExpr a, evalUnitExpr b)
     | Power(a, b) -> Units.UnitsExpr.Pow(evalUnitExpr a, evalUnitExpr b)
     | Variable(Identifier(Symbol s)) when (scope.Var s).IsSome -> evalUnitExpr (scope.Var s).Value
-    | Variable(Identifier(Symbol s)) when knownUnits.ContainsKey s -> unitExprToSymbolicUnits knownUnits.[s]
+    | Variable(Identifier(Symbol s)) when knownUnits.ContainsKey s -> Units.UnitsExpr.Val(unitLiteralValue knownUnits.[s])
     | Variable(Identifier(Symbol s)) when scope.IsCustomUnit s -> Units.UnitsExpr.Val(Units.Units(s))
     | Variable(Identifier(Symbol s)) -> Units.UnitsExpr.Var s
     | Variable v -> Units.UnitsExpr.Const v
+    | FunctionCall(name, args) ->
+        validateBuiltinArity name (List.length args)
+        let values = args |> List.map (evalUnitExpr >> evalUnitValue)
+        match name.ToLowerInvariant(), values with
+        | "round", [ value ] -> Units.UnitsExpr.Val(Units.Units.Round(0, value))
+        | "round", [ value; precision ] ->
+            match precision.Unit, Expression.simplify precision.Quantity with
+            | dimension, Expression.Number n when dimension = 1Q && n.IsInteger && n >= 0N && n <= 15N ->
+                Units.UnitsExpr.Val(Units.Units.Round(int n.Numerator, value))
+            | _ -> failwith "round: the precision must be a dimensionless integer from 0 to 15"
+        | "sqrt", [ value ] when value.Unit <> 1Q -> Units.UnitsExpr.Val(Units.Units.Sqrt value)
+        | _, values when values |> List.forall (fun value -> value.Unit = 1Q) ->
+            values |> List.map (fun value -> value.Quantity) |> applyBuiltin name |> Units.UnitsExpr.Const
+        | _ -> failwithf "%s: unit-bearing arguments are not supported" name
     | UserFunctionCall(name, args) ->
         match scope.Fun name with
         | Some(ps, body) ->

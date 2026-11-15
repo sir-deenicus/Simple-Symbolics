@@ -1483,6 +1483,41 @@ module Expression =
     let simplify e = simplifyaux false true e
     
     /// <summary>
+    /// Gives each polynomial in the base of a negative power one spelling.
+    /// </summary>
+    /// <remarks>
+    /// The bases of powers with a negative Number exponent are grouped by expanded form
+    /// (<see cref="Algebraic.expand"/>). The representative of a group is the narrowest of the
+    /// group's spellings and the expansion, and a tie goes to the expansion. Every other spelling in
+    /// the group is replaced by the representative at every occurrence. A base with a number as the
+    /// expansion therefore becomes the number. The replacement continues into the children of the
+    /// representative and terminates, because no representative is a replaced spelling.
+    /// </remarks>
+    let private unifyNegativePowerBases e =
+        let representatives =
+            e
+            |> Structure.collectAllDistinct (function
+                | Power (b, Number n) when n.IsNegative -> Some b
+                | _ -> None)
+            |> List.groupBy Algebraic.expand
+            |> List.collect (fun (expansion, spellings) ->
+                let representative = List.minBy Structure.width (expansion :: spellings)
+                [ for s in spellings do if s <> representative then s, representative ])
+            |> dict
+        // Structure.map rebuilds FunctionN through Operators.applyN, which throws for functions
+        // without a smart constructor, such as max, so FunctionN nodes are rebuilt directly.
+        // The direct rebuild also keeps a FunctionN node as the simplifier left the node, so
+        // (x = x) stays x = x; that reason holds after applyN is corrected in MathNet.Symbolic.Ext.
+        let rec unify x =
+            match representatives.TryGetValue x with
+            | true, representative -> descend representative
+            | false, _ -> descend x
+        and descend = function
+            | FunctionN (fn, xs) -> FunctionN (fn, List.map unify xs)
+            | x -> Structure.map unify x
+        if representatives.Count = 0 then e else unify e
+
+    /// <summary>
     /// Performs a full simplification pass including seal removal, rationalization, and algebraic expansion.
     /// </summary>
     /// <remarks>
@@ -1490,6 +1525,7 @@ module Expression =
     /// <list type="number">
     /// <item><description><see cref="simplifyLite"/> — lightweight structural clean-up</description></item>
     /// <item><description>Two passes of <see cref="simplifyaux"/> with seal removal and sqrt simplification enabled</description></item>
+    /// <item><description><see cref="unifyNegativePowerBases"/> — one spelling per polynomial in a denominator</description></item>
     /// <item><description><see cref="Rational.rationalize"/> — rational number normalization</description></item>
     /// <item><description><see cref="Algebraic.expand"/> — expands products of sums</description></item>
     /// </list>
@@ -1500,6 +1536,7 @@ module Expression =
         e
         |> simplifyLite
         |> repeat 2 (simplifyaux true true)
+        |> unifyNegativePowerBases
         |> Rational.rationalize
         |> Algebraic.expand
 

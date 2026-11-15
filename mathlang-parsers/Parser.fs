@@ -458,7 +458,21 @@ let mulOp: Parser<_, ParseState> = ws >>. str_ws "*" >>% Multiply
 let divOp: Parser<_, ParseState> = ws >>. str_ws "/" >>% Divide
 let powOp: Parser<_, ParseState> = pstring "^" >>% Power
 
+// A numeric coefficient binds less tightly than pi's exponent: 2 pi^2 = 2 * (pi^2).
+let private numberTimesPi =
+    pipe2 (scaledNumber .>> ws) (pstring "pi" .>> notFollowedBy (satisfy (fun c -> isLetter c || isDigit c || c = '_')) .>> ws) (fun n _ -> n)
+    >>= fun number ->
+        getUserState >>= fun state ->
+            if Set.contains "pi" state.CustomUnits then fail "pi is a custom unit"
+            else
+                pipe2 (opt (powOp >>. powchoices)) (opt (attempt unitExpr)) (fun exponent unit ->
+                    let pi = Variable(Expression.Symbol "pi")
+                    let value = match exponent with Some e -> Power(pi, e) | None -> pi
+                    let value = match unit with Some u -> UnitExpr(value, u) | None -> value
+                    Multiply(number, value)) .>> ws
+
 let term =
+    attempt numberTimesPi <|>
     pipe2 choices (opt (powOp >>. powchoices)) (fun baseexpr exp ->
         match exp with
         | Some e -> Power(baseexpr, e)

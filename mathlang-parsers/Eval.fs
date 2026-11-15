@@ -453,6 +453,7 @@ let evalExpr (scope: Scope) e =
     eval e
 
 let rec evalStatement (scope: Scope) =
+    let evalWithScope = evalStatement
     let evalStatement e = evalStatement scope e
     let evalExpr = evalExpr scope
     let evalUnitExpr e = evalUnitExpr scope e
@@ -494,15 +495,16 @@ let rec evalStatement (scope: Scope) =
         match evalExpr l, evalExpr r with
         | Some l', Some r' -> EquationExpression(Equations.Equation(l', r'))
         | _ -> String "Error evaluating equation."
-    | SolveFor(domain, t, Equation(eql, eqr)) ->
-        match (evalExpr t, evalExpr eql, evalExpr eqr) with
-        | Some t, Some l, Some r ->
-            let equation = Equations.Equation(l, r)
-            match Solving.solveForChecked domain t equation with
-            | Result.Ok branches -> SolveResultExpression(domain, t, equation, branches)
+    | SolveFor(domain, Variable(Identifier(Symbol name) as target), Equation(eql, eqr)) ->
+        let symbolicScope =
+            { scope with Var = fun s -> if s = name then None else scope.Var s }
+        match evalWithScope symbolicScope (Equation(eql, eqr)) with
+        | EquationExpression equation ->
+            match Solving.solveForChecked domain target equation with
+            | Result.Ok branches -> SolveResultExpression(domain, target, equation, branches)
             | Result.Error message -> EvaluationError message
         | _ -> EvaluationError "Solving requires a scalar target and a scalar equation."
-    | SolveFor _ -> EvaluationError "Solving requires an equation."
+    | SolveFor _ -> EvaluationError "Solving requires a symbolic target and an equation."
     | e ->
         match evalExpr e with
         | Some e -> PureExpression e

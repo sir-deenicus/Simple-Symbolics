@@ -114,7 +114,10 @@ type Env private (vars: cmap<string, Expr>, funs: cmap<string, string list * Exp
             let v = make key
             table.[key] <- v
             v
-    static member Create() = Env(cmap (), cmap (), cset ())
+    static member Create() =
+        let env = Env(cmap (), cmap (), cset ())
+        env.Assign("pi", Number MathNet.Symbolics.Utils.Constants.pi)
+        env
 
     member _.Var(name: string) : aval<Expr option> = cached varLookups name (fun k -> AMap.tryFind k vars)
     member _.Fun(name: string) : aval<(string list * Expr) option> =

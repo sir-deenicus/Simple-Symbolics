@@ -4,6 +4,7 @@
     <TargetFramework>net8.0</TargetFramework>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="PiBindingTests.fs" />
     <Compile Include="SolverTests.fs" />
     <Compile Include="ScaleWordTests.fs" />
     <Compile Include="CurrencyRateTests.fs" />

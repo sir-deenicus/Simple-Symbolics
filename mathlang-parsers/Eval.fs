@@ -86,6 +86,7 @@ let currencyCodeToSymbol = function
     | "usd" -> "$"
     | "eur" -> "€"
     | "gbp" -> "£"
+    | "cny" -> "CN¥"
     | "jpy" -> "¥"
     | "ngn" -> "₦"
     | code -> code 

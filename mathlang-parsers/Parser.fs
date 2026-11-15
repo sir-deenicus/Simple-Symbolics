@@ -125,6 +125,7 @@ let basicScaledUnit =
       "ngn", currencyDefinition usdExchangeRates "NGN"
       "gbp", currencyDefinition usdExchangeRates "GBP"
       "eur", currencyDefinition usdExchangeRates "EUR"
+      "cny", currencyDefinition usdExchangeRates "CNY"
       "jpy", currencyDefinition usdExchangeRates "JPY"
       "mm", (1 / 1000Q, M) ] 
 

@@ -107,24 +107,19 @@ let scaledUnitLookUp =
 
 scaledUnitLookUp.MergeWith(konst, unitStringsLookUp)
      
+let conversionCount (target: Units.Units) (source: Units.Units) =
+    match Units.toUnitQuantity target source with
+    | Some count -> count
+    | None -> failwithf "Cannot convert %O to %O" source.Unit target.Unit
+
 /// Splits x across the target units in order. Each unit except the last takes the whole number
 /// of that unit that fits, and the remainder passes on. The last unit takes the whole remaining
 /// quantity, and so does a unit whose count cannot be floored, such as a symbolic count.
-let toCompoundUnits (targetUnitExprs: UnitExpr list) (x: Units.Units) : (Expression * string) list =
+let toCompoundUnits (targets: (UnitExpr * Units.Units) list) (x: Units.Units) : (Expression * (UnitExpr * Units.Units)) list =
     let rec iterate x converted = function
         | [] -> List.rev converted
-        | unitExpr:UnitExpr::rest ->
-            let targetUnit : Units.Units = unitExprToUnits (unitExpr.Simplify()) 
-            let label = 
-                match scaledUnitLookUp.TryGetValue(unitExpr.Simplify()) with
-                | true, lbl -> lbl
-                | false, _ -> 
-                    // Fallback: use the UnitExpr's string representation
-                    match unitExpr with
-                    | UnitExpr.BasicUnit ut -> ut.ToString()
-                    | UnitExpr.Scale(_, UnitExpr.BasicUnit ut) -> ut.ToString()
-                    | _ -> targetUnit.AltUnit
-            let qty = Units.tounits targetUnit x
+        | ((_, targetUnit) as target)::rest ->
+            let qty = conversionCount targetUnit x
             let wholeAndFraction =
                 if List.isEmpty rest then None
                 else
@@ -137,13 +132,13 @@ let toCompoundUnits (targetUnitExprs: UnitExpr list) (x: Units.Units) : (Express
                         Some (ofFloat whole, ofFloat (r - whole))
                     | None, _ -> None
             match wholeAndFraction with
-            | Some (whole, fraction) -> iterate (fraction * targetUnit) ((whole, label)::converted) rest
-            | None -> List.rev ((qty, label)::converted)
+            | Some (whole, fraction) -> iterate (fraction * targetUnit) ((whole, target)::converted) rest
+            | None -> List.rev ((qty, target)::converted)
 
-    iterate x [] targetUnitExprs
+    iterate x [] targets
 
-/// Replaces unbound unit variables with dimensionless symbols, so `a kg` can be printed.
-/// Only used for display: evaluated results keep their Var nodes for solving.
+/// Replaces unbound unit variables with dimensionless symbols before preparing a calculator result.
+/// The source evaluator keeps Var nodes for solving.
 let rec freeVarsAsSymbols =
     function
     | Units.UnitsExpr.Var v -> Units.UnitsExpr.Const(Expression.Symbol v)
@@ -155,13 +150,13 @@ let rec freeVarsAsSymbols =
     | Units.UnitsExpr.ForcedUnit(a, u) -> Units.UnitsExpr.ForcedUnit(freeVarsAsSymbols a, u)
     | e -> e
 
-let evalForDisplay u = Units.UnitsExpr.eval [] (freeVarsAsSymbols u)
+let evalUnitValue u = Units.UnitsExpr.eval [] (freeVarsAsSymbols u)
 
 type ExpressionChoice =
     | NoExpression
-    | UnitExpression of Units.UnitsExpr
-    | ForcedUnitExpression of Units.UnitsExpr * UnitExpr
-    | ForcedUnitCompoundExpr of Units.UnitsExpr * UnitExpr list
+    | UnitExpression of Units.Units
+    | ForcedUnitExpression of Expression * UnitExpr * Units.Units
+    | ForcedUnitCompoundExpr of (Expression * (UnitExpr * Units.Units)) list
     | PureExpression of MathNet.Symbolics.Expression
     | EquationExpression of Equations.Equation
     | EquationListExpression of Equations.Equation list
@@ -170,7 +165,17 @@ type ExpressionChoice =
     | EvaluationError of string
 
     member this.PrettyPrint() =
-        let prettifyCompoundUnits (values: (Expression * string) list) : string =
+        let compoundUnitLabel (unitExpr: UnitExpr, targetUnit: Units.Units) =
+            match scaledUnitLookUp.TryGetValue(unitExpr.Simplify()) with
+            | true, lbl -> lbl
+            | false, _ ->
+                // Fallback: use the UnitExpr's string representation
+                match unitExpr with
+                | UnitExpr.BasicUnit ut -> ut.ToString()
+                | UnitExpr.Scale(_, UnitExpr.BasicUnit ut) -> ut.ToString()
+                | _ -> targetUnit.AltUnit
+
+        let prettifyCompoundUnits (values: (Expression * (UnitExpr * Units.Units)) list) : string =
             values
             |> List.filter (fun (qty, _) ->
                 // Drop only components known to be zero; symbolic components stay.
@@ -178,7 +183,7 @@ type ExpressionChoice =
                 | Expression.Number n -> n <> 0N
                 | Approximation (Real r) -> abs r > 1e-10
                 | _ -> true)
-            |> List.map (fun (qty, unitStr) ->
+            |> List.map (fun (qty, target) ->
                 let qtyStr = 
                     match qty with
                     | Expression.Number n when n.IsInteger ->
@@ -187,7 +192,7 @@ type ExpressionChoice =
                     | Expression.Number _ -> fmt (Rational.round(qty, 3))
                     | Approximation (Real r) -> r.ToString("0.###", Globalization.CultureInfo.InvariantCulture)
                     | _ -> fmt qty
-                sprintf "%s %s" qtyStr unitStr)
+                sprintf "%s %s" qtyStr (compoundUnitLabel target))
             |> String.concat ", "
             
         let prettifyUnits (u: Units.Units) =
@@ -210,7 +215,7 @@ type ExpressionChoice =
 
         match this with
         | NoExpression -> ""
-        | UnitExpression u -> evalForDisplay u |> Units.simplifyUnitDesc
+        | UnitExpression u -> Units.simplifyUnitDesc u
         | EquationListExpression [eq]
         | EquationExpression eq -> $"{eq.ToString()}"
         | EquationListExpression eql -> 
@@ -235,25 +240,21 @@ type ExpressionChoice =
                 | conditions -> answer + " when " + (conditions |> List.map fmt |> String.concat " and ")
             branches |> List.map describe |> String.concat "\n"
 
-        | ForcedUnitCompoundExpr(unitexpr, tounitexprs) -> 
-            let e = evalForDisplay unitexpr 
-            let results = toCompoundUnits tounitexprs e   
+        | ForcedUnitCompoundExpr results ->
             // Format as "X unit1, Y unit2, Z unit3" 
             let formatted = prettifyCompoundUnits results  
             if formatted = "" then "0"
             else formatted
-        | ForcedUnitExpression(unitexpr, tounitexpr) ->
-            let e = evalForDisplay unitexpr
-            let asUnit = unitExprToUnits (tounitexpr.Simplify()) 
-            match Units.toUnitQuantity asUnit e, tounitexpr with
-            | Some q, UnitExpr.BasicUnit USD ->
+        | ForcedUnitExpression(q, tounitexpr, asUnit) ->
+            match tounitexpr with
+            | UnitExpr.BasicUnit USD ->
                 let qf = Expression.forceToFloat q
                 let qfstr =  
                     if absf qf <= 0.01 then Prelude.Math.significantFiguresStr 2 qf 
                     else qf.ToString("N2", Globalization.CultureInfo.InvariantCulture)
                 "$" + qfstr 
-            | Some q, UnitExpr.BasicUnit u -> $"{fmt q} {u} ({unitTypesToPhysicsUnits (UnitExpr.BasicUnit u)})"
-            | Some q, (UnitExpr.Scale(_, UnitExpr.BasicUnit USD) as currscale) -> 
+            | UnitExpr.BasicUnit u -> $"{fmt q} {u} ({unitTypesToPhysicsUnits (UnitExpr.BasicUnit u)})"
+            | UnitExpr.Scale(_, UnitExpr.BasicUnit USD) as currscale ->
                 let qfstr = 
                     let qf = Expression.forceToFloat q 
                     if absf qf <= 0.01 then Prelude.Math.significantFiguresStr 2 qf 
@@ -263,16 +264,15 @@ type ExpressionChoice =
                     | true, lbl -> lbl
                     | false, _ -> "usd" 
                 $"""{currencyCodeToSymbol currlbl}{qfstr}"""
-            | Some q, UnitExpr.Scale(n, UnitExpr.BasicUnit u) when n = 1 / 100Q ->
+            | UnitExpr.Scale(n, UnitExpr.BasicUnit u) when n = 1 / 100Q ->
                 $"{fmt q} c{u} ({basicUnitToPhysicsTerm u})"
-            | Some q, UnitExpr.Scale(n, UnitExpr.BasicUnit u) when n = 1000Q ->
+            | UnitExpr.Scale(n, UnitExpr.BasicUnit u) when n = 1000Q ->
                 $"{fmt q} k{u} ({basicUnitToPhysicsTerm u})"
-            | Some q, UnitExpr.Scale(n, UnitExpr.BasicUnit u) when n = 1 / 1000Q ->
+            | UnitExpr.Scale(n, UnitExpr.BasicUnit u) when n = 1 / 1000Q ->
                 $"{fmt q} m{u} ({basicUnitToPhysicsTerm u})"
-            | Some q, UnitExpr.Scale(n, UnitExpr.BasicUnit Ft) when n = 1 / 12Q -> $"{fmt q} in (length)"
-            | Some q, _ -> 
+            | UnitExpr.Scale(n, UnitExpr.BasicUnit Ft) when n = 1 / 12Q -> $"{fmt q} in (length)"
+            | _ ->
                 $"{fmt (Rational.simplifyNumbers 4 q)} {prettifyUnits asUnit}"
-            | _ -> "invalid unit conversion"
         | PureExpression e -> fmt e
         | String s | EvaluationError s -> s
 
@@ -439,11 +439,13 @@ let rec evalStatement (scope: Scope) =
 
     | DefineUnit _ -> NoExpression
     | ForcedUnitOutput(e, u) ->
-        unitExprToUnits (u.Simplify()) |> ignore
-        ForcedUnitExpression(evalUnitExpr e, u)
+        let target = unitExprToUnits (u.Simplify())
+        let value = evalUnitExpr e |> evalUnitValue
+        ForcedUnitExpression(conversionCount target value, u, target)
     | ForcedCompoundUnitOutput(e, us) ->
-        us |> List.iter (fun u -> unitExprToUnits (u.Simplify()) |> ignore)
-        ForcedUnitCompoundExpr(evalUnitExpr e, us)
+        let targets = us |> List.map (fun u -> u, unitExprToUnits (u.Simplify()))
+        let value = evalUnitExpr e |> evalUnitValue
+        ForcedUnitCompoundExpr(toCompoundUnits targets value)
     | FormatFloat _ as e ->
         match evalExpr e with
         | Some v -> PureExpression v
@@ -470,7 +472,7 @@ let rec evalStatement (scope: Scope) =
     | e ->
         match evalExpr e with
         | Some e -> PureExpression e
-        | None -> UnitExpression(evalUnitExpr e)
+        | None -> UnitExpression(evalUnitExpr e |> evalUnitValue)
 
 /// Lookups for one computation. Reading the maps through the token registers them as
 /// dependencies of the adaptive value being computed, so it re-runs when they change.

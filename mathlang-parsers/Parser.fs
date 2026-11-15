@@ -110,7 +110,7 @@ let unitStringsLookUp =
 let basicScaledUnit =
     [ "bytes", (8Q, Bits)
       "byte", (8Q, Bits)
-      "oz", (0.0625, LB)
+      "oz", (Units.oz.Quantity / Units.lb.Quantity, LB)
       "inches", (1 / 12Q, Ft)
       "in", (1 / 12Q, Ft)
       "minutes", (60Q, S)

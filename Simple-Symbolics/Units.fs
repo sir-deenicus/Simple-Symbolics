@@ -581,7 +581,7 @@ let K = Units(1Q, symbol "K", "K")
 let gram = Units(1Q, Operators.symbol "g", "g")
 let kg = kilo * gram |> setAlt "kg"
 
-let lb = 0.45359237 * kg |> setAlt "lb"
+let lb = 45359237Q / 100000000Q * kg |> setAlt "lb" // exactly 0.45359237 kg
 let ounces = 1/16Q * lb |> setAlt "oz"
 let oz = ounces
 let ton = 1000 * kg |> setAlt "metric ton"
@@ -590,12 +590,16 @@ let meter = Units(1Q, Operators.symbol "meters", "meter")
 let km = kilo * meter |> setAlt "km"
 let cm = centi * meter |> setAlt "cm"
 let ft = 381Q / 1250Q * meter |> setAlt "ft" // exactly 0.3048 m
-let mile = 1.609344 * km |> setAlt "mile" 
+let mile = 5280 * ft |> setAlt "mile" // exactly 1609.344 m
 let yard = 3 * ft |> setAlt "yards"
 let inches = 1Q/12Q * ft |> setAlt "inches"
-let au =  150Q * mega * km |> setAlt "AU"
-let parsec =  206265 * au |> setAlt "parsec"
-let ly = 9.4607 * peta * meter |> setAlt "light year"
+// IAU 2012: exactly 149597870700 m.
+let au = 149597870700Q * meter |> setAlt "AU"
+// IAU 2015: 648000/pi au. The ratio is irrational, so it is one float.
+let parsec = 648000.0 / System.Math.PI * au |> setAlt "parsec"
+// IAU: the speed of light times the Julian year (365.25 days),
+// 299792458 m/s * 31557600 s, exactly.
+let ly = 9460730472580800Q * meter |> setAlt "light year"
 let mm = milli * meter |> setAlt "mm"
 
 let liter = 1000 * cm ** 3 |> setAlt "L"
@@ -627,17 +631,17 @@ let N = kg * meter / sec ** 2 |> setAlt "N"
 
 let J = kg * meter ** 2 * sec ** -2 |> setAlt "J"
 let kJ = (J * 1000Q) |> setAlt "kJ"
-let calorie = 4.184 * J |> setAlt "calorie"
+let calorie = 523Q / 125Q * J |> setAlt "calorie" // thermochemical, exactly 4.184 J
 let food_calorie = kilo * calorie |> setAlt "food calorie"
 let btu = 1055.06 * J  |> setAlt "btu"
-let eV = 1.602176634e-19 * J |> setAlt "eV"
+let eV = 1602176634Q / 10Q ** 28 * J |> setAlt "eV" // exactly 1.602176634e-19 J (SI 2019)
 
 let W = (J / sec) |> setAlt "W"
 let watts = W |> setAlt "W"
 let kW = (W * 1000Q) |> setAlt "kW"
 
 let kWh = (kW * hr) |> setAlt "kWh"
-let kgoe = 11.63 * kWh |> setAlt "kg of oil equivalent"
+let kgoe = 1163Q / 100Q * kWh |> setAlt "kg of oil equivalent" // 41.868 MJ by convention
 let mtoe = billion * kgoe |> setAlt "megaton of oil equivalent"
 
 let amps = Units(1Q, Operators.symbol "Amps", "Amps")
@@ -984,19 +988,19 @@ module Physics =
     type Acceleration = Units
     type Information = Units  
 
-    let planck = Expression.fromFloat64 6.62607004e-34 * J * sec 
+    let planck = Expression.fromFloat64 6.62607015e-34 * J * sec
     let hbar = planck / (2 * Constants.pi)
     let speed_of_light = 299_792_458 * meter / sec
     let G = Expression.fromFloat64 6.674e-11 * meter ** 3 * kg ** -1 * sec ** -2
      
-    /// The stefan boltzman constant is a physical constant relating the temperature of a black body to the energy radiated per unit surface area per unit time. It is the Stefan-Boltzmann constant σ = 2π^5k^4/(15c^2h^3) = 5.670367e-8 W m^-2 K^-4.
+    /// The stefan boltzman constant is a physical constant relating the temperature of a black body to the energy radiated per unit surface area per unit time. It is the Stefan-Boltzmann constant σ = 2π^5k^4/(15c^2h^3) = 5.670374419e-8 W m^-2 K^-4.
     let stefan_boltzman =
-        Expression.fromFloat64 5.670367e-8 * W * meter ** -2 * K ** -4
+        Expression.fromFloat64 5.670374419e-8 * W * meter ** -2 * K ** -4
  
     /// The Boltzmann constant is a physical constant relating energy at the individual particle level with temperature. It is the gas constant R divided by the Avogadro constant and has the same units as entropy.   
-    let boltzman_constant = Expression.fromFloat64 1.38064852e-23 * J / K
+    let boltzman_constant = Expression.fromFloat64 1.380649e-23 * J / K
  
-    let lightyear = speed_of_light * year
+    let lightyear = ly
     let lightsecond = speed_of_light * sec
     let earth_radius = 6371 * km
     let earth_mass = 5.972 * 10Q**24 * kg 

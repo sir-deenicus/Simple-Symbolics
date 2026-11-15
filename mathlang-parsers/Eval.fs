@@ -246,24 +246,22 @@ type ExpressionChoice =
             if formatted = "" then "0"
             else formatted
         | ForcedUnitExpression(q, tounitexpr, asUnit) ->
-            match tounitexpr with
-            | UnitExpr.BasicUnit USD ->
+            let formatCurrency symbol =
                 let qf = Expression.forceToFloat q
-                let qfstr =  
-                    if absf qf <= 0.01 then Prelude.Math.significantFiguresStr 2 qf 
-                    else qf.ToString("N2", Globalization.CultureInfo.InvariantCulture)
-                "$" + qfstr 
+                let magnitude = absf qf
+                let amount =
+                    if magnitude <= 0.01 then Prelude.Math.significantFiguresStr 2 magnitude
+                    else magnitude.ToString("N2", Globalization.CultureInfo.InvariantCulture)
+                (if qf < 0.0 then "-" else "") + symbol + amount
+            match tounitexpr with
+            | UnitExpr.BasicUnit USD -> formatCurrency "$"
             | UnitExpr.BasicUnit u -> $"{fmt q} {u} ({unitTypesToPhysicsUnits (UnitExpr.BasicUnit u)})"
             | UnitExpr.Scale(_, UnitExpr.BasicUnit USD) as currscale ->
-                let qfstr = 
-                    let qf = Expression.forceToFloat q 
-                    if absf qf <= 0.01 then Prelude.Math.significantFiguresStr 2 qf 
-                    else qf.ToString("N2", Globalization.CultureInfo.InvariantCulture)
                 let currlbl = 
                     match scaledUnitLookUp.TryGetValue currscale with
                     | true, lbl -> lbl
                     | false, _ -> "usd" 
-                $"""{currencyCodeToSymbol currlbl}{qfstr}"""
+                formatCurrency (currencyCodeToSymbol currlbl)
             | UnitExpr.Scale(n, UnitExpr.BasicUnit u) when n = 1 / 100Q ->
                 $"{fmt q} c{u} ({basicUnitToPhysicsTerm u})"
             | UnitExpr.Scale(n, UnitExpr.BasicUnit u) when n = 1000Q ->

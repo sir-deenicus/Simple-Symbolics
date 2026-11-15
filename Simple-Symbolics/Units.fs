@@ -792,8 +792,17 @@ let simplifyUnitDescAux suppressDesc numsimplify (u : Units) =
         
     if u.Unit = usd.Unit then 
         let amount = tounits usd u   
-        let stramnt = fmtString 2 amount
-        let r = dollar() + stramnt + if suppressDesc then "" else " (Currency)" 
+        let negative =
+            match Expression.simplify amount with
+            | Number n -> n.IsNegative
+            | Approximation (Real n) -> n < 0.0
+            | _ -> false
+        let formatted =
+            if negative then
+                let symbol = if expressionFormat = InfixFormat then "-$" else " -\\$"
+                symbol + fmtString 2 (-amount)
+            else dollar() + fmtString 2 amount
+        let r = formatted + if suppressDesc then "" else " (Currency)"
         r.Replace(" ", space())
     else
         let registered =

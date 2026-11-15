@@ -33,22 +33,6 @@ let getUsdExchangeRates () : Dictionary<string, float> =
         eprintfn "An error occurred: %s" ex.Message
         new Dictionary<string, float>()
 
-let depluralize (s: string) : string =
-    // Basic canonicalization: widgets -> widget, meters -> meter, bytes -> byte, parties -> party
-    if String.IsNullOrWhiteSpace s then s
-    else
-        let lower = s.ToLowerInvariant()
-        if lower.EndsWith("ies") && s.Length > 3 then
-            // parties -> party
-            s.Substring(0, s.Length - 3) + "y"
-        elif lower.EndsWith("ses") && s.Length > 3 then
-            // sometimes words ending in "ses" should drop only the final 's'; keep conservative
-            s.Substring(0, s.Length - 1)
-        elif lower.EndsWith("s") && s.Length > 1 then
-            // generic plural -> drop final 's'
-            s.Substring(0, s.Length - 1)
-        else s
-
 let addCustomUnit key : Parser<unit, ParseState> =
     updateUserState (fun st -> { st with CustomUnits = Set.add key st.CustomUnits })
 
@@ -131,15 +115,32 @@ let basicScaledUnit =
 
 let allUnits =
     let postfix =
-        [ for (s, u) in unitStrings -> depluralize s, UnitExpr.BasicUnit u
-          for (s, (e, ut)) in basicScaledUnit -> depluralize s, UnitExpr.Scale(e, UnitExpr.BasicUnit ut) ]
+        [ for (s, u) in unitStrings -> s, UnitExpr.BasicUnit u
+          for (s, (e, ut)) in basicScaledUnit -> s, UnitExpr.Scale(e, UnitExpr.BasicUnit ut) ]
 
     [ yield! postfix
       for (s, u) in postfix do
           for (prefix, num) in unitPrefixes do
-              yield prefix + depluralize s, UnitExpr.Scale(num, u).Simplify() ]
+              yield prefix + s, UnitExpr.Scale(num, u).Simplify() ]
 
 let knownUnits = Dict.ofSeq allUnits
+
+// Inflected forms are candidates for existing units, never keys for new units.
+let private resolveUnitName (customUnits: Set<string>) (name: string) =
+    let tryExisting allowSingleLetterBuiltin (candidate: string) =
+        match knownUnits.TryGetValue candidate with
+        | true, unit when allowSingleLetterBuiltin || candidate.Length > 1 -> Some unit
+        | _ when Set.contains candidate customUnits -> Some (UnitExpr.BasicUnit(Custom candidate))
+        | _ -> None
+
+    match tryExisting true name with
+    | Some unit -> Some unit
+    | None ->
+        [ Humanizer.InflectorExtensions.Singularize(name, inputIsKnownToBePlural = false)
+          Humanizer.InflectorExtensions.Pluralize(name, inputIsKnownToBeSingular = false) ]
+        |> List.distinct
+        |> List.filter ((<>) name)
+        |> List.tryPick (tryExisting false)
   
 let ws = manySatisfy (fun c -> c = ' ' || c = '\t')
 
@@ -149,9 +150,7 @@ let str_ws s = pstring s >>. ws
  
 let defineUnitParser =
     pstring "defunit:" >>. ws >>. many1Satisfy isLetter
-    >>= fun s ->
-        let key = depluralize s
-        addCustomUnit key >>% DefineUnit key
+    >>= fun key -> addCustomUnit key >>% DefineUnit key
         
 // Parser for simple non-basic units
 let basicScaledUnitParser: Parser<UnitExpr, ParseState> =
@@ -191,22 +190,14 @@ let prefixedScaledUnit =
         | Some multiplier -> UnitExpr.Scale(multiplier, unitexpr)
         | None -> unitexpr)
 
-let customUnitParser : Parser<UnitExpr, ParseState> =
-    many1SatisfyL isLetter "custom unit"
-    >>= fun s ->
-        let key = depluralize s
-        getUserState >>= fun st ->
-            if knownUnits.ContainsKey key then fail "handled by known unit parser"
-            elif Set.contains key st.CustomUnits then preturn (UnitExpr.BasicUnit(Custom key))
-            else fail "unknown custom unit"
-
 // Read a complete name before looking it up, so plural units retain their powers.
 let knownUnitName =
     many1SatisfyL isLetter "unit name"
     >>= fun name ->
-        match knownUnits.TryGetValue (depluralize name) with
-        | true, unit -> preturn unit
-        | _ -> fail "unknown unit"
+        getUserState >>= fun st ->
+            match resolveUnitName st.CustomUnits name with
+            | Some unit -> preturn unit
+            | None -> fail "unknown unit"
 
 // Powers bind to either a named unit or a parenthesized unit expression.
 let unitAtom =
@@ -217,7 +208,6 @@ let unitAtom =
          <|> basicScaledUnitParser
          <|> basicUnitParser)
         .>> notFollowedBy (satisfy isLetter))
-    <|> customUnitParser
     <|> between (str_ws "(") (ws >>. str_ws ")") unitExpr
 
 let unitPower =
@@ -314,10 +304,12 @@ let numberWithCustomUnit: Parser<_, ParseState> =
     pipe2
         (scaledNumber .>> ws) // Parse a floating-point number followed by optional spaces
         (many1SatisfyL isLetter "custom unit") // Parse one or more letters
-        (fun num unit -> num, depluralize unit)
-    >>= fun (num, key) ->
-        if knownUnits.ContainsKey key then preturn (UnitExpr(num, knownUnits[key]))
-        else addCustomUnit key >>% UnitExpr(num, UnitExpr.BasicUnit(Custom key))
+        (fun num name -> num, name)
+    >>= fun (num, name) ->
+        getUserState >>= fun st ->
+            match resolveUnitName st.CustomUnits name with
+            | Some unit -> preturn (UnitExpr(num, unit))
+            | None -> addCustomUnit name >>% UnitExpr(num, UnitExpr.BasicUnit(Custom name))
 
 let private unary (f: Expression -> Expression) =
     { MinArgs = 1; MaxArgs = 1; Apply = List.exactlyOne >> f }

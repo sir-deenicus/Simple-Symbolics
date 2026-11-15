@@ -27,7 +27,7 @@ let tests =
                 let parseWord token = parseLine { CustomUnits = Set.empty } $"{coefficient} {token}" |> fst
                 let scaled = Expression.FromInteger (bigint coefficient * pown 10I exponent)
                 Expect.equal (parseWord spelling) (Expr.Number scaled) "Standalone scale word"
-                let unit = UnitExpr.BasicUnit (Custom (word + "second"))
+                let unit = UnitExpr.BasicUnit (Custom (word + "seconds"))
                 Expect.equal (parseWord (word + "seconds"))
                     (Expr.UnitExpr(Expr.Number (Expression.FromInt32 coefficient), unit)) "Longer custom unit"))
     ]

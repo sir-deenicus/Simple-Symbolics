@@ -45,7 +45,7 @@ let basicUnitTypeToUnit =
     | UnitTypes.Unitless -> Units.unitless
     | UnitTypes.USD -> Units.usd
     | UnitTypes.Bits -> Units.bits
-    | UnitTypes.Custom s -> Units.Units(depluralize s, s)
+    | UnitTypes.Custom key -> Units.Units(key, key)
     | UnitTypes.UnavailableCurrency code -> failwithf "Exchange rate unavailable for %s" code
     | _ -> failwith "unit type not supported"
 

@@ -119,9 +119,9 @@ let basicScaledUnit =
       "hr", (3600Q, S)
       "day", (3600Q * 24, S)
       "week", (3600Q * 24 * 7, S)
-      "month", (30.436875 * 24Q * 3600, S)
-      "yr", (365.2425 * 24Q * 3600, S)
-      "year", (365.2425 * 24Q * 3600, S)
+      "month", (Units.month.Quantity, S)
+      "yr", (Units.year.Quantity, S)
+      "year", (Units.year.Quantity, S)
       "ngn", currencyDefinition usdExchangeRates "NGN"
       "gbp", currencyDefinition usdExchangeRates "GBP"
       "eur", currencyDefinition usdExchangeRates "EUR"

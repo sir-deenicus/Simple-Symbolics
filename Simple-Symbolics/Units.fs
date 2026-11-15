@@ -596,11 +596,14 @@ let hr = 60Q * minute |> setAlt "hr"
 let hrs = hr |> withAlt "hrs"
 let days = 24Q * hr |> setAlt "days"
 let day = days |> withAlt "day"
-let month = 30.4167 * day |> setAlt "month"
-let months = month |> withAlt "months"
 let weeks = 7Q * days |> setAlt "weeks"
-let years = 365.24 * days |> setAlt "years"
+// The year is the mean Gregorian year (the 400-year calendar cycle has 146097
+// days) and the month is one twelfth of it. Both are exact rationals. The
+// Julian year (365.25 days) is a different definition, not an alias of year.
+let years = (146097Q / 400Q) * days |> setAlt "years"
 let year = years |> withAlt "year"
+let month = years / 12Q |> setAlt "month"
+let months = month |> withAlt "months"
 //----------
 let N = kg * meter / sec ** 2 |> setAlt "N"
 

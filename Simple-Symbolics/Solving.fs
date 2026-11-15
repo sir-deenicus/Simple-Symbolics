@@ -335,10 +335,13 @@ type ScalarDomain = Real | Complex
 [<RequireQualifiedAccess>]
 type UnresolvedReason =
     | ComplexExponentialFamily
+    /// The real domain inverts this function; the complex preimage is not supported.
+    | ComplexPreimage of Function
     | Other of string
     override this.ToString() =
         match this with
         | ComplexExponentialFamily -> "The complex exponential has a periodic family of solutions."
+        | ComplexPreimage fn -> $"The complete preimage of {fn} is unresolved in the Complex domain."
         | Other reason -> reason
 
 [<RequireQualifiedAccess>]
@@ -426,12 +429,12 @@ let solveForCheckedWithTrace domain target (equation: Equation) =
     let (|Reciprocal|_|) = function
         | Power (baseValue, AsBigInteger n) when n < 0I -> Some (baseValue, -n)
         | _ -> None
+    let addGuard condition guards =
+        if List.contains condition guards then guards else condition :: guards
     let nonzeroGuard expression guards =
         match expression with
         | Number n when not n.IsZero -> guards
-        | _ ->
-            let condition = expression <>. 0Q
-            if List.contains condition guards then guards else condition :: guards
+        | _ -> addGuard (expression <>. 0Q) guards
     // Check the original operands before arithmetic can cancel a denominator.
     let rec inputGuards guards = function
         | Reciprocal (b, _) when free b ->
@@ -439,13 +442,42 @@ let solveForCheckedWithTrace domain target (equation: Equation) =
         | Product terms | Sum terms -> guardTerms guards terms
         | Power (b, AsBigInteger n) when n >= 0I -> inputGuards guards b
         | Function ((Exp | Abs | Sin | Cos), arg) -> inputGuards guards arg
-        | Function (Ln, Number n) when n.IsPositive -> Some guards
+        | Function (Ln, Number n) -> if n.IsPositive then Some guards else None
+        | Function (Ln, arg) when free arg ->
+            let defined = if domain = ScalarDomain.Real then arg >. 0Q else arg <>. 0Q
+            inputGuards guards arg |> Option.map (addGuard defined)
         | Power (Number n, Number p) when n.IsPositive || (not n.IsZero && p.IsInteger) || (n.IsZero && p.IsPositive) -> Some guards
         | Constant Constant.I | Approximation (Approximation.Complex _) when domain = ScalarDomain.Real -> None
         | Number _ | Identifier _ | Parameter _ | Constant _ | Approximation _ -> Some guards
         | _ -> None
     and guardTerms guards terms =
         (Some guards, terms) ||> List.fold (fun acc term -> acc |> Option.bind (fun g -> inputGuards g term))
+    // Real symbols give these expressions real values wherever the real domain defines them.
+    let rec realValued = function
+        | Number _ | Identifier _ | Parameter _ | Approximation (Approximation.Real _) -> true
+        | Constant c -> c <> Constant.I
+        | Sum terms | Product terms -> List.forall realValued terms
+        | Power (b, AsBigInteger _) -> realValued b
+        | Function ((Exp | Ln | Abs | Sin | Cos), arg) -> realValued arg
+        | _ -> false
+    // The variable is the target, or the symbol that stands for a function kernel.
+    let polynomialBranches conditions variable p =
+        let collected = Polynomial.collectTerms variable p
+        if Polynomial.degree variable collected = 1Q then
+            let coeffs = Polynomial.coefficients variable collected
+            // The coefficients are expanded, so expanding the negation only distributes the sign.
+            let rhs = Algebraic.expand (-coeffs.[0])
+            let a = coeffs.[1]
+            match a with
+            | Number n when not n.IsZero -> [root conditions (rhs / a)]
+            | Reciprocal (b, _) when MathNet.Symbolics.Structure.freeOf variable b && List.contains (b <>. 0Q) conditions ->
+                [root conditions (rhs / a)]
+            | _ ->
+                let divided = root ((a <>. 0Q) :: conditions) (rhs / a)
+                divided :: constantEquation ((a ==. 0Q) :: conditions) rhs 0Q
+        else
+            polynomialSolutions domain variable collected
+            |> List.map (fun b -> { b with Conditions = conditions @ b.Conditions })
     let rec isolate afterSplit conditions left right rightDefined instructions operations =
         let result branches = branches, (instructions, operations, initial)
         let stop reason = result [residual conditions (Equation(left,right)) reason]
@@ -455,25 +487,40 @@ let solveForCheckedWithTrace domain target (equation: Equation) =
             match inputGuards conditions left with
             | Some conditions when rightDefined ->
                 let p = Algebraic.expand (left - right)
+                let several () = result [residual conditions (Equation(left,right)) "Several target-dependent terms remain."]
                 if free p then result (constantEquation conditions p 0Q)
-                elif Polynomial.isPolynomial target p then
-                    let collected = Polynomial.collectTerms target p
-                    if Polynomial.degree target collected = 1Q then
-                        let coeffs = Polynomial.coefficients target collected
-                        let rhs = -coeffs.[0]
-                        let a = coeffs.[1]
-                        match a with
-                        | Number n when not n.IsZero -> result [root conditions (rhs / a)]
-                        | Reciprocal (b, _) when free b && List.contains (b <>. 0Q) conditions ->
-                            result [root conditions (rhs / a)]
-                        | _ ->
-                            let divided = root ((a <>. 0Q) :: conditions) (rhs / a)
-                            result (divided :: constantEquation ((a ==. 0Q) :: conditions) rhs 0Q)
-                    else
-                        polynomialSolutions domain target collected
-                        |> List.map (fun b -> { b with Conditions = conditions @ b.Conditions })
-                        |> result
-                else result [residual conditions (Equation(left,right)) "Several target-dependent terms remain."]
+                elif Polynomial.isPolynomial target p then result (polynomialBranches conditions target p)
+                else
+                    // The target may occur inside one function application only. Solve for the
+                    // application as a whole, then invert the function for each exact value.
+                    match Polynomial.variables p |> Seq.filter (free >> not) |> Seq.toList with
+                    | [Function _ as kernel] ->
+                        let names = FreshVar("kernel")
+                        let w =
+                            Seq.initInfinite (fun _ -> names.next())
+                            |> Seq.find (fun v ->
+                                v <> target && List.forall (MathNet.Symbolics.Structure.freeOf v) (p :: conditions))
+                        let q = MathNet.Symbolics.Structure.substitute kernel w p
+                        if free q && Polynomial.isPolynomial w q then
+                            let restore = MathNet.Symbolics.Structure.substitute w kernel
+                            polynomialBranches conditions w q
+                            |> List.collect (fun b ->
+                                match b.Outcome with
+                                | SolveOutcome.ExactRoot value ->
+                                    // A new condition marks the coefficient split.
+                                    let split = afterSplit || b.Conditions <> conditions
+                                    fst (isolate split b.Conditions kernel value true instructions operations)
+                                | SolveOutcome.ApproximateRoot _ ->
+                                    // An estimate cannot choose inverse branches or stand in an equivalent equation.
+                                    [residual b.Conditions (Equation(left,right))
+                                        $"Only numerical candidates are available for {fmt kernel}."]
+                                | SolveOutcome.AllValues -> [b]
+                                | SolveOutcome.Unresolved (eq, reason) ->
+                                    [branch b.Conditions (SolveOutcome.Unresolved (Equation(restore eq.Left, restore eq.Right), reason))])
+                            |> List.distinct
+                            |> result
+                        else several ()
+                    | _ -> several ()
             | _ -> stop "The equation contains a domain restriction or unsupported operation."
         match left with
         | _ when left = target && free right ->
@@ -525,7 +572,8 @@ let solveForCheckedWithTrace domain target (equation: Equation) =
         | Reciprocal (arg, n) when rightDefined ->
             if right = 0Q then result []
             else step "take reciprocals" (fun r -> 1Q / r) (arg ** (Expression.FromInteger n)) (nonzeroGuard right conditions)
-        | Function (Exp, arg) when domain = ScalarDomain.Real && rightDefined ->
+        // exp(u) = r and |u| = r have further solutions when u is not real, such as t = 0 in |t + i| = 1.
+        | Function (Exp, arg) when domain = ScalarDomain.Real && rightDefined && realValued arg ->
             match right with
             | Number n when not n.IsPositive -> result []
             | Number _ -> step "take the natural logarithm" ln arg conditions
@@ -534,6 +582,19 @@ let solveForCheckedWithTrace domain target (equation: Equation) =
             result [branch conditions (SolveOutcome.Unresolved (Equation(left,right), UnresolvedReason.ComplexExponentialFamily))]
         | Function (Ln, arg) when domain = ScalarDomain.Real && rightDefined ->
             step "exponentiate" exp arg conditions
+        | Function (Abs, arg) when domain = ScalarDomain.Real && rightDefined && realValued arg ->
+            // For a real u, |u| = r holds exactly when r >= 0 and u is r or -r. The branches share no later step.
+            let branches guards values =
+                values
+                |> List.collect (fun value -> fst (isolate afterSplit guards arg value rightDefined instructions operations))
+                |> result
+            match right with
+            | Number n when n.IsNegative -> result []
+            | Number n when n.IsZero -> branches conditions [right]
+            | Number _ | Function (Exp, _) -> branches conditions [right; -right]
+            | _ -> branches (addGuard (right >=. 0Q) conditions) [right; -right]
+        | Function ((Ln | Abs) as fn, _) when domain = ScalarDomain.Complex ->
+            result [branch conditions (SolveOutcome.Unresolved (Equation(left,right), UnresolvedReason.ComplexPreimage fn))]
         | Function (fn, _) -> stop $"The complete preimage of {fn} is unresolved in the {domain} domain."
         | _ -> polynomial ()
     match target with

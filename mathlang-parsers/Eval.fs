@@ -251,9 +251,12 @@ type ExpressionChoice =
                     | Solving.SolveOutcome.AllValues -> sprintf "All values of %s" (fmt target)
                     | Solving.SolveOutcome.Unresolved(residual, reason) ->
                         let diagnostic = sprintf "Unresolved: %O. %O" residual reason
-                        if reason = Solving.UnresolvedReason.ComplexExponentialFamily then
-                            sprintf "%s For real solutions, use solve for real %s in %O." diagnostic (fmt target) equation
-                        else diagnostic
+                        match reason with
+                        | Solving.UnresolvedReason.ComplexExponentialFamily
+                        | Solving.UnresolvedReason.ComplexPreimage _ ->
+                            // The printed equation can use syntax that the parser rejects, such as exp(-t).
+                            sprintf "%s For real solutions, enter the same equation after \"solve for real %s in\"." diagnostic (fmt target)
+                        | Solving.UnresolvedReason.Other _ -> diagnostic
                 match branch.Conditions with
                 | [] -> answer
                 | conditions -> answer + " when " + (conditions |> List.map fmt |> String.concat " and ")

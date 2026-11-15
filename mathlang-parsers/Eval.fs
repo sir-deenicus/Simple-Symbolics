@@ -104,6 +104,17 @@ let conversionCount (target: Units.Units) (source: Units.Units) =
     | Some count -> count
     | None -> failwithf "Cannot convert %O to %O" source.Unit target.Unit
 
+/// Applies the internal exchange cost once before an explicit currency conversion.
+let private applyCurrencyFriction (targets: Units.Units list) (source: Units.Units) =
+    let differsFromSource (target: Units.Units) =
+        match source.DisplayBasis with
+        | Some basis -> Expression.simplify (target.Quantity / basis.Scale) <> 1Q
+        | None -> true
+    if source.Unit = Units.usd.Unit
+       && (targets |> List.exists (fun target -> target.Unit = Units.usd.Unit && differsFromSource target)) then
+        source * (49Q / 50Q)
+    else source
+
 /// Splits x across the target units in order. Each unit except the last takes the whole number
 /// of that unit that fits, and the remainder passes on. The last unit takes the whole remaining
 /// quantity, and so does a unit whose count cannot be floored, such as a symbolic count.
@@ -460,11 +471,11 @@ let rec evalStatement (scope: Scope) =
     | DefineUnit _ -> NoExpression
     | ForcedUnitOutput(e, u) ->
         let target = unitExprToUnits (u.Simplify())
-        let value = evalUnitExpr e |> evalUnitValue
+        let value = evalUnitExpr e |> evalUnitValue |> applyCurrencyFriction [target]
         ForcedUnitExpression(conversionCount target value, u, target)
     | ForcedCompoundUnitOutput(e, us) ->
         let targets = us |> List.map (fun u -> u, unitExprToUnits (u.Simplify()))
-        let value = evalUnitExpr e |> evalUnitValue
+        let value = evalUnitExpr e |> evalUnitValue |> applyCurrencyFriction (targets |> List.map snd)
         ForcedUnitCompoundExpr(toCompoundUnits targets value)
     | FormatFloat _ as e ->
         match evalExpr e with

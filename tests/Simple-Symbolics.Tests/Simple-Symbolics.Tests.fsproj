@@ -11,6 +11,7 @@
     <Compile Include="FunctionEvaluationTests.fs" />
     <Compile Include="DenominatorSpellingTests.fs" />
     <Compile Include="QuantityFunctionTests.fs" />
+    <Compile Include="CurrencyFrictionTests.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>
   <ItemGroup>

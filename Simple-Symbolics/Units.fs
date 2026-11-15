@@ -603,11 +603,13 @@ let ly = 9460730472580800Q * meter |> setAlt "light year"
 let mm = milli * meter |> setAlt "mm"
 
 let liter = 1000 * cm ** 3 |> setAlt "L"
-let cups = 236.588 * milli * liter |> setAlt "cups"
-let floz = 0.12009504 * cups |> setAlt "floz"
-let tsp = 0.0208333 * cups  |> setAlt "teaspoons"
-let tbsp = 0.0625 * cups  |> setAlt "tablespoons"
-let gallon = 16 * cups |> setAlt "gallons"
+// The US liquid gallon is exactly 231 cubic inches; the smaller US measures
+// are exact fractions of it.
+let gallon = 231 * inches ** 3 |> setAlt "gallons"
+let cups = gallon / 16Q |> setAlt "cups"
+let floz = cups / 8Q |> setAlt "floz"
+let tsp = cups / 48Q |> setAlt "teaspoons"
+let tbsp = cups / 16Q |> setAlt "tablespoons"
 let ml = milli * liter |> setAlt "milli-liters"
 
 //----------Time

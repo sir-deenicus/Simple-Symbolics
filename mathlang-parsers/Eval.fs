@@ -68,19 +68,25 @@ let private unitLiteralValue unit =
 
 let unitTypesToPhysicsUnits =
     function
-    | UnitExpr.BasicUnit M -> Length
-    | UnitExpr.BasicUnit S -> Time
-    | UnitExpr.BasicUnit G -> Mass
-    | UnitExpr.BasicUnit L -> Length
-    | UnitExpr.BasicUnit LB -> Mass
-    | UnitExpr.BasicUnit Ft -> Length
-    | UnitExpr.BasicUnit N -> Force
-    | UnitExpr.BasicUnit J -> Energy
-    | UnitExpr.BasicUnit Bits -> Information
-    | UnitExpr.Power(UnitExpr.BasicUnit M, 3) -> Volume
-    | UnitExpr.BasicUnit USD -> Currency
-    | UnitExpr.BasicUnit Unitless -> PhysicsUnits.Unitless
-    | _ -> failwith "unit type not supported"
+    | UnitExpr.BasicUnit M -> Some Length
+    | UnitExpr.BasicUnit S -> Some Time
+    | UnitExpr.BasicUnit G -> Some Mass
+    | UnitExpr.BasicUnit L -> Some Length
+    | UnitExpr.BasicUnit LB -> Some Mass
+    | UnitExpr.BasicUnit Ft -> Some Length
+    | UnitExpr.BasicUnit N -> Some Force
+    | UnitExpr.BasicUnit J -> Some Energy
+    | UnitExpr.BasicUnit Bits -> Some Information
+    | UnitExpr.Power(UnitExpr.BasicUnit M, 3) -> Some Volume
+    | UnitExpr.BasicUnit USD -> Some Currency
+    | UnitExpr.BasicUnit Unitless -> Some PhysicsUnits.Unitless
+    | _ -> None
+
+/// The physical kind suffix is omitted when the unit has no known kind.
+let physicsTerm u =
+    match unitTypesToPhysicsUnits u with
+    | Some p -> $" ({p})"
+    | None -> ""
 
 let currencyCodeToSymbol = function 
     | "usd" -> "$"
@@ -230,7 +236,7 @@ type ExpressionChoice =
                 | Some s -> $"{s}{fmt rep}"
             | _ -> $"{Units.simplifyUnitDesc u}"
 
-        let basicUnitToPhysicsTerm = UnitExpr.BasicUnit >> unitTypesToPhysicsUnits
+        let basicUnitToPhysicsTerm = UnitExpr.BasicUnit >> physicsTerm
 
         match this with
         | NoExpression -> ""
@@ -277,7 +283,7 @@ type ExpressionChoice =
                 (if qf < 0.0 then "-" else "") + symbol + amount
             match tounitexpr with
             | UnitExpr.BasicUnit USD -> formatCurrency "$"
-            | UnitExpr.BasicUnit u -> $"{fmt q} {u} ({unitTypesToPhysicsUnits (UnitExpr.BasicUnit u)})"
+            | UnitExpr.BasicUnit u -> $"{fmt q} {u}{basicUnitToPhysicsTerm u}"
             | UnitExpr.Scale(_, UnitExpr.BasicUnit USD) as currscale ->
                 let currlbl = 
                     match scaledUnitLookUp.TryGetValue currscale with
@@ -285,11 +291,11 @@ type ExpressionChoice =
                     | false, _ -> "usd" 
                 formatCurrency (currencyCodeToSymbol currlbl)
             | UnitExpr.Scale(n, UnitExpr.BasicUnit u) when n = 1 / 100Q ->
-                $"{fmt q} c{u} ({basicUnitToPhysicsTerm u})"
+                $"{fmt q} c{u}{basicUnitToPhysicsTerm u}"
             | UnitExpr.Scale(n, UnitExpr.BasicUnit u) when n = 1000Q ->
-                $"{fmt q} k{u} ({basicUnitToPhysicsTerm u})"
+                $"{fmt q} k{u}{basicUnitToPhysicsTerm u}"
             | UnitExpr.Scale(n, UnitExpr.BasicUnit u) when n = 1 / 1000Q ->
-                $"{fmt q} m{u} ({basicUnitToPhysicsTerm u})"
+                $"{fmt q} m{u}{basicUnitToPhysicsTerm u}"
             | UnitExpr.Scale(n, UnitExpr.BasicUnit Ft) when n = 1 / 12Q -> $"{fmt q} in (length)"
             | _ ->
                 $"{fmt (Rational.simplifyNumbers 4 q)} {prettifyUnits asUnit}"

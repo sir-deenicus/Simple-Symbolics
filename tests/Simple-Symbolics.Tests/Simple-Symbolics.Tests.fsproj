@@ -14,6 +14,7 @@
     <Compile Include="QuantityFunctionTests.fs" />
     <Compile Include="CurrencyFrictionTests.fs" />
     <Compile Include="UnitNameTests.fs" />
+    <Compile Include="ConversionPrintingTests.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>
   <ItemGroup>

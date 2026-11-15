@@ -310,16 +310,22 @@ module Structure =
         function
         | Undefined
         | Constant _
-        | Identifier _ -> 1
+        | Identifier _
+        | Approximation _
+        | Number _
+        | IntervalF _
+        | Parameter _
+        | ComplexInfinity
+        | PositiveInfinity
+        | NegativeInfinity -> 1
         | Generic(x,_)
         | Definition(x,_,_)
         | Id (x, _) -> width x
         | Power(x, n) -> width x + 1 + width n
         | FunctionN(fn, x::_) when functionFirstTermOnly fn -> width x + 1
-        | Product l | Sum l | FunctionN(_, l) -> List.sumBy width l
+        | Product l | Sum l | FunctionN(_, l) | Tupled l -> List.sumBy width l
+        | Interval(a, b) -> width a + width b
         | Function(_, x) -> width x + 1
-        | Approximation _ | Number _ -> 1
-        | f -> failwith (sprintf "unimplemented compute size %A" (  f))
 
     /// <summary>
     /// Compute the vertical depth of an expression tree.
@@ -330,16 +336,23 @@ module Structure =
         function
         | Undefined
         | Constant _
-        | Identifier _ -> 1
+        | Identifier _
+        | Approximation _
+        | Number _
+        | IntervalF _
+        | Parameter _
+        | ComplexInfinity
+        | PositiveInfinity
+        | NegativeInfinity -> 1
         | Generic(x,_)
         | Definition(x,_,_)
         | Id (x, _) -> depth x
         | Power(x, n) -> (max (depth x) (depth n)) + 1
         | FunctionN(fn, x::_) when functionFirstTermOnly fn -> depth x + 1
-        | Product l | Sum l | FunctionN(_, l) -> 1 + (List.map depth l |> List.max)
+        | Product l | Sum l | FunctionN(_, l) | Tupled l ->
+            1 + List.fold (fun d e -> max d (depth e)) 0 l
+        | Interval(a, b) -> 1 + max (depth a) (depth b)
         | Function(_, x) -> depth x + 1
-        | Approximation _ | Number _ -> 1
-        | f -> failwith ("unimplemented compute depth for " + (f.ToFormattedString()))
 
     /// <summary>
     /// Compute a combined complexity metric as width + depth.

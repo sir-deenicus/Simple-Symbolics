@@ -71,6 +71,10 @@ let unitStrings =
       "liters", L
       "liter", L
       "bits", Bits
+      "bit", Bits
+      "flop", Flop
+      "op", Flop
+      "ops", Flop
       "joules", J
       "usd", USD
       "lb", LB
@@ -81,7 +85,6 @@ let unitStrings =
       "m", M
       "s", S
       "L", L
-      "B", Bits
       "N", N ]
 
 let unitStringsLookUp =
@@ -94,18 +97,19 @@ let unitStringsLookUp =
 let basicScaledUnit =
     [ "bytes", (8Q, Bits)
       "byte", (8Q, Bits)
+      "B", (8Q, Bits)
       "oz", (Units.oz.Quantity / Units.lb.Quantity, LB)
       "inches", (1 / 12Q, Ft)
       "in", (1 / 12Q, Ft)
-      "minutes", (60Q, S)
       "minute", (60Q, S)
+      "minutes", (60Q, S)
       "hour", (3600Q, S)
       "hr", (3600Q, S)
       "day", (3600Q * 24, S)
       "week", (3600Q * 24 * 7, S)
       "month", (Units.month.Quantity, S)
-      "yr", (Units.year.Quantity, S)
       "year", (Units.year.Quantity, S)
+      "yr", (Units.year.Quantity, S)
       "ngn", currencyDefinition usdExchangeRates "NGN"
       "gbp", currencyDefinition usdExchangeRates "GBP"
       "eur", currencyDefinition usdExchangeRates "EUR"
@@ -113,15 +117,47 @@ let basicScaledUnit =
       "jpy", currencyDefinition usdExchangeRates "JPY"
       "mm", (1 / 1000Q, M) ] 
 
-let allUnits =
-    let postfix =
-        [ for (s, u) in unitStrings -> s, UnitExpr.BasicUnit u
-          for (s, (e, ut)) in basicScaledUnit -> s, UnitExpr.Scale(e, UnitExpr.BasicUnit ut) ]
+// Names may denote compounds as well as scales of a basic dimension.
+let namedUnits =
+    let scale (value: Units.Units) (basis: Units.Units) unit =
+        UnitExpr.Scale(value.Quantity / basis.Quantity, UnitExpr.BasicUnit unit)
+    [ "mile", scale Units.mile Units.meter M
+      "yard", scale Units.yard Units.meter M
+      "au", scale Units.au Units.meter M
+      "parsec", scale Units.parsec Units.meter M
+      "ly", scale Units.ly Units.meter M
+      "calorie", scale Units.calorie Units.J J
+      "kcal", scale Units.food_calorie Units.J J
+      "btu", scale Units.btu Units.J J
+      "eV", scale Units.eV Units.J J
+      "kWh", scale Units.kWh Units.J J
+      "kgoe", scale Units.kgoe Units.J J
+      "mtoe", scale Units.mtoe Units.J J
+      "bp", scale Units.bp Units.bits Bits
+      "flops", UnitExpr.Divide(UnitExpr.BasicUnit Flop, UnitExpr.BasicUnit S) ]
 
-    [ yield! postfix
-      for (s, u) in postfix do
+let informationPrefixes =
+    [ for name, symbol, exponent in ["kibi", "Ki", 1; "mebi", "Mi", 2; "gibi", "Gi", 3;
+                                      "tebi", "Ti", 4; "pebi", "Pi", 5; "exbi", "Ei", 6] do
+          let scale = 1024Q ** exponent
+          yield name, scale
+          yield symbol, scale ]
+
+let allUnits =
+    let exact =
+        [ yield! unitStrings |> List.map (fun (s, u) -> s, UnitExpr.BasicUnit u)
+          yield! basicScaledUnit |> List.map (fun (s, (e, u)) -> s, UnitExpr.Scale(e, UnitExpr.BasicUnit u))
+          yield! namedUnits ]
+    // Base pairs use the Bits dimension but do not take binary information prefixes.
+    let information = exact |> List.filter (fun (name, _) -> List.contains name ["bit"; "bits"; "byte"; "bytes"; "B"])
+    [ yield! exact
+      for (s, u) in exact do
           for (prefix, num) in unitPrefixes do
+              yield prefix + s, UnitExpr.Scale(num, u).Simplify()
+      for (s, u) in information do
+          for (prefix, num) in informationPrefixes do
               yield prefix + s, UnitExpr.Scale(num, u).Simplify() ]
+    |> List.distinctBy fst
 
 let knownUnits = Dict.ofSeq allUnits
 

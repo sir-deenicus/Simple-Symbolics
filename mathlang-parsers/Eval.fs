@@ -45,6 +45,7 @@ let basicUnitTypeToUnit =
     | UnitTypes.Unitless -> Units.unitless
     | UnitTypes.USD -> Units.usd
     | UnitTypes.Bits -> Units.bits
+    | UnitTypes.Flop -> Units.flop
     | UnitTypes.Custom key -> Units.Units(key, key)
     | UnitTypes.UnavailableCurrency code -> failwithf "Exchange rate unavailable for %s" code
     | _ -> failwith "unit type not supported"
@@ -66,21 +67,25 @@ let private unitLiteralValue unit =
     |> Option.defaultWith (fun () ->
         failwith "unit literal: the unit must have a nonzero finite numeric scale")
 
-let unitTypesToPhysicsUnits =
-    function
-    | UnitExpr.BasicUnit M -> Some Length
-    | UnitExpr.BasicUnit S -> Some Time
-    | UnitExpr.BasicUnit G -> Some Mass
-    | UnitExpr.BasicUnit L -> Some Length
-    | UnitExpr.BasicUnit LB -> Some Mass
-    | UnitExpr.BasicUnit Ft -> Some Length
-    | UnitExpr.BasicUnit N -> Some Force
-    | UnitExpr.BasicUnit J -> Some Energy
-    | UnitExpr.BasicUnit Bits -> Some Information
-    | UnitExpr.Power(UnitExpr.BasicUnit M, 3) -> Some Volume
-    | UnitExpr.BasicUnit USD -> Some Currency
-    | UnitExpr.BasicUnit Unitless -> Some PhysicsUnits.Unitless
-    | _ -> None
+let private physicsKinds =
+    [ Units.meter.Unit, Length
+      Units.sec.Unit, Time
+      Units.gram.Unit, Mass
+      Units.liter.Unit, Volume
+      Units.N.Unit, Force
+      Units.J.Unit, Energy
+      Units.W.Unit, PhysicsUnits.Power
+      Units.bits.Unit, Information
+      Units.usd.Unit, Currency
+      Units.unitless.Unit, PhysicsUnits.Unitless
+      Units.flop.Unit, Computation
+      Units.flops.Unit, ComputationRate ] |> dict
+
+let unitTypesToPhysicsUnits unit =
+    let dimension = (unitExprToUnits unit).Unit
+    match physicsKinds.TryGetValue dimension with
+    | true, kind -> Some kind
+    | false, _ -> None
 
 /// The physical kind suffix is omitted when the unit has no known kind.
 let physicsTerm u =
@@ -97,14 +102,12 @@ let currencyCodeToSymbol = function
     | "ngn" -> "₦"
     | code -> code 
 
-let scaledUnitLookUp = 
-    basicScaledUnit 
-    |> List.map (fun (lbl, (scale, baseunit)) -> 
-        UnitExpr.Scale(scale, UnitExpr.BasicUnit baseunit), lbl) 
+// The first spelling of each expression is its canonical conversion label.
+let scaledUnitLookUp =
+    allUnits
+    |> List.map (fun (name, unit) -> unit.Simplify(), name)
+    |> List.distinctBy fst
     |> Dict.ofSeq
-
-scaledUnitLookUp.MergeWith(konst, unitStringsLookUp)
-     
 let conversionCount (target: Units.Units) (source: Units.Units) =
     match Units.toUnitQuantity target source with
     | Some count -> count
@@ -290,6 +293,7 @@ type ExpressionChoice =
                     | true, lbl -> lbl
                     | false, _ -> "usd" 
                 formatCurrency (currencyCodeToSymbol currlbl)
+
             | UnitExpr.Scale(n, UnitExpr.BasicUnit u) when n = 1 / 100Q ->
                 $"{fmt q} c{u}{basicUnitToPhysicsTerm u}"
             | UnitExpr.Scale(n, UnitExpr.BasicUnit u) when n = 1000Q ->
@@ -297,8 +301,10 @@ type ExpressionChoice =
             | UnitExpr.Scale(n, UnitExpr.BasicUnit u) when n = 1 / 1000Q ->
                 $"{fmt q} m{u}{basicUnitToPhysicsTerm u}"
             | UnitExpr.Scale(n, UnitExpr.BasicUnit Ft) when n = 1 / 12Q -> $"{fmt q} in (length)"
-            | _ ->
-                $"{fmt (Rational.simplifyNumbers 4 q)} {prettifyUnits asUnit}"
+            | unit ->
+                match scaledUnitLookUp.TryGetValue(unit.Simplify()) with
+                | true, label -> $"{fmt (Rational.simplifyNumbers 4 q)} {label}{physicsTerm unit}"
+                | false, _ -> $"{fmt (Rational.simplifyNumbers 4 q)} {prettifyUnits asUnit}"
         | PureExpression e -> fmt e
         | String s | EvaluationError s -> s
 

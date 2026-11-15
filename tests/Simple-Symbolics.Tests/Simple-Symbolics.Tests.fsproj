@@ -5,6 +5,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="PiBindingTests.fs" />
+    <Compile Include="PhysicalVocabularyTests.fs" />
     <Compile Include="SolverTests.fs" />
     <Compile Include="ScaleWordTests.fs" />
     <Compile Include="CurrencyRateTests.fs" />

@@ -153,6 +153,7 @@ let main argv =
         1
     | _ ->
         printfn "Welcome to the mathlang REPL. Type 'q' to quit."
+        printfn "Run a script: commandline-calc --file <path>"
 
         let replChoice =
             if argv.Length > 0 then argv.[0]

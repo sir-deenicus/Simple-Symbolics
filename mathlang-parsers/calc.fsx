@@ -175,6 +175,7 @@ type Env private (vars: cmap<string, Expr>, funs: cmap<string, string list * Exp
     member _.Assign(name: string, body: Expr) = transact (fun () -> vars.[name] <- body)
     member _.Define(name: string, ps: string list, body: Expr) =
         transact (fun () -> funs.[name.ToLowerInvariant()] <- (ps, body))
+    //TODO: Env needs operations to clear all custom units, remove a specific custom unit, and list the custom units.
     member _.AddCustomUnits(names: seq<string>) =
         let fresh = names |> Seq.filter (fun n -> not (units.Contains n)) |> Seq.toList
         if not fresh.IsEmpty then transact (fun () -> for n in fresh do units.Add n |> ignore)
@@ -207,6 +208,8 @@ let unitPrefixes =
       "mega", Units.million
       "kilo", 1000Q
       "milli", 1 / 1000Q
+      "G", Units.billion
+      "M", Units.million
       "k", 1000Q
       "c", 1 / 100Q ]
 
@@ -231,7 +234,6 @@ let unitStrings =
       "m", M
       "s", S
       "L", L
-      "B", Bits
       "N", N ]
 
 let unitStringsLookUp =
@@ -244,6 +246,7 @@ let unitStringsLookUp =
 let basicScaledUnit =
     [ "bytes", (8Q, Bits)
       "byte", (8Q, Bits)
+      "B", (8Q, Bits)
       "oz", (0.0625, LB)
       "inches", (1 / 12Q, Ft)
       "in", (1 / 12Q, Ft)
@@ -289,8 +292,10 @@ let defineUnitParser =
 // Parser for simple non-basic units
 let basicScaledUnitParser: Parser<UnitExpr, ParseState> =
     choice
-        [ for (str, (multiplier, unit)) in basicScaledUnit ->
-              stringCIReturn str (UnitExpr.Scale(multiplier, UnitExpr.BasicUnit unit)) ]
+        [ for (str, (multiplier, unit)) in basicScaledUnit do
+              let value = UnitExpr.Scale(multiplier, UnitExpr.BasicUnit unit)
+              if str.Length = 1 then yield stringReturn str value
+              else yield stringCIReturn str value ]
 
 // Parser for basic units
 let basicUnitParser: Parser<UnitExpr, ParseState> =
@@ -550,8 +555,8 @@ let callParser : Parser<Expr, ParseState> =
     >>= fun (name, args) ->
         if String.Equals(name, "D", StringComparison.OrdinalIgnoreCase) then
             match args with
-            | [ (Variable(Identifier _) as variable); body ] -> preturn (Differential(variable, body))
-            | _ -> fail "D expects a variable and an expression: D(x, expression)"
+            | [ body; (Variable(Identifier _) as variable) ] -> preturn (Differential(variable, body))
+            | _ -> fail "D expects an expression and a variable: D(expression, x)"
         else preturn (if isBuiltin name then FunctionCall(name, args) else UserFunctionCall(name, args))
 
 // Leibniz notation takes the arithmetic expression to its right; parentheses delimit it.
@@ -852,14 +857,24 @@ let currencyCodeToSymbol = function
 let scaledUnitLookUp = 
     basicScaledUnit 
     |> List.map (fun (lbl, (scale, baseunit)) -> 
+        // B is an input alias; byte is the canonical display name regardless of alias order.
+        let lbl = if baseunit = Bits && scale = 8Q then "byte" else lbl
         UnitExpr.Scale(scale, UnitExpr.BasicUnit baseunit), lbl) 
     |> Dict.ofSeq
 
 scaledUnitLookUp.MergeWith(konst, unitStringsLookUp)
 
+// First declared alias wins: full names precede abbreviations in allUnits.
+// Normalize keys exactly as conversion targets are normalized.
+let knownUnitLabels =
+    allUnits
+    |> List.map (fun (name, unit) -> unit.Simplify(), name)
+    |> List.distinctBy fst
+    |> dict
+
 /// A parsed unit as the library's display basis: the magnitude of one unit, its dimension, and
-/// its notation. Scaled units take their names from scaledUnitLookUp or a k, c or m prefix;
-/// any other scale keeps its multiplier, as in (8000000*bits). Expects a simplified UnitExpr.
+/// its notation. Preserve established labels, then use the canonical known alias.
+/// Only unrecognized scales keep an explicit multiplier. Expects a simplified UnitExpr.
 let rec unitExprToBasis (unitExpr: UnitExpr) : Units.UnitDisplayBasis =
     match unitExpr with
     | UnitExpr.BasicUnit u ->
@@ -875,7 +890,10 @@ let rec unitExprToBasis (unitExpr: UnitExpr) : Units.UnitDisplayBasis =
             | _, UnitExpr.BasicUnit u when n = 1000Q -> Some("k" + string u)
             | _, UnitExpr.BasicUnit u when n = 1 / 100Q -> Some("c" + string u)
             | _, UnitExpr.BasicUnit u when n = 1 / 1000Q -> Some("m" + string u)
-            | _ -> None
+            | _ ->
+                match knownUnitLabels.TryGetValue unitExpr with
+                | true, label -> Some label
+                | _ -> None
         { b with
             Scale = n * b.Scale
             Notation =
@@ -1304,11 +1322,11 @@ parse "sin (0)" |> eval |> ExpressionChoice.PrettyPrint
 // Derivatives stay unevaluated until eval(...) or a trailing ? is requested.
 // ? applies to the whole arithmetic expression; use parentheses to delimit it.
 parse "d/dx (x^3 + sin(x))" |> eval |> ExpressionChoice.PrettyPrint
-parse "D(x, x^3 + sin(x))" |> eval |> ExpressionChoice.PrettyPrint
+parse "D(x^3 + sin(x), x)" |> eval |> ExpressionChoice.PrettyPrint
 parse "d/dx (x^3 + sin(x))?" |> eval |> ExpressionChoice.PrettyPrint
 parse "d/dy (x*y)?" |> eval |> ExpressionChoice.PrettyPrint
-parse "eval(D(x, x^2))" |> eval |> ExpressionChoice.PrettyPrint
-parse "simplify(D(x, x^2))" |> eval |> ExpressionChoice.PrettyPrint // keeps derivative notation
+parse "eval(D(x^2, x))" |> eval |> ExpressionChoice.PrettyPrint
+parse "simplify(D(x^2, x))" |> eval |> ExpressionChoice.PrettyPrint // keeps derivative notation
 
 parse "fh(x, y) = x + y" |> eval |> ExpressionChoice.PrettyPrint
 parse "fh(2, 3)" |> eval |> ExpressionChoice.PrettyPrint
@@ -1380,7 +1398,7 @@ parse "(60 + 40 + 95) * 1 minute"
  
 parse "(60 + 40 + 95) * minutes"
 
-parse "(60 + 40 + 95) minutes" //TODO: Fix error
+parse "(60 + 40 + 95) minutes"
 |> eval |> ExpressionChoice.PrettyPrint
     
 parse "5*x = n" 
@@ -1591,11 +1609,38 @@ assertTrue "litres are volume" ((evalPrint "2 L").EndsWith(" L (Volume)", String
 assertTrue "converted litres are volume" ((evalPrint "1000 m^3 : L").EndsWith " L (Volume)")
 printfn "Physics term tests PASSED."
 
+// D takes the expression first, matching the symbolic printer.
+sameAs "D uses the printer's argument order" "D(x+y,x)" "d/dx (x+y)"
+sameAs "D with two variables differentiates by the second" "D(x,y)" "d/dy x"
+assertTrue "D rejects variable-first expressions" (parseFails "D(x,x+y)")
+assertEqual "D evaluates with expression first" "1" (evalPrint "D(x+y,x)?")
+sameAs "nested D matches Leibniz notation" "D(D(x*y^2,x),y)" "d/dy (d/dx (x*y^2))"
+assertEqual "nested D evaluates" "2*y" (evalPrint "D(D(x*y^2,x),y)?")
+let printedDerivative = evalPrint "d/dy (d/dx (x*y))"
+assertEqual "printed derivatives parse back" printedDerivative (evalPrint printedDerivative)
 // Requested units print through the library's display basis: one coefficient, counted in that unit.
 assertEqual "7.5 m/s in km/hr" "27 km/hr" (evalPrint "(7.5 m/s) : (km/hr)")
 sameAs "long spellings convert like short ones" "(7.5 meter/second) : (kilometer/hour)" "(7.5 m/s) : (km/hr)"
 assertEqual "a mismatched conversion" "invalid unit conversion" (evalPrint "1 m : kg")
-assertTrue "an unnamed scale keeps its multiplier" ((evalPrint "2 gigabytes : megabytes").EndsWith " (8000000*bits)")
+assertEqual "prefixed bytes retain their name" "2000 megabyte" (evalPrint "2 gigabytes : megabytes")
+assertEqual "bits convert to prefixed bytes" "125000 kilobyte" (evalPrint "1 gigabit : kilobytes")
+assertEqual "prefixed time retains its name" "180 kilominute" (evalPrint "3 kilohours : kilominutes")
+assertEqual "mega on a basic unit retains its name" "5000 megawatt" (evalPrint "5 gigawatts : megawatt")
+sameAs "giga symbol parses" "5 GW : megawatt" "5 gigawatts : megawatt"
+sameAs "mega symbol parses" "5 MW : megawatt" "5 megawatts : megawatt"
+assertEqual "GB means gigabytes" "1000 megabyte" (evalPrint "1 GB : megabytes")
+assertEqual "MB means megabytes" "1000 megabyte" (evalPrint "1 gigabyte : MB")
+assertEqual "bytes use their canonical name" "2000 byte" (evalPrint "2 kilobytes : bytes")
+assertEqual "B uses the same canonical name" "2000 byte" (evalPrint "2 kB : B")
+sameAs "B means bytes" "1 B : bits" "1 byte : bits"
+sameAs "kB means kilobytes" "1 kB : bits" "1 kilobyte : bits"
+sameAs "explicit bits remain bits" "1 gigabit : bits" "1000000000 bits : bits"
+assertTrue "byte symbols are case sensitive" (parse "1 B" <> parse "1 b")
+assertEqual "existing kilometre label" "2 km (Length)" (evalPrint "2 km : kilometer")
+assertEqual "existing kilogram label" "3 kg (Mass)" (evalPrint "3000 g : kilogram")
+assertEqual "prefixed label inside a quotient" "2000 megabyte/s" (evalPrint "2 gigabytes/s : megabytes/s")
+assertEqual "an unknown scale retains its multiplier" "(7*m)"
+    (unitLabel (UnitExpr.Scale(7Q, UnitExpr.BasicUnit M)))
 assertTrue "a compound target keeps its prefix" ((evalPrint "2.5 km : km m").Contains " km, ")
 printfn "Unit label tests PASSED."
 

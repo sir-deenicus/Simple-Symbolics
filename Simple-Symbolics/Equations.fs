@@ -158,7 +158,7 @@ module Equation =
     let fromDefinition =
         function
         | Definition(left, right, _) -> Equation(left, right)
-        | expr -> failwithf "Expected a Definition expression, got %A" expr
+        | expr -> failwithf "Expected a Definition expression, got %s" (fmt expr)
 
     let multiplyByDenominators (eq: Equation) =
         let r = eq.Right

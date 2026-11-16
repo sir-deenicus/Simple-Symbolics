@@ -1,4 +1,4 @@
-﻿//This is a design for a computer language (called Reckoner) that's an actual tool for thought. It's a boolean algebraic language which allows you to compose logical inferences and perform inference on them. The language quietly leverages the Curry Howard isomorphism. 
+//This is a design for a computer language (called Reckoner) that's an actual tool for thought. It's a boolean algebraic language which allows you to compose logical inferences and perform inference on them. The language quietly leverages the Curry Howard isomorphism. 
 
 type Value = 
  | True 
@@ -55,9 +55,9 @@ let deMorgansLaw = function
         | f -> f
     | f -> f
 
-let a,b = !"a", !"b"
+let demoA,demoB = !"a", !"b"
 
-deMorgansLaw (Not (a + b))
+deMorgansLaw (Not (demoA + demoB))
 |> deMorgansLaw
 
 let collectNestedSumOrProduct test l =

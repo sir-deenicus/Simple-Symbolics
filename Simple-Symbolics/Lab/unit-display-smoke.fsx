@@ -139,24 +139,24 @@ try
     check "unitlabel01 coefficient survives" "unitlabel01 W/sec" labelled01
 
     // Units.To counts exactly one target unit, named or not.
-    check "To km in km retains one" (Some("1 km", 3)) (Units.To(km, km))
+    check "To km in km retains one" (Some("1 km")) (Units.To(km, km))
     check "describe km retains one" "1 km (length)" (simplifyUnitDesc km)
-    check "To 15/2 m/s km/hr" (Some("27 km/hr", 4)) (Units.To((15Q / 2Q) * meter / sec, km / hr))
-    check "To 4 m in 2 m" (Some("2 (2*meter)", 3)) (Units.To(4 * meter, 2 * meter))
+    check "To 15/2 m/s km/hr" (Some("27 km/hr")) (Units.To((15Q / 2Q) * meter / sec, km / hr))
+    check "To 4 m in 2 m" (Some("2 (2*meter)")) (Units.To(4 * meter, 2 * meter))
     check "To m kg" None (Units.To(meter, kg))
     // A recognized prefix on a prefixable named unit gets its conventional name.
     check "BasisOfOne mega*bytes" (Some { Scale = 8_000_000Q; Dimension = bits.Unit; Notation = named "megabytes" })
         (Units.BasisOfOne(mega * bytes))
-    check "To kilo*bytes" (Some("5 kilobytes", 3)) (Units.To(5 * kilo * bytes, kilo * bytes))
-    check "To mega*bytes" (Some("5 megabytes", 3)) (Units.To(5 * mega * bytes, mega * bytes))
-    check "To giga*bytes" (Some("5 gigabytes", 3)) (Units.To(5 * giga * bytes, giga * bytes))
-    check "To 2 megabytes in bytes" (Some("2,000,000 bytes", 11)) (Units.To(2 * mega * bytes, bytes))
+    check "To kilo*bytes" (Some("5 kilobytes")) (Units.To(5 * kilo * bytes, kilo * bytes))
+    check "To mega*bytes" (Some("5 megabytes")) (Units.To(5 * mega * bytes, mega * bytes))
+    check "To giga*bytes" (Some("5 gigabytes")) (Units.To(5 * giga * bytes, giga * bytes))
+    check "To 2 megabytes in bytes" (Some("2,000,000 bytes")) (Units.To(2 * mega * bytes, bytes))
     // Anything else keeps the scaled label.
     check "no kilokg" "(1000*kg)" (kilo * kg).AltUnit
     check "prefix on a compound numerator" "megaflop/sec" (mega * flops).AltUnit
-    check "existing flops conversion" (Some("1,000 gigaflop/sec", 7))
+    check "existing flops conversion" (Some("1,000 gigaflop/sec"))
         (Units.To(tera * flops, giga * flops))
-    check "existing power-time conversion" (Some("10 kW*hr", 4))
+    check "existing power-time conversion" (Some("10 kW*hr"))
         (Units.To(10 * kilo * W * hr, kilo * W * hr))
     check "prefix preserves denominator powers" "kW/meter^2" (kilo * W / meter ** 2).AltUnit
     check "prefix can use second product factor" "hr*kW" (kilo * hr * W).AltUnit
@@ -194,8 +194,8 @@ try
     check "To a symbolic sum km target" None (Units.To(5 * km, (a + b) * km))
     check "To a zero km target" None (Units.To(5 * km, 0 * km))
     setLatex ()
-    check "To latex" (Some("27 \\; \\frac{{km}}{{hr}}", 4)) (Units.To((15Q / 2Q) * meter / sec, km / hr))
-    check "To latex retains one" (Some("1 \\; {km}", 3)) (Units.To(km, km))
+    check "To latex" (Some("27 \\; \\frac{{km}}{{hr}}")) (Units.To((15Q / 2Q) * meter / sec, km / hr))
+    check "To latex retains one" (Some("1 \\; {km}")) (Units.To(km, km))
     setInfix ()
 
     // Sub-unit prefixes are exact rationals, not binary-float approximations.
@@ -240,12 +240,12 @@ try
 
     // One op counts as one flop.
     check "op and flop share a dimension" flop.Unit ops.Unit
-    check "teraop in teraflop" (Some("5 teraflop", 3)) (Units.To(5 * teraops, terafloatops))
-    check "op speed in flop speed" (Some("1 flop/sec", 3)) (Units.To(opspersec, flops))
+    check "teraop in teraflop" (Some("5 teraflop")) (Units.To(5 * teraops, terafloatops))
+    check "op speed in flop speed" (Some("1 flop/sec")) (Units.To(opspersec, flops))
     check "op speed adds to flop speed" 2Q (opspersec + flops).Quantity
     check "opspersec unit" (ops / sec).Unit opspersec.Unit
     check "opspersec quantity" 1Q opspersec.Quantity
-    check "ops / sec converts to opspersec" (Some("5 op/sec", 3)) (Units.To(5 * ops / sec, opspersec))
+    check "ops / sec converts to opspersec" (Some("5 op/sec")) (Units.To(5 * ops / sec, opspersec))
     // The giga and tera variants derive from opspersec.
     check "gigaopspersec unit" opspersec.Unit gigaopspersec.Unit
     check "gigaopspersec quantity" giga gigaopspersec.Quantity
@@ -253,7 +253,7 @@ try
     check "opspersec label" "op/sec" opspersec.AltUnit
     check "gigaopspersec label" "gigaop/sec" gigaopspersec.AltUnit
     check "teraopspersec label" "teraop/sec" teraopspersec.AltUnit
-    check "To teraop/sec in gigaop/sec" (Some("1,000 gigaop/sec", 7)) (Units.To(teraopspersec, gigaopspersec))
+    check "To teraop/sec in gigaop/sec" (Some("1,000 gigaop/sec")) (Units.To(teraopspersec, gigaopspersec))
     check "opspersec squared latex" "\\left(\\frac{{op}}{{sec}}\\right)^{2}" (latex (basisOf "opspersec^2" (opspersec ** 2)).Notation)
     // Automatic display describes every compute speed in flop terms.
     check "describe an ops rate" "5 teraflop/sec (flop/s)" (simplifyUnitDesc (5 * teraopspersec))

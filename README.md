@@ -8,3 +8,11 @@ Simple Symbolics is a library built atop MathNet Symbolics. It is not meant to b
 - **Broad Mathematical Surface**: Includes exact solvers for cubics/quartics, Tropical algebra, symbolic linear algebra, and complex/quaternion logic.
 - **Note-Taking & Augmentation**: Intended to be used as a "working memory" enhancer when reading mathematical papers or verifying symbolic claims.
 
+## Learn more
+
+See **[Philosophy & Guide](PHILOSOPHY_AND_GUIDE.md)** for the project's philosophy,
+its role as an augmentation tool for humans and LLMs alike, how it compares to a CAS
+(SymPy, Mathematica) and to proof assistants (Lean, Rocq), and a guide to using it. It
+links to a complete worked example: a self-checking, traced proof that
+[there are infinitely many primes](Simple-Symbolics/Lab/infinitude-of-primes.fsx).
+

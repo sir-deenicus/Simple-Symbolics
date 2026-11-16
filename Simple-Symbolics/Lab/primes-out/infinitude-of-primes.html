@@ -1,0 +1,298 @@
+<head><meta charset="UTF-8"><title>infinitude-of-primes</title>
+<link rel="stylesheet" href="tufte.css">
+<link rel="stylesheet" href="latex.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<link rel="stylesheet" href="overrides.css">
+<script src='https://cdn.plot.ly/plotly-2.27.1.min.js'></script>
+<script src='https://cdnjs.cloudflare.com/ajax/libs/mathjax/3.2.0/es5/tex-mml-chtml.js' async></script>
+<script src='tips.js'></script>
+<script src='https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js'></script>
+<script src='https://cdnjs.cloudflare.com/ajax/libs/d3/5.0.0/d3.min.js'></script>
+<script src='https://cdnjs.cloudflare.com/ajax/libs/dagre-d3/0.6.4/dagre-d3.min.js'></script>
+</head><body><article><section><h1><a name="Euclid-s-Theorem-There-Are-Infinitely-Many-Primes" class="anchor" href="#Euclid-s-Theorem-There-Are-Infinitely-Many-Primes">Euclid's Theorem: There Are Infinitely Many Primes</a></h1><nav class="toc"><h2>Contents</h2><ul>
+<li>1 <a href='#Euclid-s-Theorem-There-Are-Infinitely-Many-Primes'>Euclid's Theorem: There Are Infinitely Many Primes</a>
+<ul>
+  <li>1.1 <a href='#A-concrete-case'>A concrete case</a>
+  <li>1.2 <a href='#Putting-it-together'>Putting it together</a>
+</li></ul>
+</li></ul></nav>
+<p>Suppose you have a finite list of primes. Multiply them all together and add one;
+call the result <span class="math">\(N\)</span>. We will see that <span class="math">\(N\)</span> always points to a prime the list left
+out — so no finite list can hold every prime.</p>
+<p>Two observations do all the work:</p>
+<ol>
+<li>None of the primes on the list divides <span class="math">\(N\)</span> — each leaves remainder <span class="math">\(1\)</span>.</li>
+<li><span class="math">\(N &gt; 1\)</span>, so <span class="math">\(N\)</span> has a prime divisor <span class="math">\(q\)</span>. By (1), <span class="math">\(q\)</span> is not on the list.</li>
+</ol>
+<p>We first watch this happen on a concrete list, then prove both observations in
+general.</p>
+<h2><a name="A-concrete-case" class="anchor" href="#A-concrete-case">A concrete case</a></h2>
+<p>Take the primes up to <span class="math">\(13\)</span>:</p>
+<pre class="fssnip highlighted"><code lang="fsharp"><span class="k">let</span> <span onmouseout="hideTip(event, 'fs14', 24)" onmouseover="showTip(event, 'fs14', 24)" class="id">primes</span> <span class="o">=</span> <span onmouseout="hideTip(event, 'fs15', 25)" onmouseover="showTip(event, 'fs15', 25)" class="fn">primeSeive</span> <span class="n">13</span> <span class="o">|&gt;</span> <span onmouseout="hideTip(event, 'fs16', 26)" onmouseover="showTip(event, 'fs16', 26)" class="m">Seq</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs17', 27)" onmouseover="showTip(event, 'fs17', 27)" class="id">sort</span> <span class="o">|&gt;</span> <span onmouseout="hideTip(event, 'fs16', 28)" onmouseover="showTip(event, 'fs16', 28)" class="m">Seq</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs18', 29)" onmouseover="showTip(event, 'fs18', 29)" class="id">toList</span>
+<span class="k">let</span> <span onmouseout="hideTip(event, 'fs19', 30)" onmouseover="showTip(event, 'fs19', 30)" class="id">bigN</span>   <span class="o">=</span> <span class="pn">(</span><span onmouseout="hideTip(event, 'fs14', 31)" onmouseover="showTip(event, 'fs14', 31)" class="id">primes</span> <span class="o">|&gt;</span> <span onmouseout="hideTip(event, 'fs20', 32)" onmouseover="showTip(event, 'fs20', 32)" class="m">List</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs21', 33)" onmouseover="showTip(event, 'fs21', 33)" class="id">map</span> <span onmouseout="hideTip(event, 'fs22', 34)" onmouseover="showTip(event, 'fs22', 34)" class="fn">bigint</span> <span class="o">|&gt;</span> <span onmouseout="hideTip(event, 'fs20', 35)" onmouseover="showTip(event, 'fs20', 35)" class="m">List</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs23', 36)" onmouseover="showTip(event, 'fs23', 36)" class="id">reduce</span> <span class="o">(*)</span><span class="pn">)</span> <span class="o">+</span> <span class="m">1I</span>
+</code></pre>
+<pre class="fssnip highlighted"><code lang="fsharp"><span onmouseout="hideTip(event, 'fs14', 37)" onmouseover="showTip(event, 'fs14', 37)" class="id">primes</span>
+</code></pre>
+<table class="pre"><tr><td><pre><code class="language-text">[2; 3; 5; ... ]
+</code></pre></td></tr></table>
+<p>Multiply them and add one: <span class="math">\(N = 30031\)</span>.</p>
+<p>Recall what it means to divide one whole number by another. Dividing <span class="math">\(N\)</span> by <span class="math">\(d\)</span> means
+finding how many whole copies of <span class="math">\(d\)</span> fit inside <span class="math">\(N\)</span>, with some amount left over:
+<span class="math">\(N = d \cdot (\text{quotient}) + (\text{remainder})\)</span>, where the remainder is smaller
+than <span class="math">\(d\)</span>. The number <span class="math">\(d\)</span> <em>divides</em> <span class="math">\(N\)</span> exactly when that remainder is <span class="math">\(0\)</span>.</p>
+<p>Here the remainder always turns out to be <span class="math">\(1\)</span>, and it is worth seeing why. <span class="math">\(N\)</span> was built
+as <span class="math">\(30031 = 30030 + 1\)</span>, where <span class="math">\(30030 = 2 \cdot 3 \cdot 5 \cdot 7 \cdot 11 \cdot 13\)</span> is the
+product of the whole list. Every prime on the list is one of those factors, so each one
+divides <span class="math">\(30030\)</span> evenly, with nothing left over. The extra <span class="math">\(1\)</span> we added is then all that
+remains — no matter which listed prime we divide by.</p>
+<p>Take <span class="math">\(d = 2\)</span>. Setting <span class="math">\(2\)</span> aside, the remaining factors are <span class="math">\(3, 5, 7, 11, 13\)</span>; their
+product is how many times <span class="math">\(2\)</span> fits into <span class="math">\(30030\)</span>:</p>
+<pre class="fssnip highlighted"><code lang="fsharp"><span class="pn">[</span> <span onmouseout="hideTip(event, 'fs24', 38)" onmouseover="showTip(event, 'fs24', 38)" class="uc">Instr</span><span class="pn">(</span><span onmouseout="hideTip(event, 'fs25', 39)" onmouseover="showTip(event, 'fs25', 39)" class="m">Expression</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs26', 40)" onmouseover="showTip(event, 'fs26', 40)" class="id">fullSimplify</span><span class="pn">,</span> <span class="s">&quot;multiply out&quot;</span><span class="pn">)</span> <span class="pn">]</span>
+<span class="o">|&gt;</span> <span onmouseout="hideTip(event, 'fs27', 41)" onmouseover="showTip(event, 'fs27', 41)" class="fn">expressionTrace</span>
+    <span class="pn">(</span><span onmouseout="hideTip(event, 'fs14', 42)" onmouseover="showTip(event, 'fs14', 42)" class="id">primes</span>
+     <span class="o">|&gt;</span> <span onmouseout="hideTip(event, 'fs20', 43)" onmouseover="showTip(event, 'fs20', 43)" class="m">List</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs28', 44)" onmouseover="showTip(event, 'fs28', 44)" class="id">filter</span> <span class="pn">(</span><span class="pn">(</span><span class="o">&lt;&gt;</span><span class="pn">)</span> <span class="n">2</span><span class="pn">)</span>
+     <span class="o">|&gt;</span> <span onmouseout="hideTip(event, 'fs20', 45)" onmouseover="showTip(event, 'fs20', 45)" class="m">List</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs21', 46)" onmouseover="showTip(event, 'fs21', 46)" class="id">map</span> <span class="pn">(</span><span onmouseout="hideTip(event, 'fs22', 47)" onmouseover="showTip(event, 'fs22', 47)" class="fn">bigint</span> <span class="o">&gt;</span><span class="pn">&gt;</span> <span onmouseout="hideTip(event, 'fs25', 48)" onmouseover="showTip(event, 'fs25', 48)" class="m">Expression</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs29', 49)" onmouseover="showTip(event, 'fs29', 49)" class="id">FromInteger</span> <span class="o">&gt;</span><span class="pn">&gt;</span> <span onmouseout="hideTip(event, 'fs30', 50)" onmouseover="showTip(event, 'fs30', 50)" class="fn">hold</span><span class="pn">)</span>
+     <span class="o">|&gt;</span> <span onmouseout="hideTip(event, 'fs20', 51)" onmouseover="showTip(event, 'fs20', 51)" class="m">List</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs23', 52)" onmouseover="showTip(event, 'fs23', 52)" class="id">reduce</span> <span class="o">(*)</span><span class="pn">)</span>
+</code></pre>
+<p>1: multiply out:</p>
+<p><span class="math">\(13 \cdot 11 \cdot 7 \cdot 5 \cdot 3\)</span>  <span class="math">\(\Longrightarrow 15015\)</span></p>
+<p><span class="math">\[15015\]</span></p>
+<p>So <span class="math">\(2\)</span> fits into <span class="math">\(30030\)</span> exactly <span class="math">\(15015\)</span> times, giving <span class="math">\(30030 = 2 \cdot 15015\)</span>, and <span class="math">\(N\)</span>
+is one more than that:</p>
+<pre class="fssnip highlighted"><code lang="fsharp"><span onmouseout="hideTip(event, 'fs25', 53)" onmouseover="showTip(event, 'fs25', 53)" class="m">Expression</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs29', 54)" onmouseover="showTip(event, 'fs29', 54)" class="id">FromInteger</span> <span onmouseout="hideTip(event, 'fs19', 55)" onmouseover="showTip(event, 'fs19', 55)" class="id">bigN</span>
+<span class="o">&lt;=&gt;</span> <span onmouseout="hideTip(event, 'fs25', 56)" onmouseover="showTip(event, 'fs25', 56)" class="m">Expression</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs29', 57)" onmouseover="showTip(event, 'fs29', 57)" class="id">FromInteger</span> <span class="m">2I</span> <span class="o">*</span> <span onmouseout="hideTip(event, 'fs30', 58)" onmouseover="showTip(event, 'fs30', 58)" class="fn">hold</span> <span class="pn">(</span><span onmouseout="hideTip(event, 'fs25', 59)" onmouseover="showTip(event, 'fs25', 59)" class="m">Expression</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs29', 60)" onmouseover="showTip(event, 'fs29', 60)" class="id">FromInteger</span> <span class="pn">(</span><span onmouseout="hideTip(event, 'fs19', 61)" onmouseover="showTip(event, 'fs19', 61)" class="id">bigN</span> <span class="o">/</span> <span class="m">2I</span><span class="pn">)</span><span class="pn">)</span> <span class="o">+</span> <span class="m">1Q</span>
+</code></pre>
+<p><span class="math">\[30031 = 2 \cdot 15015 + 1\]</span></p>
+<p>The remainder is <span class="math">\(1\)</span>, not <span class="math">\(0\)</span>, so <span class="math">\(2\)</span> does not divide <span class="math">\(30031\)</span>. The same is true for every
+prime on the list — each one divides <span class="math">\(30030\)</span> evenly, so the <span class="math">\(+1\)</span> is always left behind.
+Here is each prime <span class="math">\(d\)</span> alongside the remainder when <span class="math">\(N\)</span> is divided by it:</p>
+<pre class="fssnip highlighted"><code lang="fsharp"><span class="pn">[</span> <span class="k">for</span> <span onmouseout="hideTip(event, 'fs31', 62)" onmouseover="showTip(event, 'fs31', 62)" class="fn">p</span> <span class="k">in</span> <span onmouseout="hideTip(event, 'fs14', 63)" onmouseover="showTip(event, 'fs14', 63)" class="id">primes</span> <span class="k">-&gt;</span> <span onmouseout="hideTip(event, 'fs32', 64)" onmouseover="showTip(event, 'fs32', 64)" class="fn">string</span> <span onmouseout="hideTip(event, 'fs31', 65)" onmouseover="showTip(event, 'fs31', 65)" class="fn">p</span><span class="pn">,</span> <span onmouseout="hideTip(event, 'fs25', 66)" onmouseover="showTip(event, 'fs25', 66)" class="m">Expression</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs29', 67)" onmouseover="showTip(event, 'fs29', 67)" class="id">FromInteger</span> <span class="pn">(</span><span onmouseout="hideTip(event, 'fs19', 68)" onmouseover="showTip(event, 'fs19', 68)" class="id">bigN</span> <span class="o">%</span> <span onmouseout="hideTip(event, 'fs22', 69)" onmouseover="showTip(event, 'fs22', 69)" class="fn">bigint</span> <span onmouseout="hideTip(event, 'fs31', 70)" onmouseover="showTip(event, 'fs31', 70)" class="fn">p</span><span class="pn">)</span> <span class="pn">]</span>
+</code></pre>
+<p><span class="math">\[\begin{bmatrix}
+2,\; 1\\ 
+3,\; 1\\ 
+5,\; 1\\ 
+7,\; 1\\ 
+11,\; 1\\ 
+13,\; 1
+\end{bmatrix}\]</span></p>
+<p>Every leftover is <span class="math">\(1\)</span> — never <span class="math">\(0\)</span> — so no prime on the list divides <span class="math">\(N\)</span>. But <span class="math">\(N\)</span> is
+bigger than <span class="math">\(1\)</span>, so it factors into primes. Factor it:</p>
+<pre class="fssnip highlighted"><code lang="fsharp"><span onmouseout="hideTip(event, 'fs25', 71)" onmouseover="showTip(event, 'fs25', 71)" class="m">Expression</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs29', 72)" onmouseover="showTip(event, 'fs29', 72)" class="id">FromInteger</span> <span onmouseout="hideTip(event, 'fs19', 73)" onmouseover="showTip(event, 'fs19', 73)" class="id">bigN</span>
+<span class="o">&lt;=&gt;</span> <span class="pn">(</span><span onmouseout="hideTip(event, 'fs33', 74)" onmouseover="showTip(event, 'fs33', 74)" class="fn">primeFactorsExpr</span> <span class="pn">(</span><span onmouseout="hideTip(event, 'fs25', 75)" onmouseover="showTip(event, 'fs25', 75)" class="m">Expression</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs29', 76)" onmouseover="showTip(event, 'fs29', 76)" class="id">FromInteger</span> <span onmouseout="hideTip(event, 'fs19', 77)" onmouseover="showTip(event, 'fs19', 77)" class="id">bigN</span><span class="pn">)</span> <span class="o">|&gt;</span> <span onmouseout="hideTip(event, 'fs34', 78)" onmouseover="showTip(event, 'fs34', 78)" class="m">Option</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs35', 79)" onmouseover="showTip(event, 'fs35', 79)" class="id">get</span><span class="pn">)</span>
+</code></pre>
+<p><span class="math">\[30031 = 509 \cdot 59\]</span></p>
+<p><span class="math">\(30031 = 59 \cdot 509\)</span>. Both factors are prime, and neither is among
+<span class="math">\(2, 3, 5, 7, 11, 13\)</span>. Starting from a list of primes we produced two <em>new</em> primes:
+the list was incomplete.</p>
+<p>Nothing here depended on the choice of list. The next two sections show the same
+two observations hold for <em>any</em> finite list.</p>
+<h2><a name="Observation-1-no-prime-on-the-list-divides" class="anchor" href="#Observation-1-no-prime-on-the-list-divides">Observation 1: no prime on the list divides <span class="math">\(N\)</span></a></h2>
+<p>Single out one prime <span class="math">\(d\)</span> from the list and let <span class="math">\(m\)</span> be the product of all the others.
+The product of the whole list is then <span class="math">\(d\,m\)</span>, so</p>
+<p><span class="math">\[N = d\,m + 1.\]</span></p>
+<p>Subtract <span class="math">\(d\,m\)</span> from both sides to read off the remainder:</p>
+<pre class="fssnip highlighted"><code lang="fsharp"><span class="pn">[</span> <span onmouseout="hideTip(event, 'fs40', 104)" onmouseover="showTip(event, 'fs40', 104)" class="m">Equation</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs41', 105)" onmouseover="showTip(event, 'fs41', 105)" class="id">Instr</span><span class="pn">(</span><span class="s">&quot;subtract $d\\,m$ from both sides&quot;</span><span class="pn">,</span> <span class="k">fun</span> <span onmouseout="hideTip(event, 'fs42', 106)" onmouseover="showTip(event, 'fs42', 106)" class="fn">expr</span> <span class="k">-&gt;</span> <span onmouseout="hideTip(event, 'fs42', 107)" onmouseover="showTip(event, 'fs42', 107)" class="fn">expr</span> <span class="o">-</span> <span onmouseout="hideTip(event, 'fs43', 108)" onmouseover="showTip(event, 'fs43', 108)" class="id">d</span> <span class="o">*</span> <span onmouseout="hideTip(event, 'fs44', 109)" onmouseover="showTip(event, 'fs44', 109)" class="id">m</span><span class="pn">)</span> <span class="pn">]</span>
+<span class="o">|&gt;</span> <span onmouseout="hideTip(event, 'fs45', 110)" onmouseover="showTip(event, 'fs45', 110)" class="fn">equationTrace</span> <span class="pn">(</span><span onmouseout="hideTip(event, 'fs46', 111)" onmouseover="showTip(event, 'fs46', 111)" class="id">N</span> <span class="o">&lt;=&gt;</span> <span onmouseout="hideTip(event, 'fs43', 112)" onmouseover="showTip(event, 'fs43', 112)" class="id">d</span> <span class="o">*</span> <span onmouseout="hideTip(event, 'fs44', 113)" onmouseover="showTip(event, 'fs44', 113)" class="id">m</span> <span class="o">+</span> <span class="m">1Q</span><span class="pn">)</span>
+</code></pre>
+<p>1: subtract <span class="math">\(d\,m\)</span> from both sides:</p>
+<p><span class="math">\(N = dm + 1\)</span>
+<span class="math">\(\Longrightarrow N - dm = 1\)</span></p>
+<p><span class="math">\[N - dm = 1\]</span></p>
+<p>The remainder is <span class="math">\(1\)</span>, never <span class="math">\(0\)</span>, so <span class="math">\(d\)</span> does not divide <span class="math">\(N\)</span>. Seen another way, divide
+through by <span class="math">\(d\)</span>:</p>
+<pre class="fssnip highlighted"><code lang="fsharp"><span class="pn">[</span> <span onmouseout="hideTip(event, 'fs40', 114)" onmouseover="showTip(event, 'fs40', 114)" class="m">Equation</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs41', 115)" onmouseover="showTip(event, 'fs41', 115)" class="id">Instr</span><span class="pn">(</span><span class="s">&quot;divide both sides by $d$&quot;</span><span class="pn">,</span> <span class="k">fun</span> <span onmouseout="hideTip(event, 'fs42', 116)" onmouseover="showTip(event, 'fs42', 116)" class="fn">expr</span> <span class="k">-&gt;</span> <span onmouseout="hideTip(event, 'fs42', 117)" onmouseover="showTip(event, 'fs42', 117)" class="fn">expr</span> <span class="o">/</span> <span onmouseout="hideTip(event, 'fs43', 118)" onmouseover="showTip(event, 'fs43', 118)" class="id">d</span><span class="pn">)</span>
+  <span onmouseout="hideTip(event, 'fs40', 119)" onmouseover="showTip(event, 'fs40', 119)" class="m">Equation</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs41', 120)" onmouseover="showTip(event, 'fs41', 120)" class="id">Instr</span><span class="pn">(</span><span class="s">&quot;split the quotient&quot;</span><span class="pn">,</span> <span onmouseout="hideTip(event, 'fs47', 121)" onmouseover="showTip(event, 'fs47', 121)" class="m">Algebraic</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs48', 122)" onmouseover="showTip(event, 'fs48', 122)" class="id">expand</span><span class="pn">)</span> <span class="pn">]</span>
+<span class="o">|&gt;</span> <span onmouseout="hideTip(event, 'fs45', 123)" onmouseover="showTip(event, 'fs45', 123)" class="fn">equationTrace</span> <span class="pn">(</span><span onmouseout="hideTip(event, 'fs46', 124)" onmouseover="showTip(event, 'fs46', 124)" class="id">N</span> <span class="o">&lt;=&gt;</span> <span onmouseout="hideTip(event, 'fs43', 125)" onmouseover="showTip(event, 'fs43', 125)" class="id">d</span> <span class="o">*</span> <span onmouseout="hideTip(event, 'fs44', 126)" onmouseover="showTip(event, 'fs44', 126)" class="id">m</span> <span class="o">+</span> <span class="m">1Q</span><span class="pn">)</span>
+</code></pre>
+<p>1: divide both sides by <span class="math">\(d\)</span>:</p>
+<p><span class="math">\(N = dm + 1\)</span>
+<span class="math">\(\Longrightarrow \frac{N}{d} = \frac{dm + 1}{d}\)</span></p>
+<p>2: split the quotient:</p>
+<p><span class="math">\(\;\)</span>
+<span class="math">\(\Longrightarrow \frac{N}{d} = m + \frac{1}{d}\)</span></p>
+<p><span class="math">\[\frac{N}{d} = m + \frac{1}{d}\]</span></p>
+<p>The quotient is <span class="math">\(m + \tfrac{1}{d}\)</span>: a whole number <span class="math">\(m\)</span> plus <span class="math">\(\tfrac{1}{d}\)</span>, which is
+not an integer because <span class="math">\(d \geq 2\)</span>. Either way, <span class="math">\(d \nmid N\)</span>. Since <span class="math">\(d\)</span> and <span class="math">\(m\)</span> stood for
+<em>any</em> prime on the list and the product of the rest, this holds for a list of any
+length.</p>
+<h2><a name="Observation-2-has-a-prime-divisor" class="anchor" href="#Observation-2-has-a-prime-divisor">Observation 2: <span class="math">\(N\)</span> has a prime divisor</a></h2>
+<p>Because <span class="math">\(N &gt; 1\)</span>, it has a prime divisor. This is true of every integer greater than
+<span class="math">\(1\)</span>, and it is worth proving, by strong induction on the number <span class="math">\(k\)</span>.</p>
+<p><em>Claim.</em> Every integer <span class="math">\(k \geq 2\)</span> has a prime divisor.</p>
+<p><em>Base.</em> <span class="math">\(k = 2\)</span> is prime, and <span class="math">\(2\)</span> divides <span class="math">\(2\)</span>.</p>
+<p><em>Step.</em> Assume the claim for all integers from <span class="math">\(2\)</span> up to <span class="math">\(k - 1\)</span>. If <span class="math">\(k\)</span> is prime,
+then <span class="math">\(k\)</span> divides <span class="math">\(k\)</span> and we are done. Otherwise <span class="math">\(k\)</span> is composite, say <span class="math">\(k = a\,b\)</span> with
+<span class="math">\(2 \leq a &lt; k\)</span>. The induction hypothesis applies to <span class="math">\(a\)</span>, giving it a prime divisor
+<span class="math">\(q\)</span>, so <span class="math">\(a = q\,c\)</span>. Substitute that into <span class="math">\(k = a\,b\)</span> and divide by <span class="math">\(q\)</span>:</p>
+<pre class="fssnip highlighted"><code lang="fsharp"><span class="pn">[</span> <span onmouseout="hideTip(event, 'fs40', 127)" onmouseover="showTip(event, 'fs40', 127)" class="m">Equation</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs41', 128)" onmouseover="showTip(event, 'fs41', 128)" class="id">Instr</span><span class="pn">(</span><span class="s">&quot;induction hypothesis: $a = q\\,c$&quot;</span><span class="pn">,</span> <span onmouseout="hideTip(event, 'fs49', 129)" onmouseover="showTip(event, 'fs49', 129)" class="fn">replaceSymbolWith</span> <span class="pn">(</span><span onmouseout="hideTip(event, 'fs50', 130)" onmouseover="showTip(event, 'fs50', 130)" class="id">q</span> <span class="o">*</span> <span onmouseout="hideTip(event, 'fs51', 131)" onmouseover="showTip(event, 'fs51', 131)" class="id">c</span><span class="pn">)</span> <span onmouseout="hideTip(event, 'fs52', 132)" onmouseover="showTip(event, 'fs52', 132)" class="id">a</span><span class="pn">)</span>
+  <span onmouseout="hideTip(event, 'fs40', 133)" onmouseover="showTip(event, 'fs40', 133)" class="m">Equation</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs41', 134)" onmouseover="showTip(event, 'fs41', 134)" class="id">Instr</span><span class="pn">(</span><span class="s">&quot;divide both sides by $q$&quot;</span><span class="pn">,</span> <span class="k">fun</span> <span onmouseout="hideTip(event, 'fs42', 135)" onmouseover="showTip(event, 'fs42', 135)" class="fn">expr</span> <span class="k">-&gt;</span> <span onmouseout="hideTip(event, 'fs47', 136)" onmouseover="showTip(event, 'fs47', 136)" class="m">Algebraic</span><span class="pn">.</span><span onmouseout="hideTip(event, 'fs48', 137)" onmouseover="showTip(event, 'fs48', 137)" class="id">expand</span> <span class="pn">(</span><span onmouseout="hideTip(event, 'fs42', 138)" onmouseover="showTip(event, 'fs42', 138)" class="fn">expr</span> <span class="o">/</span> <span onmouseout="hideTip(event, 'fs50', 139)" onmouseover="showTip(event, 'fs50', 139)" class="id">q</span><span class="pn">)</span><span class="pn">)</span> <span class="pn">]</span>
+<span class="o">|&gt;</span> <span onmouseout="hideTip(event, 'fs45', 140)" onmouseover="showTip(event, 'fs45', 140)" class="fn">equationTrace</span> <span class="pn">(</span><span onmouseout="hideTip(event, 'fs53', 141)" onmouseover="showTip(event, 'fs53', 141)" class="id">k</span> <span class="o">&lt;=&gt;</span> <span onmouseout="hideTip(event, 'fs52', 142)" onmouseover="showTip(event, 'fs52', 142)" class="id">a</span> <span class="o">*</span> <span onmouseout="hideTip(event, 'fs54', 143)" onmouseover="showTip(event, 'fs54', 143)" class="id">b</span><span class="pn">)</span>
+</code></pre>
+<p>1: induction hypothesis: <span class="math">\(a = q\,c\)</span>:</p>
+<p><span class="math">\(k = ab\)</span>
+<span class="math">\(\Longrightarrow k = bcq\)</span></p>
+<p>2: divide both sides by <span class="math">\(q\)</span>:</p>
+<p><span class="math">\(\;\)</span>
+<span class="math">\(\Longrightarrow \frac{k}{q} = bc\)</span></p>
+<p><span class="math">\[\frac{k}{q} = bc\]</span></p>
+<p>The quotient <span class="math">\(\tfrac{k}{q} = c\,b\)</span> is a whole number, so <span class="math">\(q\)</span> divides <span class="math">\(k\)</span> — and <span class="math">\(q\)</span> is
+prime. Each composite case replaces <span class="math">\(k\)</span> by the strictly smaller <span class="math">\(a\)</span>, so the descent
+cannot continue forever; it always lands on a prime. (Concretely, this is the descent
+that turned <span class="math">\(30031\)</span> into <span class="math">\(59 \cdot 509\)</span> above.) That proves the claim for every
+<span class="math">\(k \geq 2\)</span>.</p>
+<h2><a name="Putting-it-together" class="anchor" href="#Putting-it-together">Putting it together</a></h2>
+<p>Start with any finite list of primes and form <span class="math">\(N = (\text{their product}) + 1\)</span>. Then
+<span class="math">\(N \geq 2\)</span>, so by Observation 2 it has a prime divisor <span class="math">\(q\)</span>. If <span class="math">\(q\)</span> were on the list,
+Observation 1 would make its remainder in <span class="math">\(N\)</span> equal to <span class="math">\(1\)</span> — but <span class="math">\(q\)</span> divides <span class="math">\(N\)</span>, so
+that remainder is <span class="math">\(0\)</span>. Since <span class="math">\(1 \neq 0\)</span>, the prime <span class="math">\(q\)</span> is not on the list.</p>
+<p>Every finite list of primes therefore omits a prime. No finite list can contain them
+all:</p>
+<blockquote>
+<p><strong>There are infinitely many primes.</strong> <span class="math">\(\blacksquare\)</span></p>
+</blockquote>
+<div class="fsdocs-tip" id="fs1">namespace MathNet</div>
+<div class="fsdocs-tip" id="fs2">namespace MathNet.Symbolics</div>
+<div class="fsdocs-tip" id="fs3">module Utils
+
+from MathNet.Symbolics</div>
+<div class="fsdocs-tip" id="fs4">module NumberProperties
+
+from MathNet.Symbolics</div>
+<div class="fsdocs-tip" id="fs5">Multiple items<br>module Core
+
+from MathNet.Symbolics<br><br>——————————<br>namespace Microsoft.FSharp.Core</div>
+<div class="fsdocs-tip" id="fs6">Multiple items<br>module Vars
+
+from MathNet.Symbolics.Core<br><br>——————————<br>type Vars =
+  new: unit -&gt; Vars
+  static member D: Expression
+  static member Delta: Expression
+  static member Gamma: Expression
+  static member Lambda: Expression
+  static member Omega: Expression
+  static member Phi: Expression
+  static member Theta: Expression
+  static member V: Expression
+  static member Xi: Expression
+  ...<br><br>——————————<br>new: unit -&gt; Vars</div>
+<div class="fsdocs-tip" id="fs7">module Equations
+
+from MathNet.Symbolics</div>
+<div class="fsdocs-tip" id="fs8">val setLatex: unit -&gt; unit</div>
+<div class="fsdocs-tip" id="fs9">val check: label: string -&gt; condition: bool -&gt; unit</div>
+<div class="fsdocs-tip" id="fs10">val label: string</div>
+<div class="fsdocs-tip" id="fs11">val condition: bool</div>
+<div class="fsdocs-tip" id="fs12">val printfn: format: Printf.TextWriterFormat&lt;&#39;T&gt; -&gt; &#39;T</div>
+<div class="fsdocs-tip" id="fs13">val failwithf: format: Printf.StringFormat&lt;&#39;T,&#39;Result&gt; -&gt; &#39;T</div>
+<div class="fsdocs-tip" id="fs14">val primes: int list</div>
+<div class="fsdocs-tip" id="fs15">val primeSeive: n: int -&gt; Prelude.Common.Hashset&lt;int&gt;</div>
+<div class="fsdocs-tip" id="fs16">module Seq
+
+from Microsoft.FSharp.Collections</div>
+<div class="fsdocs-tip" id="fs17">val sort: source: &#39;T seq -&gt; &#39;T seq (requires comparison)</div>
+<div class="fsdocs-tip" id="fs18">val toList: source: &#39;T seq -&gt; &#39;T list</div>
+<div class="fsdocs-tip" id="fs19">val bigN: System.Numerics.BigInteger</div>
+<div class="fsdocs-tip" id="fs20">Multiple items<br>module List
+
+from MathNet.Symbolics.Utils<br><br>——————————<br>module List
+
+from Microsoft.FSharp.Collections<br><br>——————————<br>type List&lt;&#39;T&gt; =
+  | op_Nil
+  | op_ColonColon of Head: &#39;T * Tail: &#39;T list
+  interface IReadOnlyList&lt;&#39;T&gt;
+  interface IReadOnlyCollection&lt;&#39;T&gt;
+  interface IEnumerable
+  interface IEnumerable&lt;&#39;T&gt;
+  member Equals: List&lt;&#39;T&gt; * IEqualityComparer -&gt; bool
+  member GetReverseIndex: rank: int * offset: int -&gt; int
+  member GetSlice: startIndex: int option * endIndex: int option -&gt; &#39;T list
+  static member Cons: head: &#39;T * tail: &#39;T list -&gt; &#39;T list
+  member Head: &#39;T
+  member IsEmpty: bool
+  ...</div>
+<div class="fsdocs-tip" id="fs21">val map: mapping: (&#39;T -&gt; &#39;U) -&gt; list: &#39;T list -&gt; &#39;U list</div>
+<div class="fsdocs-tip" id="fs22">type bigint = System.Numerics.BigInteger</div>
+<div class="fsdocs-tip" id="fs23">val reduce: reduction: (&#39;T -&gt; &#39;T -&gt; &#39;T) -&gt; list: &#39;T list -&gt; &#39;T</div>
+<div class="fsdocs-tip" id="fs24">union case TraceExplain.Instr: (&#39;a -&gt; &#39;a) * string -&gt; TraceExplain&lt;&#39;a&gt;</div>
+<div class="fsdocs-tip" id="fs25">Multiple items<br>module Expression
+
+from MathNet.Symbolics.Core<br><br>——————————<br>module Expression
+
+from MathNet.Symbolics.NumberProperties<br><br>——————————<br>type Expression =
+  | Number of BigRational
+  | IntervalF of Interval
+  | Interval of Expression * Expression
+  | Approximation of Approximation
+  | Identifier of Symbol
+  | Constant of Constant
+  | Sum of Expression list
+  | Product of Expression list
+  | Power of Expression * Expression
+  | Function of Function * Expression
+  ...
+  member Equals: Expression * IEqualityComparer -&gt; bool
+  static member ( * ) : x: Expression * y: Expression -&gt; Expression + 6 overloads
+  static member (+) : x: Expression * y: Expression -&gt; Expression + 6 overloads
+  static member (-) : x: Expression * y: Expression -&gt; Expression + 6 overloads
+  static member (/) : x: Expression * y: Expression -&gt; Expression + 6 overloads
+  static member Abs: x: Expression -&gt; Expression
+  static member AiryAi: x: Expression -&gt; Expression
+  static member AiryAiPrime: x: Expression -&gt; Expression
+  static member AiryBi: x: Expression -&gt; Expression
+  static member AiryBiPrime: x: Expression -&gt; Expression
+  ...</div>
+<div class="fsdocs-tip" id="fs26">val fullSimplify: e: Expression -&gt; Expression</div>
+<div class="fsdocs-tip" id="fs27">val expressionTrace: (Expression -&gt; TraceExplain&lt;Expression&gt; list -&gt; Expression * StepTrace)</div>
+<div class="fsdocs-tip" id="fs28">val filter: predicate: (&#39;T -&gt; bool) -&gt; list: &#39;T list -&gt; &#39;T list</div>
+<div class="fsdocs-tip" id="fs29">static member Expression.FromInteger: x: BigInteger -&gt; Expression</div>
+<div class="fsdocs-tip" id="fs30">val hold: x: Expression -&gt; Expression</div>
+<div class="fsdocs-tip" id="fs31">val p: int</div>
+<div class="fsdocs-tip" id="fs32">Multiple items<br>val string: value: &#39;T -&gt; string<br><br>——————————<br>type string = System.String</div>
+<div class="fsdocs-tip" id="fs33">val primeFactorsExpr: (Expression -&gt; Expression option)</div>
+<div class="fsdocs-tip" id="fs34">Multiple items<br>module Option
+
+from Microsoft.FSharp.Core<br><br>——————————<br>module Option
+
+from MathNet.Symbolics.Utils</div>
+<div class="fsdocs-tip" id="fs35">val get: option: &#39;T option -&gt; &#39;T</div>
+<div class="fsdocs-tip" id="fs36">val sprintf: format: Printf.StringFormat&lt;&#39;T&gt; -&gt; &#39;T</div>
+<div class="fsdocs-tip" id="fs37">val q: int</div>
+<div class="fsdocs-tip" id="fs38">val contains: value: &#39;T -&gt; source: &#39;T seq -&gt; bool (requires equality)</div>
+<div class="fsdocs-tip" id="fs39">val contains: value: &#39;T -&gt; source: &#39;T list -&gt; bool (requires equality)</div>
+<div class="fsdocs-tip" id="fs40">Multiple items<br>module Equation
+
+from MathNet.Symbolics.Equations<br><br>——————————<br>type Equation =
+  interface IEquatable&lt;Equation&gt;
+  new: leq: Expression * req: Expression -&gt; Equation
+  override Equals: o: obj -&gt; bool
+  override GetHashCode: unit -&gt; int
+  override ToString: unit -&gt; string
+  static member ( * ) : eq: Equation * expr: Expression -&gt; Equation + 1 overload
+  static member (+) : eq: Equation * expr: Expression -&gt; Equation + 1 overload
+  static member (-) : eq: Equation * expr: Expression -&gt; Equation + 1 overload
+  static member (/) : eq: Equation * expr: Expression -&gt; Equation + 1 overload
+  static member Apply: f: (Expression -&gt; Expression) -&gt; eq: Equation -&gt; Equation
+  ...<br><br>——————————<br>new: leq: Expression * req: Expression -&gt; Equation</div>
+<div class="fsdocs-tip" id="fs41">val Instr: s: string * f: (Expression -&gt; Expression) -&gt; TraceExplain&lt;Equation&gt;</div>
+<div class="fsdocs-tip" id="fs42">val expr: Expression</div>
+<div class="fsdocs-tip" id="fs43">val d: Expression</div>
+<div class="fsdocs-tip" id="fs44">val m: Expression</div>
+<div class="fsdocs-tip" id="fs45">val equationTrace: current: Equation -&gt; instructions: TraceExplain&lt;Equation&gt; list -&gt; Equation * StepTrace</div>
+<div class="fsdocs-tip" id="fs46">val N: Expression</div>
+<div class="fsdocs-tip" id="fs47">module Algebraic
+
+from MathNet.Symbolics</div>
+<div class="fsdocs-tip" id="fs48">val expand: _arg1: Expression -&gt; Expression</div>
+<div class="fsdocs-tip" id="fs49">val replaceSymbolWith: r: Expression -&gt; x: Expression -&gt; f: Expression -&gt; Expression</div>
+<div class="fsdocs-tip" id="fs50">val q: Expression</div>
+<div class="fsdocs-tip" id="fs51">val c: Expression</div>
+<div class="fsdocs-tip" id="fs52">val a: Expression</div>
+<div class="fsdocs-tip" id="fs53">val k: Expression</div>
+<div class="fsdocs-tip" id="fs54">val b: Expression</div>
+<div class="fsdocs-tip" id="fs55">val r: Equation</div>
+<div class="fsdocs-tip" id="fs56">val e: Expression</div>
+<div class="fsdocs-tip" id="fs57">property Equation.Right: Expression with get</div>
+<div class="fsdocs-tip" id="fs58">val TraceOp: ((Expression -&gt; Expression) -&gt; TraceExplain&lt;Equation&gt;)</div>
+
+<h2>Referenced</h2>No References Linked to.</section></article></body>

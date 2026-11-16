@@ -225,6 +225,7 @@ let rec replaceSymbolAux doall r x f =
         | IsFunctionExpr(Identifier (Symbol _), x,ex) -> Fn.fx2 x (loop ex)
         | FunctionN(fn, l) -> FunctionN(fn, List.map loop l)
         | IsDerivative(f, x, dx) -> FunctionN(f, [loop x; dx ])
+        | Tupled l -> Tupled(List.map loop l)
         | x -> x
     loop f
 
@@ -252,7 +253,7 @@ let rec containsVar x =
     | Generic (y,_) -> containsVar x y
     | Definition(y,z,_) -> containsVar x y || containsVar x z
     | Id (y,_) -> containsVar x y
-    | Product l | Sum l | FunctionN(_, l) -> List.exists (containsVar x) l
+    | Product l | Sum l | FunctionN(_, l) | Tupled l -> List.exists (containsVar x) l
     | _ -> false
 
 /// <summary>
@@ -268,7 +269,7 @@ let rec containsAnyVar =
     | Generic(fx, _)
     | Function(_, fx) -> containsAnyVar fx
     | Definition(a,b, _) -> containsAnyVar a || containsAnyVar b
-    | Product l | Sum l | FunctionN(_, l) -> List.exists containsAnyVar l
+    | Product l | Sum l | FunctionN(_, l) | Tupled l -> List.exists containsAnyVar l
     | _ -> false
 
 /// <summary>
@@ -289,6 +290,7 @@ let replaceSymbols (vars : seq<_>) e =
         | Product l -> Product(List.map loop l)
         | Sum l -> Sum(List.map loop l)
         | FunctionN(fn, l) -> FunctionN(fn, List.map loop l)
+        | Tupled l -> Tupled(List.map loop l)
         | x -> x
     loop e
 
@@ -1429,7 +1431,10 @@ module Expression =
                 Fn.fxn fname x (diff dx (simplifyLoop e))
             | FunctionN(Derivative, [FunctionN(SumOver,fx::exprs);dx]) ->
                 FunctionN(SumOver,FunctionN(Derivative, [fx;dx])::exprs)
-            | FunctionN(f, [ fx; var; a; b ]) as expr ->
+            | FunctionN((Piecewise | LessThan | LessThanOrEqual | GreaterThan | GreaterThanOrEqual
+                        | Equal | NotEqual | And | Or | Not) as f, l) ->
+                Operators.applyN f (List.map simplifyLoop l)
+            | FunctionN((SumOver | ProductOver) as f, [ fx; var; a; b ]) as expr ->
                 match simplifyLoop a, simplifyLoop b with
                 | Number n, Number m ->
                     match f with
@@ -1438,12 +1443,7 @@ module Expression =
                     | ProductOver ->
                         List.reduce (*) [ for i in n .. m -> replaceSymbolWith (Number i) var fx ] |> simplifyLoop
                     | _ -> expr
-                | a', b' ->
-                    match f with
-                    | SumOver
-                    | ProductOver ->
-                        FunctionN(f, [simplifyLoop fx; var; a'; b' ])
-                    | _ -> expr
+                | a', b' -> FunctionN(f, [simplifyLoop fx; var; a'; b' ])
             | FunctionN(Choose,[_ ;IsInteger k]) when k = 0Q -> 1Q
             | FunctionN(Choose,[n; IsInteger k]) when k = 1Q -> n
             | FunctionN(Choose,[AsBigInteger n; AsBigInteger k]) -> Combinatorics.chooseN n k
@@ -1455,6 +1455,7 @@ module Expression =
             | Product l -> List.map simplifyLoop l |> List.fold (*) 1Q
             | Id (x,strtag) when strtag = "" || removeseals -> simplifyLoop x
             | Sum l -> List.map simplifyLoop l |> List.sum
+            | Tupled l -> Tupled (List.map simplifyLoop l)
             | IntervalF i when i.Infimum = i.Supremum -> ofFloat i.Infimum
             | Interval(a,b) when a = b -> a
             | x -> x
@@ -1602,6 +1603,7 @@ module Expression =
             | Summation (fx,var,start, stop) -> summation (iterReplaceIn var) start stop (iterReplaceIn fx)
             | FunctionN(fn, l) ->
                 FunctionN (fn, List.map iterReplaceIn l)
+            | Tupled l -> Tupled (List.map iterReplaceIn l)
             | x -> x
         let newexpr = iterReplaceIn (simplifyLite formula)
         if autosimplify then simplify newexpr else newexpr

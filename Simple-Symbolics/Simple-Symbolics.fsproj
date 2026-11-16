@@ -2,7 +2,7 @@
   <PropertyGroup>
     <TargetFrameworks>net8</TargetFrameworks>
     <Authors>Deen Abiola</Authors>
-    <Version>0.9.9</Version>
+    <Version>0.9.14</Version>
     <Description>Provides functionality over bare mathnet-symbolics, including basic integration, linear algebra, solving and other interesting capabilities (such as combining with probabilistic programming).</Description>
     <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
     <LangVersion>preview</LangVersion>

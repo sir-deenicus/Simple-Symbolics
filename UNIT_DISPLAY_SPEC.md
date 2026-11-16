@@ -114,6 +114,10 @@ Add an optional display basis to `Units` without removing its existing public
 constructors, `AltUnit`, `DisplayWithAltUnit`, or `Units.To` signatures. Preserve
 source compatibility; do not claim binary compatibility without verifying it.
 
+Subsequent API cleanup: `Units.To` now returns `string option`. The obsolete
+coefficient-length tuple field and `UnitDisplay.writtenLength` were removed;
+callers that unpacked the tuple must consume the string directly.
+
 Construction and naming:
 
 - A basic named unit has scale 1 and its own dimension.

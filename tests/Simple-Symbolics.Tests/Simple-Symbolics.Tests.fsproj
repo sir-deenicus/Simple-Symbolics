@@ -8,8 +8,8 @@
     <Compile Include="PhysicalVocabularyTests.fs" />
     <Compile Include="SolverTests.fs" />
     <Compile Include="ScaleWordTests.fs" />
-    <Compile Include="CurrencyRateTests.fs" />
     <Compile Include="UnitEvaluationTests.fs" />
+    <Compile Include="CurrencyRateTests.fs" />
     <Compile Include="FunctionEvaluationTests.fs" />
     <Compile Include="DenominatorSpellingTests.fs" />
     <Compile Include="QuantityFunctionTests.fs" />

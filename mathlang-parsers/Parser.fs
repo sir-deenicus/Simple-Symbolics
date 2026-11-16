@@ -251,8 +251,10 @@ let defineUnitParser =
 // Parser for simple non-basic units
 let basicScaledUnitParser: Parser<UnitExpr, ParseState> =
     choice
-        [ for (str, (multiplier, unit)) in basicScaledUnit ->
-              stringCIReturn str (UnitExpr.Scale(multiplier, UnitExpr.BasicUnit unit)) ]
+        [ for (str, (multiplier, unit)) in basicScaledUnit do
+              let value = UnitExpr.Scale(multiplier, UnitExpr.BasicUnit unit)
+              if str.Length = 1 then yield stringReturn str value
+              else yield stringCIReturn str value ]
 
 // Parser for basic units
 let basicUnitParser: Parser<UnitExpr, ParseState> =
@@ -430,6 +432,7 @@ let builtins =
               "exp", unary Expression.Exp
               "sqrt", unary Expression.Sqrt
               "simplify", unary Expression.simplify
+              "eval", unary Differentiation.Dx
               "expand", unary Algebraic.expand
               "floor", unary floor
               "ceil", unary ceil
@@ -440,7 +443,7 @@ let builtins =
               "factor", { MinArgs = 1; MaxArgs = 2; Apply = factorBuiltin } ],
         StringComparer.OrdinalIgnoreCase)
 
-let isBuiltin name = builtins.ContainsKey name
+let isBuiltin name = builtins.ContainsKey name || String.Equals(name, "D", StringComparison.OrdinalIgnoreCase)
 
 let validateBuiltinArity name n =
     let b = builtins[name]
@@ -462,8 +465,18 @@ let argList : Parser<Expr list, ParseState> =
     between (str_ws "(") (pstring ")") (sepBy1 (expr .>> ws) (str_ws ","))
 
 let callParser : Parser<Expr, ParseState> =
-    pipe2 (identifierString .>> ws) argList (fun name args ->
-        if isBuiltin name then FunctionCall(name, args) else UserFunctionCall(name, args))
+    pipe2 (identifierString .>> ws) argList (fun name args -> name, args)
+    >>= fun (name, args) ->
+        if String.Equals(name, "D", StringComparison.OrdinalIgnoreCase) then
+            match args with
+            | [ body; (Variable(Identifier _) as variable) ] -> preturn (Differential(variable, body))
+            | _ -> fail "D expects an expression and a variable: D(expression, x)"
+        else preturn (if isBuiltin name then FunctionCall(name, args) else UserFunctionCall(name, args))
+
+// Leibniz notation takes the arithmetic expression to its right; parentheses delimit it.
+let derivativeBody, derivativeBodyRef = createParserForwardedToRef<Expr, ParseState> ()
+let differentialParser : Parser<Expr, ParseState> =
+    pstring "d/d" >>. pipe2 (variableParser .>> ws) derivativeBody (fun variable body -> Differential(variable, body))
 
 let solveForParser: Parser<Expr, ParseState> =
     let target = variableParser .>> ws .>> skipStringCI "in" .>> ws
@@ -511,6 +524,7 @@ let standaloneUnitAsOne : Parser<Expr, ParseState> =
 let choices: Parser<Expr, ParseState> =
     choice
         [ attempt defineUnitParser
+          attempt differentialParser
           attempt solveForParser
           attempt solveForAltParser
           attempt logParser
@@ -526,6 +540,7 @@ let choices: Parser<Expr, ParseState> =
 let powchoices: Parser<Expr, ParseState> =
     choice
         [ attempt logParser
+          attempt differentialParser
           attempt (callParser .>> ws)
           attempt (parens .>> ws)
           attempt (variableParser .>> ws)
@@ -599,9 +614,15 @@ let statement, statementRef = createParserForwardedToRef<Expr, ParseState> ()
 // Parse addition and subtraction
 do
     let arithmetic = chainl1 factor (addOp <|> subOp |>> opApply)
+    derivativeBodyRef.Value <- arithmetic
+
+    // A trailing ? evaluates derivative notation in the whole arithmetic expression.
+    let evaluatedArithmetic =
+        pipe2 arithmetic (opt (pchar '?' .>> ws)) (fun body evaluate ->
+            if evaluate.IsSome then FunctionCall("eval", [body]) else body)
 
     let equationParser =
-        pipe2 arithmetic (opt (ws >>. pchar '=' >>. ws >>. arithmetic)) (fun left rightOpt ->
+        pipe2 evaluatedArithmetic (opt (ws >>. pchar '=' >>. ws >>. evaluatedArithmetic)) (fun left rightOpt ->
             match rightOpt with
             | Some right -> Equation(left, right)
             | None -> left)
@@ -611,13 +632,13 @@ do
         let name =
             identifierString >>= fun n -> if isBuiltin n then fail "built-in function name" else preturn n
         let parameters = between (str_ws "(") (str_ws ")") (sepBy1 (identifierString .>> ws) (str_ws ","))
-        pipe3 (name .>> ws) parameters (pchar '=' >>. ws >>. arithmetic) (fun name ps body ->
+        pipe3 (name .>> ws) parameters (pchar '=' >>. ws >>. evaluatedArithmetic) (fun name ps body ->
             DefineFunction(name, ps, body))
 
     // x <- body. Only at the start of a line, like a definition. `<` is not an operator yet;
     // if comparisons are added, `<-` stays assignment and `x < -3` needs the space.
     let assignParser : Parser<Expr, ParseState> =
-        pipe2 (identifierString .>> ws) (pstring "<-" >>. ws >>. arithmetic) (fun name body -> Assign(name, body))
+        pipe2 (identifierString .>> ws) (pstring "<-" >>. ws >>. evaluatedArithmetic) (fun name body -> Assign(name, body))
 
     // Definitions are recognised only at the start of a line, so `f(x) = 3` inside an
     // expression (e.g. after `solve for x in`) is an equation.

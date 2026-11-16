@@ -61,14 +61,6 @@ let rec unitExprToUnits =
     | UnitExpr.Divide(u1, u2) -> unitExprToUnits u1 / unitExprToUnits u2
     | UnitExpr.Power(u, n) -> unitExprToUnits u ** n
 
-/// One parsed unit, before applying a literal's coefficient, retains its complete scale.
-let private unitLiteralValue unit =
-    unitExprToUnits unit
-    |> Units.Units.BasisOfOne
-    |> Option.map Units.Units.FromBasis
-    |> Option.defaultWith (fun () ->
-        failwith "unit literal: the unit must have a nonzero finite numeric scale")
-
 let private physicsKinds =
     [ Units.meter.Unit, Length
       Units.sec.Unit, Time
@@ -93,7 +85,7 @@ let unitTypesToPhysicsUnits unit =
     | true, kind -> Some kind
     | false, _ -> None
 
-/// The physical kind suffix is omitted when the unit has no known kind.
+/// " (Length)" after a quantity, or nothing for a unit with no known quantity.
 let physicsTerm u =
     match unitTypesToPhysicsUnits u with
     | Some p -> $" ({p})"
@@ -115,30 +107,59 @@ let scaledUnitLookUp =
     |> List.distinctBy fst
     |> Dict.ofSeq
 
-/// A compound conversion target is written by its parts: a base unit by its symbol, a k, c or m
-/// scale of a base unit by that prefix, and any other part by its canonical label.
-let rec private compoundTargetLabel (unit: UnitExpr) =
-    let grouped part =
-        match part with
-        | UnitExpr.Multiply _ | UnitExpr.Divide _ -> $"({compoundTargetLabel part})"
-        | _ -> compoundTargetLabel part
-    match unit with
-    | UnitExpr.BasicUnit u -> string u
-    | UnitExpr.Scale(n, UnitExpr.BasicUnit u) when n = 1 / 100Q -> $"c{u}"
-    | UnitExpr.Scale(n, UnitExpr.BasicUnit u) when n = 1000Q -> $"k{u}"
-    | UnitExpr.Scale(n, UnitExpr.BasicUnit u) when n = 1 / 1000Q -> $"m{u}"
-    | UnitExpr.Multiply(a, b) -> $"{compoundTargetLabel a}*{compoundTargetLabel b}"
-    | UnitExpr.Divide(a, b) -> $"{compoundTargetLabel a}/{grouped b}"
-    | UnitExpr.Power(a, n) -> $"{grouped a}^{n}"
-    | _ ->
-        match scaledUnitLookUp.TryGetValue(unit.Simplify()) with
-        | true, label -> label
-        | false, _ -> string (unitExprToUnits unit)
+/// A parsed unit as the library's display basis: the magnitude of one unit, its dimension, and
+/// its notation. Preserve established labels, then use the canonical known alias.
+/// Only unrecognized scales keep an explicit multiplier. Expects a simplified UnitExpr.
+let rec unitExprToBasis (unitExpr: UnitExpr) : Units.UnitDisplayBasis =
+    match unitExpr with
+    | UnitExpr.BasicUnit u ->
+        let v = basicUnitTypeToUnit u
+        { Units.UnitDisplayBasis.Scale = v.Quantity
+          Dimension = v.Unit
+          Notation = Units.UnitDisplay.Named(string u) }
+    | UnitExpr.Scale(n, inner) ->
+        let b = unitExprToBasis inner
+        let name =
+            match inner with
+            | UnitExpr.BasicUnit ((M | S | G | L | N | J | W) as u) when n = 1000Q -> Some("k" + string u)
+            | UnitExpr.BasicUnit ((M | S | G | L | N | J | W) as u) when n = 1 / 100Q -> Some("c" + string u)
+            | UnitExpr.BasicUnit ((M | S | G | L | N | J | W) as u) when n = 1 / 1000Q -> Some("m" + string u)
+            | _ ->
+                match scaledUnitLookUp.TryGetValue unitExpr with
+                | true, label -> Some label
+                | false, _ -> None
 
-let conversionCount (target: Units.Units) (source: Units.Units) =
+        { b with
+            Scale = n * b.Scale
+            Notation =
+                match name with
+                | Some label -> Units.UnitDisplay.Named label
+                | None -> Units.UnitDisplay.scaled n b.Notation }
+    | (UnitExpr.Multiply _ | UnitExpr.Divide _ | UnitExpr.Power _) when scaledUnitLookUp.ContainsKey unitExpr ->
+        let v = unitExprToUnits unitExpr
+        { Units.UnitDisplayBasis.Scale = v.Quantity
+          Dimension = v.Unit
+          Notation = Units.UnitDisplay.Named(scaledUnitLookUp.[unitExpr]) }
+    | UnitExpr.Multiply(a, b) -> Units.UnitDisplayBasis.mul (unitExprToBasis a) (unitExprToBasis b)
+    | UnitExpr.Divide(a, b) -> Units.UnitDisplayBasis.div (unitExprToBasis a) (unitExprToBasis b)
+    | UnitExpr.Power(u, n) -> Units.UnitDisplayBasis.pow (unitExprToBasis u) n
+
+/// The requested unit's label in the current format, without converting it or attaching a quantity.
+let unitLabel (unitExpr: UnitExpr) =
+    Units.UnitDisplay.format (expressionFormat = LatexFormat) (unitExprToBasis (unitExpr.Simplify())).Notation
+
+/// One parsed unit, before applying a literal's coefficient. The value keeps the unit's complete
+/// scale, and its display basis is the parsed label, such as km, so that errors name the unit as written.
+let private unitLiteralValue (unit: UnitExpr) =
+    let basis = unitExprToBasis (unit.Simplify())
+    if Units.UnitDisplayBasis.isUsableScale basis.Scale then Units.Units.FromBasis basis
+    else failwith "unit literal: the unit must have a nonzero finite numeric scale"
+
+/// The count of target units in source. The target keeps its parsed form, so that an error names it as written.
+let conversionCount (targetExpr: UnitExpr, target: Units.Units) (source: Units.Units) =
     match Units.toUnitQuantity target source with
     | Some count -> count
-    | None -> failwithf "Cannot convert %O to %O" source.Unit target.Unit
+    | None -> failwithf "Cannot convert %s to %s" source.UnitLabel (unitLabel targetExpr)
 
 /// Applies the internal exchange cost once before an explicit currency conversion.
 let private applyCurrencyFriction (targets: Units.Units list) (source: Units.Units) =
@@ -158,7 +179,7 @@ let toCompoundUnits (targets: (UnitExpr * Units.Units) list) (x: Units.Units) : 
     let rec iterate x converted = function
         | [] -> List.rev converted
         | ((_, targetUnit) as target)::rest ->
-            let qty = conversionCount targetUnit x
+            let qty = conversionCount target x
             let wholeAndFraction =
                 if List.isEmpty rest then None
                 else
@@ -205,16 +226,6 @@ type ExpressionChoice =
     | EvaluationError of string
 
     member this.PrettyPrint() =
-        let compoundUnitLabel (unitExpr: UnitExpr, targetUnit: Units.Units) =
-            match scaledUnitLookUp.TryGetValue(unitExpr.Simplify()) with
-            | true, lbl -> lbl
-            | false, _ ->
-                // Fallback: use the UnitExpr's string representation
-                match unitExpr with
-                | UnitExpr.BasicUnit ut -> ut.ToString()
-                | UnitExpr.Scale(_, UnitExpr.BasicUnit ut) -> ut.ToString()
-                | _ -> targetUnit.AltUnit
-
         let prettifyCompoundUnits (values: (Expression * (UnitExpr * Units.Units)) list) : string =
             let shown =
                 values
@@ -237,7 +248,7 @@ type ExpressionChoice =
                 | Approximation (Real r) when r < 0.0 -> Approximation (Real(-r))
                 | _ -> qty
             shown
-            |> List.mapi (fun i (qty, target) ->
+            |> List.mapi (fun i (qty, (unitExpr, _)) ->
                 let qty = if negative && i > 0 then magnitude qty else qty
                 let qtyStr = 
                     match qty with
@@ -247,25 +258,15 @@ type ExpressionChoice =
                     | Expression.Number _ -> fmt (Rational.round(qty, 3))
                     | Approximation (Real r) -> r.ToString("0.###", Globalization.CultureInfo.InvariantCulture)
                     | _ -> fmt qty
-                sprintf "%s %s" qtyStr (compoundUnitLabel target))
+                sprintf "%s %s" qtyStr (unitLabel unitExpr))
             |> String.concat ", "
             
-        let prettifyUnits (u: Units.Units) =
-            match u.Quantity with
-            | Expression.Number n when n = 1N -> fmt u.Unit
-            | Expression.Number n when n = 1000N -> $"kilo{fmt u.Unit}"
-            | Expression.Number n when
-                n.IsInteger
-                && BigInteger.Remainder(BigRational.ToBigInt(n), 8I) = 0I
-                && containsVar ! "bits" u.Unit
-                ->
-                let rep = replaceSymbolWith ! "bytes" ! "bits" u.Unit
-
-                match pow10ToPrefix n with
-                | None -> $"{Units.simplifyUnitDesc u}"
-                | Some s -> $"{s}{fmt rep}"
-            | _ -> $"{Units.simplifyUnitDesc u}"
-
+        // Explicit conversions show decimals; the physical coefficient stays exact.
+        let conversionCoefficient q =
+            match q with
+            | Expression.Number n when n.IsInteger -> q, fmt q
+            | _ -> Units.UnitDisplay.roundedCoefficient 4 q
+        let conversionText q = snd (conversionCoefficient q)
         let basicUnitToPhysicsTerm = UnitExpr.BasicUnit >> physicsTerm
 
         match this with
@@ -303,7 +304,7 @@ type ExpressionChoice =
             let formatted = prettifyCompoundUnits results  
             if formatted = "" then "0"
             else formatted
-        | ForcedUnitExpression(q, tounitexpr, asUnit) ->
+        | ForcedUnitExpression(q, tounitexpr, _) ->
             let formatCurrency symbol =
                 let qf = Expression.forceToFloat q
                 let magnitude = absf qf
@@ -313,27 +314,26 @@ type ExpressionChoice =
                 (if qf < 0.0 then "-" else "") + symbol + amount
             match tounitexpr with
             | UnitExpr.BasicUnit USD -> formatCurrency "$"
-            | UnitExpr.BasicUnit u -> $"{fmt q} {u}{basicUnitToPhysicsTerm u}"
+            | UnitExpr.BasicUnit u -> $"{conversionText q} {u}{basicUnitToPhysicsTerm u}"
             | UnitExpr.Scale(_, UnitExpr.BasicUnit USD) as currscale ->
-                let currlbl = 
+                let currlbl =
                     match scaledUnitLookUp.TryGetValue currscale with
                     | true, lbl -> lbl
-                    | false, _ -> "usd" 
+                    | false, _ -> "usd"
                 formatCurrency (currencyCodeToSymbol currlbl)
 
             | UnitExpr.Scale(n, UnitExpr.BasicUnit u) when n = 1 / 100Q ->
-                $"{fmt q} c{u}{basicUnitToPhysicsTerm u}"
+                $"{conversionText q} c{u}{basicUnitToPhysicsTerm u}"
             | UnitExpr.Scale(n, UnitExpr.BasicUnit u) when n = 1000Q ->
-                $"{fmt q} k{u}{basicUnitToPhysicsTerm u}"
+                $"{conversionText q} k{u}{basicUnitToPhysicsTerm u}"
             | UnitExpr.Scale(n, UnitExpr.BasicUnit u) when n = 1 / 1000Q ->
-                $"{fmt q} m{u}{basicUnitToPhysicsTerm u}"
-            | UnitExpr.Scale(n, UnitExpr.BasicUnit Ft) when n = 1 / 12Q -> $"{fmt q} in (length)"
-            | unit ->
-                match scaledUnitLookUp.TryGetValue(unit.Simplify()) with
-                | true, label -> $"{fmt (Rational.simplifyNumbers 4 q)} {label}{physicsTerm unit}"
-                | false, _ when (match unit with UnitExpr.Multiply _ | UnitExpr.Divide _ | UnitExpr.Power _ -> true | _ -> false) ->
-                    $"{fmt (Rational.simplifyNumbers 4 q)} {compoundTargetLabel unit}{physicsTerm unit}"
-                | false, _ -> $"{fmt (Rational.simplifyNumbers 4 q)} {prettifyUnits asUnit}"
+                $"{conversionText q} m{u}{basicUnitToPhysicsTerm u}"
+            | UnitExpr.Scale(n, UnitExpr.BasicUnit Ft) when n = 1 / 12Q -> $"{conversionText q} in (length)"
+            | _ ->
+                // The coefficient counts units of the requested basis, and that basis is what prints.
+                let basis = unitExprToBasis (tounitexpr.Simplify())
+                let coefficient = Units.moneyCoefficient basis.Dimension conversionCoefficient
+                Units.UnitDisplay.formatQuantity coefficient q basis.Notation + physicsTerm tounitexpr
         | PureExpression e -> fmt e
         | String s | EvaluationError s -> s
 
@@ -459,7 +459,7 @@ let rec evalUnitExpr (scope: Scope) =
         failwith "format not valid in unit expression context"
     | _ -> failwith "invalid unit expression"
 
-let evalExpr (scope: Scope) e =
+let rec evalExpr (scope: Scope) e =
     let opfun op a b =
         match (a, b) with
         | Some a', Some b' -> Some(op a' b')
@@ -476,6 +476,11 @@ let evalExpr (scope: Scope) e =
         | Power(a, b) -> opfun (fun a b -> a ** b) (eval a) (eval b)
         | Variable(Identifier(Symbol s)) when (scope.Var s).IsSome -> eval (scope.Var s).Value
         | Variable v -> Some v
+        | Differential(Variable(Identifier(Symbol name) as variable), body) ->
+            let symbolicScope =
+                { scope with Var = fun s -> if s = name then None else scope.Var s }
+            evalExpr symbolicScope body |> Option.map (diff variable)
+        | Differential _ -> failwith "Differentiation requires a symbolic variable; differentiate before substituting a numeric argument."
         | Log(base_, arg) -> Option.map2 (fun b a -> Expression.Log(b, a)) (eval base_) (eval arg)
         | FunctionCall(f, args) ->
             let values = List.map eval args
@@ -517,7 +522,7 @@ let rec evalStatement (scope: Scope) =
     | ForcedUnitOutput(e, u) ->
         let target = unitExprToUnits (u.Simplify())
         let value = evalUnitExpr e |> evalUnitValue |> applyCurrencyFriction [target]
-        ForcedUnitExpression(conversionCount target value, u, target)
+        ForcedUnitExpression(conversionCount (u, target) value, u, target)
     | ForcedCompoundUnitOutput(e, us) ->
         let targets = us |> List.map (fun u -> u, unitExprToUnits (u.Simplify()))
         let value = evalUnitExpr e |> evalUnitValue |> applyCurrencyFriction (targets |> List.map snd)

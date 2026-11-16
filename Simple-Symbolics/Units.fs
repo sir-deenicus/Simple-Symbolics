@@ -167,18 +167,6 @@ module UnitDisplay =
                 let shown = Rational.simplifyNumbers digits c
                 shown, shown.ToFormattedString()
 
-    /// How long the coefficient is when written to one decimal place, zeros included: 1.0 is 3
-    /// and 166.7 is 5. Units.To retains this legacy length in its public result;
-    /// automatic unit selection uses structural scoring instead.
-    let writtenLength (coefficient : Expression) =
-        match Expression.toFloat (Expression.simplify coefficient) with
-        | Some f ->
-            let q, places = if absf f >= 1. then System.Math.Round(f, 1), 1 else smartroundEx 2 f
-            let magnitude = if q = 0. then 0. else floorf (log10f (absf q))
-            if magnitude < -4. || magnitude > 6. then (Expression.toSigDigitString 3 q).Length
-            else (q.ToString("N" + string (min places 15))).Length
-        | None -> (snd (roundedCoefficient 2 coefficient)).Length
-
     let private groupCoefficient isLatex (shown : Expression) text =
         let isQuotient = function
             | Number n -> not n.IsInteger
@@ -375,6 +363,16 @@ type Units(q : Expression, u : Expression, ?altUnit, ?dispAltUnit) =
                 UnitDisplay.format false notation
         and set (name : string) = basis <- UnitDisplayBasis.ofName q u name
 
+    /// The unit of this value in the current format, without its quantity: "a plain number"
+    /// when dimensionless, even with a preference such as km/m; else the preferred notation,
+    /// such as kg for 3 kg, or the dimension when there is no preference.
+    member __.UnitLabel =
+        if u = 1Q then "a plain number"
+        else
+            match basis with
+            | Some preferred -> UnitDisplay.format (expressionFormat = LatexFormat) preferred.Notation
+            | None -> u.ToFormattedString()
+
     member __.DisplayWithAltUnit
         with get () = dispaltunit
         and  set t = dispaltunit <- t
@@ -423,7 +421,7 @@ type Units(q : Expression, u : Expression, ?altUnit, ?dispAltUnit) =
             Units.Create(a.Quantity + b.Quantity, a.Unit, a.DisplayBasis |> Option.orElse b.DisplayBasis)
         elif b.Unit = 0Q then Units.Create(a.Quantity, a.Unit, a.DisplayBasis)
         elif a.Unit = 0Q then Units.Create(b.Quantity, b.Unit, b.DisplayBasis)
-        else failwith $"Units don't match {a.Unit}, {b.Unit}"
+        else failwith $"Units don't match {a.UnitLabel}, {b.UnitLabel}"
     static member (+) (a : Units, b : int) = a + Units(ofInteger b, 1Q, "")
     static member (+) (a : int, b:Units) = Units(ofInteger a, 1Q, "") + b
 
@@ -492,7 +490,7 @@ type Units(q : Expression, u : Expression, ?altUnit, ?dispAltUnit) =
     static member (/) (a : Expression, b : Units) =
         Units.Create(a / b.Quantity, 1 / b.Unit, b.DisplayBasis |> Option.map UnitDisplayBasis.reciprocal)
 
-    /// a written as a count of b, e.g. 27.0 km/hr, with the legacy 1-digit rounding.
+    /// a written as a count of b, e.g. 27 km/hr, rounded to 3 significant digits.
     /// None when the dimensions differ or b's magnitude is not a usable scale
     /// (zero or symbolic): no other unit is substituted for the requested one.
     static member To(a : Units, b : Units) =
@@ -501,12 +499,12 @@ type Units(q : Expression, u : Expression, ?altUnit, ?dispAltUnit) =
             match Units.BasisOfOne b with
             | Some target ->
                 let coefficient = UnitDisplayBasis.coefficient target a.Quantity
-                Some(UnitDisplay.formatQuantity (UnitDisplay.roundedCoefficient 3) coefficient target.Notation, UnitDisplay.writtenLength coefficient)
+                Some(UnitDisplay.formatQuantity (UnitDisplay.roundedCoefficient 3) coefficient target.Notation)
             | None ->
                 // b's dimension has no notation, e.g. meters^(1/2): the legacy label.
                 let altunit = Units.numstr b.Quantity + " " + b.Unit.ToFormattedString()
                 let _, qstr = UnitDisplay.roundedCoefficient 3 (a / b).Quantity
-                Some(sprintf "%s%s%s" qstr (space()) altunit, UnitDisplay.writtenLength (a / b).Quantity)
+                Some(sprintf "%s%s%s" qstr (space()) altunit)
 
     static member ToUnitQuantity(a : Units, b : Units) =
         if a.Unit = b.Unit then
@@ -793,9 +791,23 @@ let toUnitsN units x =
 
 let toUnits2 major minor x = toUnitsN [major;minor] x
 
+/// A UnitDisplay.formatQuantity policy for a coefficient of `dimension`. A count of money, whose
+/// dimension has money in its numerator, reads in words from a million up, as an amount of money
+/// alone does: 14,870,000 USD/year is 14.87 million USD/year. Every other coefficient takes `otherwise`.
+let moneyCoefficient dimension (otherwise : Expression -> Expression * string) =
+    if not (containsVar usd.Unit (Rational.numerator dimension)) then otherwise
+    else
+        fun coefficient ->
+            match Expression.toFloat coefficient with
+            // numberToEnglish names magnitudes from a million up and gives digits below that.
+            | Some f when abs f >= 1e6 ->
+                // Words are decimals, so the shown value is the float, which is never parenthesized.
+                ofFloat f, (if f < 0.0 then "-" else "") + (numberToEnglish 2 (abs f)).Replace(" ", space())
+            | _ -> otherwise coefficient
+
 let simplifyUnitDescAux suppressDesc numsimplify (u : Units) =
     let dollar() = if expressionFormat = InfixFormat then "$" else " \\$"
-    let shown c = let s = numsimplify c in s, fmt s
+    let shown = moneyCoefficient u.Unit (fun c -> let s = numsimplify c in s, fmt s)
     let render basis =
         UnitDisplay.formatQuantity shown
             (UnitDisplayBasis.coefficient basis u.Quantity) basis.Notation
@@ -809,10 +821,15 @@ let simplifyUnitDescAux suppressDesc numsimplify (u : Units) =
             UnitDisplay.formatQuantity shown u.Quantity UnitDisplay.One
             + space() + fmt u.Unit
     
-    let fmtString n (e : Expression) =
+    // An amount of money shows its cents below a million and reads in words from a million up.
+    // Rational.toEnglish keeps only three significant digits below a million, so it serves the words.
+    let fmtAmount (e : Expression) =
         let e' = Expression.simplify e
-        let s = Rational.toEnglish n e'
-        if s = "" then fmt (numsimplify e') else s
+        match Expression.toFloat e' with
+        | Some f when abs f < 1e6 -> f.ToString("N2", System.Globalization.CultureInfo.InvariantCulture)
+        | _ ->
+            let s = Rational.toEnglish 2 e'
+            if s = "" then fmt (numsimplify e') else s
         
     if u.Unit = usd.Unit then 
         let amount = tounits usd u   
@@ -824,8 +841,8 @@ let simplifyUnitDescAux suppressDesc numsimplify (u : Units) =
         let formatted =
             if negative then
                 let symbol = if expressionFormat = InfixFormat then "-$" else " -\\$"
-                symbol + fmtString 2 (-amount)
-            else dollar() + fmtString 2 amount
+                symbol + fmtAmount (-amount)
+            else dollar() + fmtAmount amount
         let r = formatted + if suppressDesc then "" else " (Currency)"
         r.Replace(" ", space())
     else

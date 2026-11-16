@@ -2,7 +2,9 @@
 
 ## Behaviour
 
-`commandline-calc --file <path>` runs one mathlang statement per physical line. The file option selects calculator mode and prints only the transcript, without the interactive banner or mode prompt. The runner creates one environment for the file. Definitions, assignments and custom units therefore affect later statements. Whitespace-only lines produce no output. Transcript numbers retain the physical line numbers, including skipped blank lines.
+`commandline-calc --file <path>` runs one mathlang statement per physical line. The file option selects calculator mode without the startup banner or mode prompt. The file and interactive calculator share one environment. Definitions, variables and custom units therefore remain available after the file finishes. Whitespace-only lines produce no output. Transcript numbers retain the physical line numbers, including skipped blank lines.
+
+The calculator continues interactively after the file when both console input and output are interactive. A short message explains the continuation and the `q` command to quit. A run with either stream redirected prints only the file transcript and exits without starting the interactive calculator.
 
 Each statement prints its source with the existing `In [n]:` format. A successful evaluation prints the existing formatted value with `Out[n]:`. An assignment prints its evaluated value. Function definitions retain their existing confirmation text.
 
@@ -15,9 +17,9 @@ In [2]: a + 3
 Out[2]: 5
 ```
 
-The runner reports the physical line number for a parse failure, an `EvaluationError` or a `Failure` raised while formatting the result. The runner continues with the next statement. Any reported line failure or file-reading failure produces a nonzero exit status. A successful file, including an empty file, produces zero. The existing interactive calculator and dice modes keep their command forms and result display.
+The runner reports the physical line number for a parse failure, an `EvaluationError` or a `Failure` raised while formatting the result. The runner continues with the next statement. A run with interactive input and output continues in the calculator even after a line failure or file-reading failure. The process retains the file exit status after the interactive calculator quits. Any reported line failure or file-reading failure produces a nonzero exit status. A successful file, including an empty file, produces zero. The existing interactive calculator and dice modes keep their command forms and result display.
 
-The stdout stream contains the transcript. Exchange-rate download progress and failures use stderr. Compound-unit formatting prints only the formatted result.
+The stdout stream contains the transcript and any interactive continuation message, prompts and results. Exchange-rate download progress and failures use stderr. Compound-unit formatting prints only the formatted result.
 
 ## Implementation
 

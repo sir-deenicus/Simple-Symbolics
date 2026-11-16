@@ -118,8 +118,7 @@ let evaluateFileLine env source =
         | EvaluationError message -> Result.Error message
         | result -> try Result.Ok (result.PrettyPrint()) with Failure msg -> Result.Error msg
 
-let runFile path =
-    let env = Env.Create()
+let runFile env path =
     try
         let _, failed =
             IO.File.ReadLines path
@@ -148,7 +147,12 @@ let runFile path =
 let main argv =
     Console.OutputEncoding <- Text.Encoding.UTF8
     match argv with
-    | [| "--file"; path |] when not (String.IsNullOrWhiteSpace path) -> runFile path
+    | [| "--file"; path |] when not (String.IsNullOrWhiteSpace path) ->
+        let exitCode = runFile env path
+        if not Console.IsInputRedirected && not Console.IsOutputRedirected then
+            printfn "Continuing in the calculator. Type 'q' to quit."
+            repl 1 ""
+        exitCode
     | args when Array.contains "--file" args ->
         eprintfn "Usage: commandline-calc --file <path>"
         1

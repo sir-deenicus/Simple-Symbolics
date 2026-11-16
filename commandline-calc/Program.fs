@@ -146,6 +146,7 @@ let runFile path =
 
 [<EntryPoint>]
 let main argv =
+    Console.OutputEncoding <- Text.Encoding.UTF8
     match argv with
     | [| "--file"; path |] when not (String.IsNullOrWhiteSpace path) -> runFile path
     | args when Array.contains "--file" args ->

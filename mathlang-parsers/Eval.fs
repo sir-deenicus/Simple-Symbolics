@@ -46,6 +46,8 @@ let basicUnitTypeToUnit =
     | UnitTypes.USD -> Units.usd
     | UnitTypes.Bits -> Units.bits
     | UnitTypes.Flop -> Units.flop
+    | UnitTypes.K -> Units.K
+    | UnitTypes.A -> Units.amps
     | UnitTypes.Custom key -> Units.Units(key, key)
     | UnitTypes.UnavailableCurrency code -> failwithf "Exchange rate unavailable for %s" code
     | _ -> failwith "unit type not supported"
@@ -79,7 +81,11 @@ let private physicsKinds =
       Units.usd.Unit, Currency
       Units.unitless.Unit, PhysicsUnits.Unitless
       Units.flop.Unit, Computation
-      Units.flops.Unit, ComputationRate ] |> dict
+      Units.flops.Unit, ComputationRate
+      Units.K.Unit, Temperature
+      Units.amps.Unit, ElectricCurrent
+      Units.C.Unit, Charge
+      Units.volt.Unit, Voltage ] |> dict
 
 let unitTypesToPhysicsUnits unit =
     let dimension = (unitExprToUnits unit).Unit

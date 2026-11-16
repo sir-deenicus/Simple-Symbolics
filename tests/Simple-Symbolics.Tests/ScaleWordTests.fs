@@ -9,7 +9,8 @@ open SimpleSymbolics.MathLang.Types
 
 let private scaleCases = gen {
     let! word, exponent =
-        Gen.elements ["million", 6; "billion", 9; "trillion", 12; "quadrillion", 15]
+        Gen.elements ["million", 6; "billion", 9; "trillion", 12; "quadrillion", 15; "quintillion", 18; "sextillion", 21
+                      "septillion", 24; "octillion", 27; "nonillion", 30; "decillion", 33]
     let! coefficient = Gen.choose (1, 9)
     let! suffix = Gen.elements [""; "s"]
     let spelling = word + suffix

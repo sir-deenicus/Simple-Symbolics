@@ -49,10 +49,10 @@ let tests =
 
         testCase "one-letter built-ins require exact names during inflection" <| fun _ ->
             let env = Env.Create()
-            match evaluate env "1 s", evaluate env "1 ms" with
+            match evaluate env "1 s", evaluate env "1 ls" with
             | UnitExpression seconds, UnitExpression unknown ->
                 Expect.equal seconds.Unit Units.sec.Unit "s remains the exact second alias"
-                Expect.equal unknown.Unit (Units.Units "ms").Unit "ms keeps its custom dimension"
-                Expect.notEqual unknown.Unit Units.meter.Unit "inflection cannot infer m from ms"
-            | result -> failtestf "Expected second and custom ms quantities, got %A" result
+                Expect.equal unknown.Unit (Units.Units "ls").Unit "ls keeps its custom dimension"
+                Expect.notEqual unknown.Unit Units.liter.Unit "inflection cannot infer l from ls"
+            | result -> failtestf "Expected second and custom ls quantities, got %A" result
     ]

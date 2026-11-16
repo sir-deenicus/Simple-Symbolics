@@ -15,6 +15,10 @@ type PhysicsUnits =
     | Information
     | Computation
     | ComputationRate
+    | Temperature
+    | ElectricCurrent
+    | Charge
+    | Voltage
     | Currency
     | Unitless
 
@@ -31,6 +35,8 @@ type UnitTypes =
     | USD
     | Bits
     | Flop
+    | K
+    | A
     | Unitless
     | Custom of string 
     | UnavailableCurrency of string
@@ -48,6 +54,8 @@ type UnitTypes =
         | USD -> "usd"
         | Bits -> "bits"
         | Flop -> "flop"
+        | K -> "K"
+        | A -> "A"
         | Unitless -> "unitless"
         | Custom s -> s
         | UnavailableCurrency code -> code.ToLowerInvariant()

@@ -52,13 +52,20 @@ let currencyDefinition (rates: Dictionary<string, float>) (target: string) =
     | _ -> unavailable
 
 
-let unitPrefixes =
-    [ "giga", Units.billion
-      "mega", Units.million
-      "kilo", 1000Q
-      "milli", 1 / 1000Q
-      "k", 1000Q
-      "c", 1 / 100Q ]
+// Each SI prefix has a word and a symbol spelling. A word joins only unit words and a symbol joins
+// only unit symbols, so no prefixed form reads as another word (milliV, exam and petal never exist).
+let siPrefixes =
+    [ "giga", "G", Units.billion
+      "mega", "M", Units.million
+      "kilo", "k", 1000Q
+      "centi", "c", 1 / 100Q
+      "milli", "m", 1 / 1000Q
+      "micro", "u", 1Q / Units.million
+      "nano", "n", 1Q / Units.billion
+      "pico", "p", 1Q / Units.trillion
+      "tera", "T", Units.trillion
+      "peta", "P", Units.quadrillion
+      "exa", "E", Units.quintillion ]
 
 let unitStrings =
     [ "gram", G
@@ -70,6 +77,11 @@ let unitStrings =
       "watt", W
       "liters", L
       "liter", L
+      "kelvin", K
+      "ampere", A
+      "amp", A
+      "pound", LB
+      "sec", S
       "bits", Bits
       "bit", Bits
       "flop", Flop
@@ -85,7 +97,10 @@ let unitStrings =
       "m", M
       "s", S
       "L", L
-      "N", N ]
+      "N", N
+      "K", K
+      "A", A
+      "l", L ]
 
 let unitStringsLookUp =
     unitStrings
@@ -114,13 +129,14 @@ let basicScaledUnit =
       "gbp", currencyDefinition usdExchangeRates "GBP"
       "eur", currencyDefinition usdExchangeRates "EUR"
       "cny", currencyDefinition usdExchangeRates "CNY"
-      "jpy", currencyDefinition usdExchangeRates "JPY"
-      "mm", (1 / 1000Q, M) ] 
+      "jpy", currencyDefinition usdExchangeRates "JPY" ]
 
 // Names may denote compounds as well as scales of a basic dimension.
 let namedUnits =
     let scale (value: Units.Units) (basis: Units.Units) unit =
         UnitExpr.Scale(value.Quantity / basis.Quantity, UnitExpr.BasicUnit unit)
+    let coulombExpr = UnitExpr.Multiply(UnitExpr.BasicUnit A, UnitExpr.BasicUnit S)
+    let voltExpr = UnitExpr.Divide(UnitExpr.BasicUnit J, coulombExpr)
     [ "mile", scale Units.mile Units.meter M
       "yard", scale Units.yard Units.meter M
       "au", scale Units.au Units.meter M
@@ -130,11 +146,26 @@ let namedUnits =
       "kcal", scale Units.food_calorie Units.J J
       "btu", scale Units.btu Units.J J
       "eV", scale Units.eV Units.J J
-      "kWh", scale Units.kWh Units.J J
+      "Wh", UnitExpr.Multiply(UnitExpr.BasicUnit W, scale Units.hr Units.sec S)
       "kgoe", scale Units.kgoe Units.J J
       "mtoe", scale Units.mtoe Units.J J
       "bp", scale Units.bp Units.bits Bits
-      "flops", UnitExpr.Divide(UnitExpr.BasicUnit Flop, UnitExpr.BasicUnit S) ]
+      "flops", UnitExpr.Divide(UnitExpr.BasicUnit Flop, UnitExpr.BasicUnit S)
+      "ounce", scale Units.oz Units.lb LB
+      "tonne", scale Units.ton Units.gram G
+      "tonnes", scale Units.ton Units.gram G
+      "gallon", scale Units.gallon Units.liter L
+      "cup", scale Units.cups Units.liter L
+      "floz", scale Units.floz Units.liter L
+      "tsp", scale Units.tsp Units.liter L
+      "teaspoon", scale Units.tsp Units.liter L
+      "tbsp", scale Units.tbsp Units.liter L
+      "tablespoon", scale Units.tbsp Units.liter L
+      "min", scale Units.minute Units.sec S
+      "h", scale Units.hr Units.sec S
+      "V", voltExpr
+      "volt", voltExpr
+      "coulomb", coulombExpr ]
 
 let informationPrefixes =
     [ for name, symbol, exponent in ["kibi", "Ki", 1; "mebi", "Mi", 2; "gibi", "Gi", 3;
@@ -143,16 +174,42 @@ let informationPrefixes =
           yield name, scale
           yield symbol, scale ]
 
+// SI prefixes attach to these names only. Imperial and customary names, and the minute, hour, day, week and
+// month, take none, because a prefixed form could spell another word, as p + in = pin.
+let private siSymbolNames =
+    set [ "m"; "g"; "s"; "sec"; "L"; "l"; "N"; "J"; "W"; "Wh"; "A"; "K"; "V"; "B"; "eV"; "bp"; "yr"
+          "usd"; "eur"; "gbp"; "cny"; "jpy"; "ngn" ]
+
+let private siWordNames =
+    set [ "meter"; "meters"; "gram"; "grams"; "second"; "seconds"; "liter"; "liters"; "watt"; "joules"
+          "ampere"; "amp"; "kelvin"; "volt"; "coulomb"; "tonne"; "tonnes"; "calorie"; "parsec"; "year"
+          "bit"; "bits"; "byte"; "bytes"; "flop"; "flops"; "op"; "ops" ]
+
+// The prefixes T, P and E spell other words when joined to most symbols (TV, EV, PC), so they join only these.
+let private largeSymbolNames = set [ "g"; "m"; "s"; "J"; "W"; "Wh"; "B"; "bp"; "eV"; "yr" ]
+
+let private exactUnits =
+    [ yield! unitStrings |> List.map (fun (s, u) -> s, UnitExpr.BasicUnit u)
+      yield! basicScaledUnit |> List.map (fun (s, (e, u)) -> s, UnitExpr.Scale(e, UnitExpr.BasicUnit u))
+      yield! namedUnits ]
+
+let private exactUnitNames = exactUnits |> List.map fst |> set
+
 let allUnits =
-    let exact =
-        [ yield! unitStrings |> List.map (fun (s, u) -> s, UnitExpr.BasicUnit u)
-          yield! basicScaledUnit |> List.map (fun (s, (e, u)) -> s, UnitExpr.Scale(e, UnitExpr.BasicUnit u))
-          yield! namedUnits ]
+    let exact = exactUnits
+    let symbolPrefixes = siPrefixes |> List.map (fun (_, symbol, scale) -> symbol, scale)
+    let smallSymbolPrefixes = symbolPrefixes |> List.filter (fun (symbol, _) -> not (List.contains symbol ["T"; "P"; "E"]))
+    let wordPrefixes = siPrefixes |> List.map (fun (word, _, scale) -> word, scale)
     // Base pairs use the Bits dimension but do not take binary information prefixes.
     let information = exact |> List.filter (fun (name, _) -> List.contains name ["bit"; "bits"; "byte"; "bytes"; "B"])
     [ yield! exact
       for (s, u) in exact do
-          for (prefix, num) in unitPrefixes do
+          let prefixes =
+              if largeSymbolNames.Contains s then symbolPrefixes
+              elif siSymbolNames.Contains s then smallSymbolPrefixes
+              elif siWordNames.Contains s then wordPrefixes
+              else []
+          for (prefix, num) in prefixes do
               yield prefix + s, UnitExpr.Scale(num, u).Simplify()
       for (s, u) in information do
           for (prefix, num) in informationPrefixes do
@@ -161,12 +218,15 @@ let allUnits =
 
 let knownUnits = Dict.ofSeq allUnits
 
+// Lookup order: exact built-in name, declared custom unit, generated prefixed name, then inflected forms.
 // Inflected forms are candidates for existing units, never keys for new units.
 let private resolveUnitName (customUnits: Set<string>) (name: string) =
     let tryExisting allowSingleLetterBuiltin (candidate: string) =
+        let builtin = allowSingleLetterBuiltin || candidate.Length > 1
         match knownUnits.TryGetValue candidate with
-        | true, unit when allowSingleLetterBuiltin || candidate.Length > 1 -> Some unit
+        | true, unit when builtin && exactUnitNames.Contains candidate -> Some unit
         | _ when Set.contains candidate customUnits -> Some (UnitExpr.BasicUnit(Custom candidate))
+        | true, unit when builtin -> Some unit
         | _ -> None
 
     match tryExisting true name with
@@ -203,28 +263,8 @@ let basicUnitParser: Parser<UnitExpr, ParseState> =
               else
                   yield stringCIReturn str (UnitExpr.BasicUnit unit) ]
 
-// Parser for unit prefixes
-let prefixParser: Parser<Expression, ParseState> =
-    choice (
-        unitPrefixes
-        |> List.map (fun (prefix, multiplier) -> stringReturn prefix multiplier)
-    )
-
 // Forward reference for unitExpr parser
 let unitExpr, unitExprRef = createParserForwardedToRef<UnitExpr, ParseState> ()
-
-// Parser for prefixed units
-let prefixedUnit =
-    pipe2 (opt prefixParser) basicUnitParser (fun prefix unitexpr ->
-        match prefix with
-        | Some multiplier -> UnitExpr.Scale(multiplier, unitexpr)
-        | None -> unitexpr)
-
-let prefixedScaledUnit =
-    pipe2 (opt prefixParser) basicScaledUnitParser (fun prefix unitexpr ->
-        match prefix with
-        | Some multiplier -> UnitExpr.Scale(multiplier, unitexpr)
-        | None -> unitexpr)
 
 // Read a complete name before looking it up, so plural units retain their powers.
 let knownUnitName =
@@ -239,9 +279,7 @@ let knownUnitName =
 let unitAtom =
     attempt knownUnitName
     <|> attempt (
-        ((attempt prefixedScaledUnit)
-         <|> prefixedUnit
-         <|> basicScaledUnitParser
+        (basicScaledUnitParser
          <|> basicUnitParser)
         .>> notFollowedBy (satisfy isLetter))
     <|> between (str_ws "(") (ws >>. str_ws ")") unitExpr
@@ -305,7 +343,13 @@ let scaleFactors =
     [ "million", 1_000_000Q
       "billion", 1_000_000_000Q
       "trillion", 1_000_000_000_000Q
-      "quadrillion", 1_000_000_000_000_000Q ]
+      "quadrillion", 1_000_000_000_000_000Q
+      "quintillion", Units.quintillion
+      "sextillion", Units.sextillion
+      "septillion", Units.septillion
+      "octillion", Units.octillion
+      "nonillion", Units.nonillion
+      "decillion", Units.decillion ]
 
 // `attempt` gives the space back when no scale word follows, so `5 m` leaves ` m` for a unit.
 let scaledNumber: Parser<_, ParseState> =

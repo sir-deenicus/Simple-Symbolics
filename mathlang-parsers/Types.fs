@@ -94,6 +94,7 @@ type Expr =
     | Divide of Expr * Expr
     | Power of Expr * Expr
     | FunctionCall of string * Expr list
+    | Simplify of MathNet.Symbolics.Core.SimplificationLevel * Expr
     | Log of Expr * Expr
     | FormatFloat of Expr
     | SolveFor of Solving.ScalarDomain * Expr * Expr

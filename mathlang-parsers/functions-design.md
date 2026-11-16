@@ -33,11 +33,12 @@ User functions are stored by name and looked up when called. Redefining `f` ther
 
 ## Built-ins
 
-Built-ins are the rows of the `builtins` table in Parser.fs: name → `{ MinArgs; MaxArgs; Apply }`. Names are case-insensitive. Adding a built-in means adding a row; the parser doesn't change.
+Ordinary built-ins are the rows of the `builtins` table in Parser.fs: name → `{ MinArgs; MaxArgs; Apply }`. Names are case-insensitive. Adding an ordinary built-in means adding a row; the parser doesn't change. `D` and `simplify` have dedicated syntax and typed expression cases. Their names are also reserved against function redefinition.
 
 | Name | Arguments | Notes |
 |---|---|---|
-| `cos` `sin` `tan` `ln` `exp` `sqrt` `simplify` `expand` `floor` `ceil` | 1 | |
+| `cos` `sin` `tan` `ln` `exp` `sqrt` `expand` `floor` `ceil` | 1 | |
+| `simplify` | 1–2 | `simplify(expr)`, `simplify(expr, light/full/fuller)`; see below |
 | `round` | 1–2 | `round(x)`, `round(x, digits)`; digits must be an integer |
 | `gcd`, `lcm` | 2 or more | integers only; `Undefined` otherwise |
 | `factor` | 1–2 | see below |
@@ -45,6 +46,23 @@ Built-ins are the rows of the `builtins` table in Parser.fs: name → `{ MinArgs
 `factor(n)` on an integer gives its prime factorization, as long as n is within int32 range; larger integers come back unchanged. `factor(p)` on a polynomial splits off a linear factor for each rational root (`Solving.Polynomial.factor`) and keeps the rest whole: `factor(2*x^2 - 2)` is `2*(x - 1)*(x + 1)`, and `x^2 + 1` stays as it is. The variable is inferred when p has exactly one; otherwise write `factor(p, x)`.
 
 A call with the wrong number of arguments is an error, for example "gcd expects at least 2 arguments, got 1".
+
+### Simplification modes
+
+`simplify(expr)` keeps the standard `Expression.simplify` behavior. The optional second argument selects an existing core simplification level through the `Expression.simplify` member:
+
+| Call | Core level | Core operation |
+|---|---|---|
+| `simplify(expr)` | `Default` | `Expression.simplify` |
+| `simplify(expr, light)` | `Low` | `Expression.simplifyLite` |
+| `simplify(expr, full)` | `Mid` | `Expression.fullSimplify` |
+| `simplify(expr, fuller)` | `High` | `Expression.fullerSimplify` |
+
+The mode is a case-insensitive, complete keyword in the second argument position. The parser reads the keyword before variable or unit lookup. A binding such as `full <- 7`, a function parameter named `full`, or `defunit:full` therefore cannot change the mode. `fuller` is distinct from `full`; a longer name such as `fullerExtra` is invalid. Other argument positions keep their ordinary expression syntax. Unknown modes and calls with fewer than one or more than two arguments are errors.
+
+`Simplify(level, body)` stores the selected core level and one data expression. Substitution, dependency tracking and custom-unit discovery traverse the body. Both evaluators apply the selected core operation. Simplification accepts only dimensionless values; a unit-bearing value reports `simplify: unit-bearing arguments are not supported`.
+
+`full` uses the existing core pipeline for structural cleanup, seal removal, square-root simplification, denominator-base unification, rationalization and algebraic expansion. `fuller` applies trigonometric simplification before that same pipeline. Algebraic expansion can produce many terms and consume substantially more time and memory for large products of sums. These modes expose the existing core behavior without a new simplification algorithm.
 
 ## Errors
 

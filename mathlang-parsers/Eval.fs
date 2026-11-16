@@ -361,6 +361,7 @@ let rec substitute (env: Map<string, Expr>) (expr: Expr) : Expr =
     | Power(a, b) -> Power(sub a, sub b)
 
     | FunctionCall(name, args) -> FunctionCall(name, List.map sub args)
+    | Simplify(level, body) -> Simplify(level, sub body)
     | Log(b, a) -> Log(sub b, sub a)
     | FormatFloat e -> FormatFloat(sub e)
     | FormatToEnglish(e, n) -> FormatToEnglish(sub e, n)
@@ -383,7 +384,7 @@ let dependencies (funs: string -> (string list * Expr) option) (expr: Expr) : Se
         | Variable(Identifier(Symbol s)) -> if Set.contains s bound then Set.empty else Set.singleton s
         | Variable _ | Number _ | DefineUnit _ -> Set.empty
         | UnitExpr(e, _) | ForcedUnitOutput(e, _) | ForcedCompoundUnitOutput(e, _)
-        | FormatFloat e | FormatToEnglish(e, _) -> go' e
+        | FormatFloat e | FormatToEnglish(e, _) | Simplify(_, e) -> go' e
         | Add(a, b) | Subtract(a, b) | Multiply(a, b) | Divide(a, b) | Power(a, b)
         | Log(a, b) | Equation(a, b) | SolveFor(_, a, b) -> Set.union (go' a) (go' b)
         | Differential(Variable(Identifier(Symbol name)), body) -> go (Set.add name bound) body
@@ -429,6 +430,10 @@ let rec evalUnitExpr (scope: Scope) =
     | Variable(Identifier(Symbol s)) when scope.IsCustomUnit s -> Units.UnitsExpr.Val(Units.Units(s))
     | Variable(Identifier(Symbol s)) -> Units.UnitsExpr.Var s
     | Variable v -> Units.UnitsExpr.Const v
+    | Simplify(level, body) ->
+        let value = evalUnitExpr body |> evalUnitValue
+        if value.Unit = 1Q then Units.UnitsExpr.Const(value.Quantity.simplify(level))
+        else failwith "simplify: unit-bearing arguments are not supported"
     | FunctionCall(name, args) ->
         validateBuiltinArity name (List.length args)
         let values = args |> List.map (evalUnitExpr >> evalUnitValue)
@@ -482,6 +487,7 @@ let rec evalExpr (scope: Scope) e =
             evalExpr symbolicScope body |> Option.map (diff variable)
         | Differential _ -> failwith "Differentiation requires a symbolic variable; differentiate before substituting a numeric argument."
         | Log(base_, arg) -> Option.map2 (fun b a -> Expression.Log(b, a)) (eval base_) (eval arg)
+        | Simplify(level, body) -> eval body |> Option.map (fun value -> value.simplify(level))
         | FunctionCall(f, args) ->
             let values = List.map eval args
             if List.forall Option.isSome values then Some(applyBuiltin f (List.map Option.get values))
@@ -578,7 +584,7 @@ let customUnitsIn (expr: Expr) : Set<string> =
         | UnitExpr(e, u) | ForcedUnitOutput(e, u) -> Set.union (go e) (ofUnit u)
         | ForcedCompoundUnitOutput(e, us) -> Set.union (go e) (Set.unionMany (List.map ofUnit us))
         | Number _ | Variable _ -> Set.empty
-        | FormatFloat e | FormatToEnglish(e, _) | DefineFunction(_, _, e) | Assign(_, e) -> go e
+        | FormatFloat e | FormatToEnglish(e, _) | DefineFunction(_, _, e) | Assign(_, e) | Simplify(_, e) -> go e
         | Add(a, b) | Subtract(a, b) | Multiply(a, b) | Divide(a, b) | Power(a, b)
         | Log(a, b) | Equation(a, b) | SolveFor(_, a, b) | Differential(a, b) -> Set.union (go a) (go b)
         | FunctionCall(_, args) | UserFunctionCall(_, args) -> Set.unionMany (List.map go args)

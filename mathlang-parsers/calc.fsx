@@ -93,6 +93,7 @@ type Expr =
     | Divide of Expr * Expr
     | Power of Expr * Expr
     | FunctionCall of string * Expr list
+    | Simplify of SimplificationLevel * Expr
     | Log of Expr * Expr
     | FormatFloat of Expr
     | SolveFor of Expr * Expr          
@@ -518,7 +519,6 @@ let builtins =
               "ln", unary Expression.Ln
               "exp", unary Expression.Exp
               "sqrt", unary Expression.Sqrt
-              "simplify", unary Expression.simplify
               "eval", unary Differentiation.Dx
               "expand", unary Algebraic.expand
               "floor", unary floor
@@ -530,7 +530,10 @@ let builtins =
               "factor", { MinArgs = 1; MaxArgs = 2; Apply = factorBuiltin } ],
         StringComparer.OrdinalIgnoreCase)
 
-let isBuiltin name = builtins.ContainsKey name || String.Equals(name, "D", StringComparison.OrdinalIgnoreCase)
+let isBuiltin name =
+    builtins.ContainsKey name
+    || String.Equals(name, "D", StringComparison.OrdinalIgnoreCase)
+    || String.Equals(name, "simplify", StringComparison.OrdinalIgnoreCase)
 
 let applyBuiltin name (args: Expression list) =
     let b = builtins[name]
@@ -550,14 +553,34 @@ let applyBuiltin name (args: Expression list) =
 let argList : Parser<Expr list, ParseState> =
     between (str_ws "(") (pstring ")") (sepBy1 (expr .>> ws) (str_ws ","))
 
+// A mode is a complete keyword, independent of variable bindings and custom units.
+let private simplifyMode : Parser<SimplificationLevel, ParseState> =
+    identifierString >>= fun mode ->
+        match mode.ToLowerInvariant() with
+        | "light" -> preturn SimplificationLevel.Low
+        | "full" -> preturn SimplificationLevel.Mid
+        | "fuller" -> preturn SimplificationLevel.High
+        | _ -> fail "simplify mode must be light, full, or fuller"
+
+let private simplifyArgs : Parser<Expr, ParseState> =
+    let arity = "simplify expects 1 or 2 arguments: simplify(expression[, light|full|fuller])"
+    str_ws "(" >>. notFollowedByL (pchar ')') arity >>. expr .>> ws
+    >>= fun body ->
+        (pchar ')' >>% Simplify(SimplificationLevel.Default, body))
+        <|> (str_ws "," >>. (simplifyMode <?> "simplify mode: light, full, or fuller") .>> ws
+             .>> (pchar ')' <?> arity) |>> fun level -> Simplify(level, body))
+        <?> arity
+
 let callParser : Parser<Expr, ParseState> =
-    pipe2 (identifierString .>> ws) argList (fun name args -> name, args)
-    >>= fun (name, args) ->
-        if String.Equals(name, "D", StringComparison.OrdinalIgnoreCase) then
-            match args with
-            | [ body; (Variable(Identifier _) as variable) ] -> preturn (Differential(variable, body))
-            | _ -> fail "D expects an expression and a variable: D(expression, x)"
-        else preturn (if isBuiltin name then FunctionCall(name, args) else UserFunctionCall(name, args))
+    attempt (identifierString .>> ws .>> lookAhead (pchar '(')) >>= fun name ->
+        if String.Equals(name, "simplify", StringComparison.OrdinalIgnoreCase) then simplifyArgs
+        else
+            argList >>= fun args ->
+                if String.Equals(name, "D", StringComparison.OrdinalIgnoreCase) then
+                    match args with
+                    | [ body; (Variable(Identifier _) as variable) ] -> preturn (Differential(variable, body))
+                    | _ -> fail "D expects an expression and a variable: D(expression, x)"
+                else preturn (if isBuiltin name then FunctionCall(name, args) else UserFunctionCall(name, args))
 
 // Leibniz notation takes the arithmetic expression to its right; parentheses delimit it.
 let derivativeBody, derivativeBodyRef = createParserForwardedToRef<Expr, ParseState> ()
@@ -608,7 +631,7 @@ let choices: Parser<Expr, ParseState> =
           attempt solveForParser
           attempt solveForAltParser
           attempt logParser
-          attempt (callParser .>> ws)
+          callParser .>> ws
           attempt (parens .>> ws)
           attempt (numberWithUnit .>> ws)
           attempt (numberWithCustomUnit .>> ws)
@@ -622,7 +645,7 @@ let powchoices: Parser<Expr, ParseState> =
     choice
         [ attempt logParser
           attempt differentialParser
-          attempt (callParser .>> ws)
+          callParser .>> ws
           attempt (parens .>> ws)
           attempt (variableParser .>> ws)
           attempt (scaledNumber .>> ws)
@@ -1071,6 +1094,7 @@ let rec substitute (env: Map<string, Expr>) (expr: Expr) : Expr =
     | Power(a, b) -> Power(sub a, sub b)
 
     | FunctionCall(name, args) -> FunctionCall(name, List.map sub args)
+    | Simplify(level, body) -> Simplify(level, sub body)
     | Log(b, a) -> Log(sub b, sub a)
     | FormatFloat e -> FormatFloat(sub e)
     | FormatToEnglish(e, n) -> FormatToEnglish(sub e, n)
@@ -1093,7 +1117,7 @@ let dependencies (funs: string -> (string list * Expr) option) (expr: Expr) : Se
         | Variable(Identifier(Symbol s)) -> if Set.contains s bound then Set.empty else Set.singleton s
         | Variable _ | Number _ | DefineUnit _ -> Set.empty
         | UnitExpr(e, _) | ForcedUnitOutput(e, _) | ForcedCompoundUnitOutput(e, _)
-        | FormatFloat e | FormatToEnglish(e, _) -> go' e
+        | FormatFloat e | FormatToEnglish(e, _) | Simplify(_, e) -> go' e
         | Add(a, b) | Subtract(a, b) | Multiply(a, b) | Divide(a, b) | Power(a, b)
         | Log(a, b) | Equation(a, b) | SolveFor(a, b) -> Set.union (go' a) (go' b)
         | Differential(Variable(Identifier(Symbol name)), body) -> go (Set.add name bound) body
@@ -1139,6 +1163,10 @@ let rec evalUnitExpr (scope: Scope) =
     | Variable(Identifier(Symbol s)) when scope.IsCustomUnit s -> Units.UnitsExpr.Val(Units.Units(s))
     | Variable(Identifier(Symbol s)) -> Units.UnitsExpr.Var s
     | Variable v -> Units.UnitsExpr.Const v
+    | Simplify(level, body) ->
+        let value = evalUnitExpr body |> evalUnitValue
+        if value.Unit = 1Q then Units.UnitsExpr.Const(value.Quantity.simplify(level))
+        else failwith "simplify: unit-bearing arguments are not supported"
     | UserFunctionCall(name, args) ->
         match scope.Fun name with
         | Some(ps, body) ->
@@ -1178,6 +1206,7 @@ let rec evalExpr (scope: Scope) e =
             evalExpr symbolicScope body |> Option.map (diff variable)
         | Differential _ -> failwith "Differentiation requires a symbolic variable; differentiate before substituting a numeric argument."
         | Log(base_, arg) -> Option.map2 (fun b a -> Expression.Log(b, a)) (eval base_) (eval arg)
+        | Simplify(level, body) -> eval body |> Option.map (fun value -> value.simplify(level))
         | FunctionCall(f, args) ->
             let values = List.map eval args
             if List.forall Option.isSome values then Some(applyBuiltin f (List.map Option.get values))
@@ -1262,7 +1291,7 @@ let customUnitsIn (expr: Expr) : Set<string> =
         | UnitExpr(e, u) | ForcedUnitOutput(e, u) -> Set.union (go e) (ofUnit u)
         | ForcedCompoundUnitOutput(e, us) -> Set.union (go e) (Set.unionMany (List.map ofUnit us))
         | Number _ | Variable _ -> Set.empty
-        | FormatFloat e | FormatToEnglish(e, _) | DefineFunction(_, _, e) | Assign(_, e) -> go e
+        | FormatFloat e | FormatToEnglish(e, _) | DefineFunction(_, _, e) | Assign(_, e) | Simplify(_, e) -> go e
         | Add(a, b) | Subtract(a, b) | Multiply(a, b) | Divide(a, b) | Power(a, b)
         | Log(a, b) | Equation(a, b) | SolveFor(a, b) | Differential(a, b) -> Set.union (go a) (go b)
         | FunctionCall(_, args) | UserFunctionCall(_, args) -> Set.unionMany (List.map go args)

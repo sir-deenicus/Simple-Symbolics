@@ -108,6 +108,27 @@ let scaledUnitLookUp =
     |> List.map (fun (name, unit) -> unit.Simplify(), name)
     |> List.distinctBy fst
     |> Dict.ofSeq
+
+/// A compound conversion target is written by its parts: a base unit by its symbol, a k, c or m
+/// scale of a base unit by that prefix, and any other part by its canonical label.
+let rec private compoundTargetLabel (unit: UnitExpr) =
+    let grouped part =
+        match part with
+        | UnitExpr.Multiply _ | UnitExpr.Divide _ -> $"({compoundTargetLabel part})"
+        | _ -> compoundTargetLabel part
+    match unit with
+    | UnitExpr.BasicUnit u -> string u
+    | UnitExpr.Scale(n, UnitExpr.BasicUnit u) when n = 1 / 100Q -> $"c{u}"
+    | UnitExpr.Scale(n, UnitExpr.BasicUnit u) when n = 1000Q -> $"k{u}"
+    | UnitExpr.Scale(n, UnitExpr.BasicUnit u) when n = 1 / 1000Q -> $"m{u}"
+    | UnitExpr.Multiply(a, b) -> $"{compoundTargetLabel a}*{compoundTargetLabel b}"
+    | UnitExpr.Divide(a, b) -> $"{compoundTargetLabel a}/{grouped b}"
+    | UnitExpr.Power(a, n) -> $"{grouped a}^{n}"
+    | _ ->
+        match scaledUnitLookUp.TryGetValue(unit.Simplify()) with
+        | true, label -> label
+        | false, _ -> string (unitExprToUnits unit)
+
 let conversionCount (target: Units.Units) (source: Units.Units) =
     match Units.toUnitQuantity target source with
     | Some count -> count
@@ -304,6 +325,8 @@ type ExpressionChoice =
             | unit ->
                 match scaledUnitLookUp.TryGetValue(unit.Simplify()) with
                 | true, label -> $"{fmt (Rational.simplifyNumbers 4 q)} {label}{physicsTerm unit}"
+                | false, _ when (match unit with UnitExpr.Multiply _ | UnitExpr.Divide _ | UnitExpr.Power _ -> true | _ -> false) ->
+                    $"{fmt (Rational.simplifyNumbers 4 q)} {compoundTargetLabel unit}{physicsTerm unit}"
                 | false, _ -> $"{fmt (Rational.simplifyNumbers 4 q)} {prettifyUnits asUnit}"
         | PureExpression e -> fmt e
         | String s | EvaluationError s -> s

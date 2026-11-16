@@ -52,6 +52,6 @@ let tests =
 
         testCase "named targets and volume use their canonical labels" <| fun _ ->
             let env = Env.Create()
-            for input, expected in ["1 kWh : kWh", "1 kWh (Energy)"; "1 kcal : kcal", "1 kcal (Energy)"; "1 flops : flops", "1 flops (ComputationRate)"; "1 L : L", "1 L (Volume)"; "60 s : minute", "1 minute (Time)"] do
+            for input, expected in ["1 kWh : kWh", "1 kWh (Energy)"; "1 kcal : kcal", "1 kcal (Energy)"; "1 flops : flops", "1 flops (ComputationRate)"; "1 L : L", "1 L (Volume)"; "60 s : minute", "1 minute (Time)"; "1 kWh : kW*hr", "1 kW*hr (Energy)"; "7.5 m/s : km/hr", "27 km/hr"] do
                 Expect.equal ((run env input).PrettyPrint()) expected input
     ]

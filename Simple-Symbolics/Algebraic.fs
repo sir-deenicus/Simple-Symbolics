@@ -121,82 +121,68 @@ module Algebraic =
     /// Example: a*b + a*c → a*(b + c).</summary>
     let consolidateSums = consolidateSumsBy (Array.maxBy Structure.width)
 
-    /// <summary>Intersects all terms in a sum to find common factors and a common numeric coefficient.
-    /// Iterates through the terms, building the intersection of their product children, and computing
-    /// the greatest common measure of any numeric coefficients.
-    /// Returns (listOfCommonFactors, commonNumericCoefficient).
-    /// Used internally by consolidateSums2.</summary>
-    let intersectAll l =
-        /// <summary>Extracts the absolute numeric coefficient from a product or number expression.</summary>
-        let getNumber =
-            function
-            | Product(Number n :: _) -> abs n
-            | Number n -> abs n
-            | _ -> 1N
+    /// <summary>Extracts shared symbolic powers and the signed greatest common measure of rational coefficients.
+    /// A grouped sum in the nonempty term list remains one opaque factor.</summary>
+    let private extractCommonFactors terms =
+        let coefficientAndFactors = function
+            | Number n -> n, []
+            | Product (Number n :: factors) -> n, factors
+            | Product factors -> 1N, factors
+            | term -> 1N, [ term ]
 
-        let curset = Hashset(List.head l |> Structure.listOfProduct)
+        let baseAndExponent = function
+            | Power (basis, Number n) when n.IsInteger && n > 0N -> basis, n.Numerator
+            | factor -> factor, 1I
 
-        /// <summary>Recursively intersects terms, tracking the common numeric measure in cnum.</summary>
-        let rec loop (cnum : BigRational) =
-            function
-            | Product ps :: rest ->
-                let num' =
-                    if cnum = 1N then 1N
-                    elif not cnum.IsInteger then
-                        if getNumber (Product ps) = cnum then cnum
-                        else 1N
-                    else greatestCommonMeasure (getNumber (Product ps)) cnum
-                curset.IntersectWith ps
-                if curset.Count = 0 && num' = 1N then [], 1N
-                else loop num' rest
-            | Number n :: rest when cnum <> 1N ->
-                let num' =
-                    if not cnum.IsInteger then
-                        if n = cnum then cnum
-                        else 1N
-                    else greatestCommonMeasure n cnum
-                if curset.Count = 0 && num' = 1N then [], 1N
-                else loop num' rest
-            | f :: rest ->
-                curset.IntersectWith [ f ]
-                if curset.Count = 0 then [], 1N
-                else loop 1N rest
-            | [] -> Seq.toList curset, cnum
-        loop (getNumber (List.head l)) (List.tail l)
+        let intersect common next =
+            common
+            |> List.choose (fun (basis, exponent) ->
+                next
+                |> List.tryPick (fun (nextBasis, nextExponent) ->
+                    if basis = nextBasis then Some (basis, min exponent nextExponent)
+                    else None))
 
-    /// <summary>Alternate factoring strategy: uses intersectAll to find common factors and a gcd coefficient,
-    /// then factors them out, expanding the remainder. Handles pure numeric gcd, single-factor, and multi-factor cases.
-    /// Example: 2*a + 2*b → 2*(a + b), a*b + a*c → a*(b + c).</summary>
-    let consolidateSums2 =
-        function
-        | Sum l as s ->
-            match intersectAll l with
-            | [], n ->
-                if n <> 1N then
-                    let p = Expression.FromRational n
-                    Product [ p; s / p |> Algebraic.expand ]
-                else s
-            | [ Number _ ], n ->
-                if n = 1N then s
-                else
-                    let p = Number n
-                    Product [ p; s / p |> Algebraic.expand ]
-            | [ factor ], n ->
-                let p =
-                    if n = 1N then factor
-                    else Product [ Number n; factor ]
-                Product [ p; s / p |> Algebraic.expand ]
-            | product, n ->
-                let p =
-                    Product
-                        (if n = 1N then product
-                         else
-                             Number n
-                             :: (List.filter
-                                     (Expression.isRationalNumber >> not)
-                                     product))
-                Product [ p ; s / p |> Algebraic.expand ]
-        | f -> f
+        let coefficients, factors = terms |> List.map coefficientAndFactors |> List.unzip
+        let magnitude = coefficients |> List.reduce greatestCommonMeasure
+        let coefficient =
+            if coefficients |> List.forall (fun n -> n < 0N) then -magnitude
+            else magnitude
+        let sharedFactors =
+            factors
+            |> List.map (List.map baseAndExponent)
+            |> List.reduce intersect
+            |> List.map (fun (basis, exponent) -> basis ** Expression.FromInteger exponent)
+        sharedFactors, coefficient
+
+    /// <summary>Finds shared symbolic factors, including minimum positive integral powers, in a nonempty term list.
+    /// Returns the factors and the absolute greatest common measure of the rational coefficients separately.
+    /// A term that is itself a sum remains a grouped factor.</summary>
+    let intersectAll terms =
+        let factors, coefficient = extractCommonFactors terms
+        factors, abs coefficient
+
+    /// <summary>Extracts the factor common to every term without expanding the input.
+    /// Returns None when only 1 is common. The factor is negative only when every coefficient is negative.
+    /// A non-sum other than 1, including zero, returns itself with cofactor 1.</summary>
+    let commonFactor = function
+        | Sum terms ->
+            let factors, coefficient = extractCommonFactors terms
+            let factor = factors |> List.fold (*) (Number coefficient)
+            if factor = 1Q then None
+            else Some (factor, terms |> List.sumBy (fun term -> term / factor))
+        | term when term = 1Q -> None
+        | term -> Some (term, 1Q)
+
+    /// <summary>Factors shared rational coefficients and symbolic powers out of a sum, then expands the cofactor.
+    /// The input is not expanded, so grouped common factors are preserved.
+    /// Example: 2*a + 2*b becomes 2*(a + b).</summary>
+    let consolidateSums2 = function
+        | Sum _ as sum ->
+            match commonFactor sum with
+            | Some (factor, cofactor) -> Product [ factor; Algebraic.expand cofactor ]
+            | None -> sum
+        | term -> term
+
 
     /// <summary>Simpler version of intersectAll: finds common factors across sum terms without computing numeric gcd.
     /// Builds the intersection of product children across all terms.

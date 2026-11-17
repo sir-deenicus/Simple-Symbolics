@@ -43,7 +43,7 @@ Ordinary built-ins are the rows of the `builtins` table in Parser.fs: name → `
 | `gcd`, `lcm` | 2 or more | integers only; `Undefined` otherwise |
 | `factor` | 1–2 | see below |
 
-`factor(n)` on an integer gives its prime factorization, as long as n is within int32 range; larger integers come back unchanged. `factor(p)` on a polynomial splits off a linear factor for each rational root (`Solving.Polynomial.factor`) and keeps the rest whole: `factor(2*x^2 - 2)` is `2*(x - 1)*(x + 1)`, and `x^2 + 1` stays as it is. The variable is inferred when p has exactly one; otherwise write `factor(p, x)`.
+`factor(n)` on an integer gives its prime factorization, as long as n is within int32 range; larger integers come back unchanged. `factor(p)` with one variable splits off a linear factor for each rational root (`Solving.Polynomial.factor`) and keeps the rest of the polynomial whole: `factor(2*x^2 - 2)` is `2*(x - 1)*(x + 1)`, and `x^2 + 1` stays as it is. `factor(p)` with several variables only pulls out the factor common to every term after expansion: `factor(x^2*y + x*y^2)` is `x*y*(x + y)`. When no factor is common to every term, `factor(p)` is an error that suggests `factor(p, x)`, which treats p as a polynomial in x.
 
 A call with the wrong number of arguments is an error, for example "gcd expects at least 2 arguments, got 1".
 

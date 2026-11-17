@@ -405,7 +405,8 @@ let private roundBuiltin =
 let private factorPolynomial x p =
     Solving.Polynomial.factor x p |> fst |> Option.defaultValue p
 
-// An integer gets its prime factorization; a polynomial gets its rational linear factors.
+// Integers get prime factors; univariate polynomials get rational linear factors.
+// Several variables get the common factor of every term after expansion.
 let private factorBuiltin =
     function
     | [ Expression.Number n as e ] when n.IsInteger ->
@@ -418,7 +419,10 @@ let private factorBuiltin =
         match Seq.toList (Polynomial.variables p) with
         | [ x ] -> factorPolynomial x p
         | [] -> p
-        | _ -> failwith "factor: the expression has more than one variable; name one, as in factor(p, x)"
+        | _ ->
+            match Algebraic.commonFactor p with
+            | Some (k, c) -> k * c
+            | None -> failwith "factor: no factor is common to every term; name one variable, as in factor(p, x)"
     | [ p; x ] -> factorPolynomial x (Algebraic.expand p)
     | _ -> failwith "factor expects 1 or 2 arguments"
 

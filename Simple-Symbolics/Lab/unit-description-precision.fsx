@@ -1,6 +1,6 @@
 // Precision checks for simplifyUnitDescAux; build bin/factor-check first.
 #r "nuget: MathNet.Numerics.FSharp, 5.0.0"
-#r "nuget: MathNet.Symbolic.Ext, 0.49.75"
+#r "nuget: MathNet.Symbolic.Ext, 0.49.76"
 #r "nuget: PeterO.Numbers, 1.8.2"
 #r "nuget: Prelude, 2.0.14"
 #r "nuget: FSharp.Data, 6.4.0"

@@ -2281,10 +2281,10 @@ module Rational =
                     match smartround digits (mantissa f magnitude) with
                     | m when m >= 10. -> m / 10., magnitude + 1 //9.996 to 3 digits is 10.0
                     | m -> m, magnitude
+                let m = float f.Sign * m
+                // The exponent hold keeps negative powers of ten out of the denominator.
                 let pow10 = Power(10Q, seal (ofBigInteger (BigInteger magnitude)))
-                let shown = if m = 1. then pow10 else Product [ ofFloat m; pow10 ]
-                //a negative mantissa inside the product prints as 10^4*(-1.23); -1 times the sealed pair prints as -1.23*10^4
-                if f.Sign < 0 then Some(Product [ -1Q; (if m = 1. then pow10 else seal shown) ]) else Some shown
+                Some (if m = 1. then pow10 else Product [ ofFloat m; pow10 ])
 
     let private simplifyFloat digits (r : float) =
         if Double.IsNaN r || Double.IsInfinity r then ofFloat r

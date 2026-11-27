@@ -11,6 +11,7 @@
     <Compile Include="UnitEvaluationTests.fs" />
     <Compile Include="CurrencyRateTests.fs" />
     <Compile Include="FunctionEvaluationTests.fs" />
+    <Compile Include="StructureTests.fs" />
     <Compile Include="SimplifyModeTests.fs" />
     <Compile Include="FactorTests.fs" />
     <Compile Include="DenominatorSpellingTests.fs" />

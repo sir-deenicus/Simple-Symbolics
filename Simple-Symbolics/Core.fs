@@ -698,9 +698,10 @@ module Structure =
     /// Recursively traverses the expression tree, applying a transformation function to nodes that satisfy a predicate.
     /// </summary>
     /// <remarks>
-    /// Descends into all expression types (<c>Id</c>, <c>Generic</c>, <c>Definition</c>, <c>Power</c>, <c>Function</c>,
-    /// <c>Product</c>, <c>Sum</c>, <c>FunctionN</c>). After recursively transforming children, applies <c>fx</c>
-    /// to the result if the predicate holds for the reconstructed node.
+    /// Visits expression children of <c>Id</c>, <c>Generic</c>, <c>Definition</c>, <c>Power</c>,
+    /// <c>Function</c>, <c>Product</c>, <c>Sum</c>, <c>Tupled</c>, <c>Interval</c>, and <c>FunctionN</c>.
+    /// A <c>FunctionN</c> with <c>Probability</c> and at least two arguments visits only the second argument.
+    /// The predicate is evaluated on the node after its visited children have been transformed.
     /// </remarks>
     /// <param name="filter">Predicate determining which nodes to transform.</param>
     /// <param name="fx">Transformation function to apply to matching nodes.</param>
@@ -727,6 +728,12 @@ module Structure =
             |> filterApply fx filter
         | Sum l ->
             Sum(List.map (recursiveMapFilter filter fx) l)
+            |> filterApply fx filter
+        | Tupled l ->
+            Tupled(List.map (recursiveMapFilter filter fx) l)
+            |> filterApply fx filter
+        | Interval(a, b) ->
+            Interval(recursiveMapFilter filter fx a, recursiveMapFilter filter fx b)
             |> filterApply fx filter
         | FunctionN(Probability, s :: x :: rest) ->
             FunctionN(Probability, s :: recursiveMapFilter filter fx x :: rest)

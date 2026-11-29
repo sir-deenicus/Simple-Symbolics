@@ -189,6 +189,8 @@ type Scope =
       Zone: TimeZoneInfo }
 
 /// State threaded through a parse: the custom units known so far, seeded from the `Env` and
-/// extended by `defunit:` and by `2 widgets` as the parse goes, so later text on the same
-/// line or a later line of the same batch can use `widget` as a unit.
-type ParseState = { CustomUnits: Set<string> }
+/// extended by `defunit:` and by `2 widgets` as the parse goes, so later text can use
+/// `widget` as a unit. Call arguments reserve commas until a grouped expression begins.
+type ParseState =
+    { CustomUnits: Set<string>
+      CommaSeparatesArguments: bool }

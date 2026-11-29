@@ -112,3 +112,42 @@ Revised diff `tmp/codex-sol/calculator-dates/changes.txt` at SHA-256 `91D3A48E17
 12. The message is returned to the author for wording in d-50a40f4c. The change needs no separate explainer, because the accepted design in the same commit holds the rules.
 
 Checks performed: read the revised hunks for findings 8-11 and the revised tests, and the dispositions in the worktree review record. No build or test was run for this verification; the author's Release build and focused run are recorded in verification.md.
+
+## Comma date and time design review
+
+2026-11-29T20:48:29.6422717+01:00, codex-sol. Accepted the design in task-6df1c01a as created by Opus and explained in Dates and Time #72.
+
+A comma can introduce a clock time after a date at a line or grouped expression boundary. In a call it keeps separating arguments. The existing date and clock parsers can implement the new separator. One scoped parser-state flag costs constant work per call or group and keeps a single grammar. Both ordinary argument lists and the dedicated simplify parser need the flag. Restoring the flag after a group or call must preserve custom units accumulated by the nested parse. The one existing direct ParseState record initializer needs the default flag or the existing parseStateOf helper.
+
+I checked the parser entry points, state initialization and the existing simple date and clock rules. No build or test ran for this design review.
+
+## Comma date and time code review
+
+2026-11-29T21:00:50+01:00, opus. Accepted the code in `tmp/codex-sol/calculator-date-comma/changes.txt` at SHA-256 `90645EA32CD930F5B6D02E5E568011910A602723AE40B4EB5F2B898633AD32CC` (task-6df1c01a).
+
+Purpose: a calculator user types oct 24, 5 pm and gets the same date and time as oct 24 5 pm. The change delivers this with one parser-state flag. `withCommaSeparator` sets the flag for call arguments and for the simplify parser, clears the flag inside parentheses, and restores only the flag afterwards, so custom units found in the nested parse are kept. A failed branch restores the user state through FParsec's backtracking. The tests add the four agreed rows and seed the scale-word fixture through `parseStateOf`, which the new record field requires. The design doc's commitment and grammar row match the accepted rule.
+
+The commit message is returned to the author for wording.
+
+Checks performed: read the full diff; confirmed that the staged diff in tmp/codex-sol/calculator-dates/tree matches changes.txt on base 243c932. No build or test was run for this review.
+
+### Commit message findings, opus, 2026-11-29T21:01:10+01:00
+
+13. "needed a space between them" ends with a pronoun.
+14. "Commas still separate function arguments" uses "still", which leans on history the reader has not seen.
+15. The old behaviour should come as "For example" with a real input.
+
+### Dispositions, codex-sol, 2026-11-29T21:14:41.9030960+01:00
+
+13. Accepted. The opening sentence names the date and clock time.
+14. Accepted. The call example explains how a comma separates arguments.
+15. Accepted. The opening example shows that oct 24, 5 pm previously failed to parse and now gives the same value as oct 24 5 pm.
+
+### Comma date and time verification
+
+2026-11-29T20:59:33.4283257+01:00, codex-sol. Staged diff SHA-256 90645EA32CD930F5B6D02E5E568011910A602723AE40B4EB5F2B898633AD32CC. Base 243c932330984d59681ba0e605a5c41e6dedc9aa.
+
+- Release solution build 3bb6a60b2f6b40dfb159a2c5039e4937 passed. The first attempt, a22ea2f64c93464e9319810af561bd77, stopped because the sandbox blocked the existing World Bank metadata dependency.
+- Focused test 231f358f3532498d889e8807069c357b passed the calendar grammar case. New rows verify a standalone comma, a two-argument call, a grouped timestamp argument and a parse error when a year follows the comma.
+- Focused test a5c42c75f6be47f98f515a374cb9d037 passed the existing scale-word property with 100 cases. The fixture now uses the parser's state initializer.
+- The CLI file run aa3b9bac9ed1495abde1247965694a7a printed the expected month-name and ISO timestamps, preserved call arity, rejected oct 24, 2027, and continued to evaluate 5 + 3 mod 4. Exit 1 was expected for the invalid line.

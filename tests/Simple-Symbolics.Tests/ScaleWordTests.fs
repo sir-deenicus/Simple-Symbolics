@@ -21,11 +21,12 @@ let private scaleCases = gen {
 
 [<Tests>]
 let tests =
+    let state = parseStateOf (Env.Create())
     testList "Scale words" [
         testPropertyWithConfig { FsCheckConfig.defaultConfig with maxTest = 100 }
             "only a whole scale word multiplies the coefficient"
             (Prop.forAll (Arb.fromGen scaleCases) (fun (coefficient, word, exponent, spelling) ->
-                let parseWord token = parseLine { CustomUnits = Set.empty } $"{coefficient} {token}" |> fst
+                let parseWord token = parseLine state $"{coefficient} {token}" |> fst
                 let scaled = Expression.FromInteger (bigint coefficient * pown 10I exponent)
                 Expect.equal (parseWord spelling) (Expr.Number scaled) "Standalone scale word"
                 let unit = UnitExpr.BasicUnit (Custom (word + "seconds"))

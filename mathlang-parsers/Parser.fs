@@ -249,6 +249,12 @@ let ws1 : Parser<string, ParseState> = many1Satisfy isHorizontalSpace
 
 let str_ws s = pstring s >>. ws
 
+let private withCommaSeparator separates (parser: Parser<'a, ParseState>) =
+    let set value = updateUserState (fun state -> { state with CommaSeparatesArguments = value })
+    getUserState >>= fun state ->
+        if state.CommaSeparatesArguments = separates then parser
+        else set separates >>. parser .>> set state.CommaSeparatesArguments
+
 let private isIdentifierChar c = isLetter c || isDigit c || c = '_'
 
 let private keyword word =
@@ -427,8 +433,14 @@ let private temporal : Parser<Expr, ParseState> =
               monthDay
               keyword "today" >>% TemporalDate.Today
               keyword "tomorrow" >>% TemporalDate.Tomorrow ]
+    let optionalTime =
+        getUserState >>= fun state ->
+            let separator =
+                if state.CommaSeparatesArguments then ws1
+                else str_ws "," <|> ws1
+            opt (separator >>? clockTime)
     let dateOrDateTime =
-        pipe2 date (opt (ws1 >>? clockTime)) (fun date time ->
+        pipe2 date optionalTime (fun date time ->
             match time with
             | Some time -> TemporalLiteral.DateTime(date, time)
             | None -> TemporalLiteral.Date date)
@@ -575,7 +587,8 @@ let applyBuiltin name (args: Expression list) =
 
 // Every call, built-in or user-defined, is name(arg, ...). Arguments are full expressions.
 let argList : Parser<Expr list, ParseState> =
-    between (str_ws "(") (pstring ")") (sepBy1 (expr .>> ws) (str_ws ","))
+    let args = sepBy1 (expr .>> ws) (str_ws ",")
+    between (str_ws "(") (pstring ")") (withCommaSeparator true args)
 
 // A mode is a complete keyword, independent of variable bindings and custom units.
 let private simplifyMode : Parser<SimplificationLevel, ParseState> =
@@ -588,12 +601,14 @@ let private simplifyMode : Parser<SimplificationLevel, ParseState> =
 
 let private simplifyArgs : Parser<Expr, ParseState> =
     let arity = "simplify expects 1 or 2 arguments: simplify(expression[, light|full|fuller])"
-    str_ws "(" >>. notFollowedByL (pchar ')') arity >>. expr .>> ws
-    >>= fun body ->
-        (pchar ')' >>% Simplify(SimplificationLevel.Default, body))
-        <|> (str_ws "," >>. (simplifyMode <?> "simplify mode: light, full, or fuller") .>> ws
-             .>> (pchar ')' <?> arity) |>> fun level -> Simplify(level, body))
-        <?> arity
+    let args =
+        notFollowedByL (pchar ')') arity >>. expr .>> ws
+        >>= fun body ->
+            (pchar ')' >>% Simplify(SimplificationLevel.Default, body))
+            <|> (str_ws "," >>. (simplifyMode <?> "simplify mode: light, full, or fuller") .>> ws
+                 .>> (pchar ')' <?> arity) |>> fun level -> Simplify(level, body))
+            <?> arity
+    str_ws "(" >>. withCommaSeparator true args
 
 let callParser : Parser<Expr, ParseState> =
     attempt (identifierString .>> ws .>> lookAhead (pchar '(')) >>= fun name ->
@@ -640,7 +655,7 @@ let parens : Parser<Expr, ParseState> =
     let openParen  = pstring "(" >>. ws
     let closeParen = ws >>. pstring ")"
     pipe2
-        (between openParen closeParen expr)
+        (between openParen closeParen (withCommaSeparator false expr))
         (opt (attempt (ws >>. unitExpr)))
         (fun expr unitexpr ->
             match unitexpr with
@@ -813,7 +828,9 @@ let parseLine (state: ParseState) (input: string) : Expr * ParseState =
     | Success(result, state', _) -> result, state'
     | Failure(errorMsg, _, _) -> failwith errorMsg
 
-let parseStateOf (env: Env) = { CustomUnits = Set.ofSeq env.CurrentCustomUnits }
+let parseStateOf (env: Env) =
+    { CustomUnits = Set.ofSeq env.CurrentCustomUnits
+      CommaSeparatesArguments = false }
 
 /// Parses one line against what `env` has defined so far.
 let parseIn (env: Env) (input: string) : Expr =

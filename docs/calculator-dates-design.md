@@ -12,7 +12,7 @@ A calculator user can type a date, a clock time, a date with a time, or a remain
 tomorrow                       2026-11-30 (Monday)
 tomorrow 9:00 - now            16 hr, 5 min             (at 16:55)
 now + 90 min                   2026-11-29 18:25 (Sunday) (at 16:55)
-oct 24 5 pm                    2026-10-24 17:00 (Saturday)
+oct 24, 5 pm                   2026-10-24 17:00 (Saturday)
 2026-01-31 + 1 month           2026-02-28 (Saturday)
 today + 1 month                2026-12-29 (Tuesday)
 5 + 3 mod 4                    0
@@ -29,7 +29,7 @@ gcd(5 + 3 mod 4, 6)            6
 - A date is written year-month-day with no spaces, four digits, two and two, such as 2026-11-29. The same digits with spaces around the hyphens remain a subtraction, and so does a form whose last number continues, such as 2026-11-29.5. A month outside 01-12 or a day past the end of its month is an invalid-date error, so a typo is reported instead of being read as a subtraction.
 - A month name followed by a day is a date in the current year, such as oct 24 or October 24. The name is an English month name or its three-letter abbreviation, in any letter case. A month name with no day after it stays an ordinary name, so may and dec can still be variables.
 - A clock time is written H:mm or HH:mm, with :ss optional, such as 21:24 or 9:05:30. An am or pm suffix makes it a 12-hour time, such as 12:23 am, which is 00:23. A whole number from 1 to 12 followed by am or pm is also a clock time, such as 12 pm for noon and 12 am for midnight. A whole number outside 1-12 before am or pm is an invalid-time error.
-- A date, today or tomorrow followed by a space and a clock time is a date and time, such as 2026-11-29 21:24, oct 24 5 pm or tomorrow 9:00.
+- A date, today or tomorrow followed by a clock time is a date and time. Separate the date and clock with a space or a comma, such as oct 24 5 pm or oct 24, 5 pm. Inside a function call, a comma separates arguments. Parenthesize a date and clock joined by a comma to pass one value, such as f((oct 24, 5 pm)).
 - now is the current date and time. today and tomorrow are the current and next calendar dates. The three words are reserved: they cannot be assigned, defined as functions or read as custom units.
 - The clock is read once per evaluation. Every now, today, tomorrow and month-name date in that evaluation agree, including those inside function calls. An adaptive result reads the clock again when a changed binding causes reevaluation. A function such as remaining(d) = d - today therefore gives the current answer each time it is called.
 - An assignment stores its value with now, today and tomorrow replaced by their values on the assignment's line. start <- now therefore keeps the moment it was made. Other names in the assigned expression stay live, as they are today.
@@ -62,7 +62,7 @@ The temporal literals are atoms. They are tried before numbers and names, so tha
 | Month and day | One of the twelve English month names or their three-letter abbreviations, in any letter case, then whitespace, then a day of one or two digits, not followed by a digit, `.`, `_`, `:` or a letter. A day past the month's length in a leap year is a parse error, such as feb 30. feb 29 in a year that is not a leap year is an evaluation error, because the year comes from the clock. |
 | Clock time | `H:mm`, `HH:mm`, optionally `:ss`, optionally whitespace then `am` or `pm`. Hours 0-23, or 1-12 with a suffix; minutes and seconds 00-59. Not followed by a digit or `.`. |
 | Hour with suffix | A whole number, optional whitespace, then `am`, `pm`, `AM` or `PM`, not followed by a letter, digit or underscore. |
-| Date and time | A date, a month and day, `today` or `tomorrow`, then at least one space, then a clock time. |
+| Date and time | A date, a month and day, `today` or `tomorrow`, then whitespace or a comma with optional whitespace, then a clock time. In a function argument list, a comma separates arguments. A grouped expression within an argument can use the date and time comma. A trailing comma without a clock time is invalid outside a call. |
 | Words | `now`, `today`, `tomorrow`, not followed by a letter, digit or underscore. |
 | Remainder | An arithmetic expression, then whitespace, then the word `mod`, then whitespace or `(`, then a term: a number, variable, call or parenthesised expression. |
 

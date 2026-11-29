@@ -68,10 +68,16 @@ let tests =
                 "21:float", "21"
                 "12 pm", "12:00"
                 "oct 24 5 pm", "2026-10-24 17:00 (Saturday)"
+                "oct 24, 5 pm", "2026-10-24 17:00 (Saturday)"
+                "pickClock(dateArg, timeArg) = timeArg", "defined pickClock/2"
+                "pickClock(oct 24, 5 pm)", "17:00"
+                "keepDate(value) = value", "defined keepDate/1"
+                "keepDate((oct 24, 5 pm))", "2026-10-24 17:00 (Saturday)"
                 "defunit: pm", ""
                 "12 pm", "12 pm"
             ]
             parseError env "2026-02-30" "invalid date"
+            parseError env "oct 24, 2027" "Expecting"
             evaluationError env "feb 29" "invalid date"
 
         testCase "mod binds to one arithmetic side and works in arguments" <| fun _ ->

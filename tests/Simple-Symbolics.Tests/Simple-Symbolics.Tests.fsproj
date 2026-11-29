@@ -19,6 +19,7 @@
     <Compile Include="CurrencyFrictionTests.fs" />
     <Compile Include="UnitNameTests.fs" />
     <Compile Include="ConversionPrintingTests.fs" />
+    <Compile Include="CalculatorDatesTests.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>
   <ItemGroup>

@@ -213,12 +213,54 @@ let rec freeVarsAsSymbols =
 
 let evalUnitValue u = Units.UnitsExpr.eval [] (freeVarsAsSymbols u)
 
+let private prettifyCompoundUnits label (values: (Expression * (UnitExpr * Units.Units)) list) =
+    let shown =
+        values
+        |> List.filter (fun (qty, _) ->
+            // Drop only components known to be zero; symbolic components stay.
+            match qty with
+            | Expression.Number n -> n <> 0N
+            | Approximation (Real r) -> abs r > 1e-10
+            | _ -> true)
+    // One minus in front applies to the whole amount: the first shown component
+    // keeps its sign and the later ones, which share it, print their magnitudes.
+    let negative =
+        match shown with
+        | (Expression.Number n, _) :: _ -> n.IsNegative
+        | (Approximation (Real r), _) :: _ -> r < 0.0
+        | _ -> false
+    let magnitude qty =
+        match qty with
+        | Expression.Number n when n.IsNegative -> Expression.Number(-n)
+        | Approximation (Real r) when r < 0.0 -> Approximation (Real(-r))
+        | _ -> qty
+    shown
+    |> List.mapi (fun i (qty, (unitExpr, _)) ->
+        let qty = if negative && i > 0 then magnitude qty else qty
+        let qtyStr =
+            match qty with
+            | Expression.Number n when n.IsInteger ->
+                let i = BigRational.ToBigInt n
+                i.ToString()
+            | Expression.Number _ -> fmt (Rational.round(qty, 3))
+            | Approximation (Real r) -> r.ToString("0.###", Globalization.CultureInfo.InvariantCulture)
+            | _ -> fmt qty
+        sprintf "%s %s" qtyStr (label unitExpr))
+    |> String.concat ", "
+
+[<RequireQualifiedAccess>]
+type TemporalValue =
+    | Date of DateOnly
+    | Time of TimeOnly
+    | DateTime of DateTimeOffset
+
 type ExpressionChoice =
     | NoExpression
     | UnitExpression of Units.Units
     | ForcedUnitExpression of Expression * UnitExpr * Units.Units
     | ForcedUnitCompoundExpr of (Expression * (UnitExpr * Units.Units)) list
     | PureExpression of MathNet.Symbolics.Expression
+    | TemporalExpression of TemporalValue
     | EquationExpression of Equations.Equation
     | EquationListExpression of Equations.Equation list
     | SolveResultExpression of Solving.ScalarDomain * Expression * Equations.Equation * Solving.SolveBranch list
@@ -226,41 +268,6 @@ type ExpressionChoice =
     | EvaluationError of string
 
     member this.PrettyPrint() =
-        let prettifyCompoundUnits (values: (Expression * (UnitExpr * Units.Units)) list) : string =
-            let shown =
-                values
-                |> List.filter (fun (qty, _) ->
-                    // Drop only components known to be zero; symbolic components stay.
-                    match qty with
-                    | Expression.Number n -> n <> 0N
-                    | Approximation (Real r) -> abs r > 1e-10
-                    | _ -> true)
-            // One minus in front applies to the whole amount: the first shown component
-            // keeps its sign and the later ones, which share it, print their magnitudes.
-            let negative =
-                match shown with
-                | (Expression.Number n, _) :: _ -> n.IsNegative
-                | (Approximation (Real r), _) :: _ -> r < 0.0
-                | _ -> false
-            let magnitude qty =
-                match qty with
-                | Expression.Number n when n.IsNegative -> Expression.Number(-n)
-                | Approximation (Real r) when r < 0.0 -> Approximation (Real(-r))
-                | _ -> qty
-            shown
-            |> List.mapi (fun i (qty, (unitExpr, _)) ->
-                let qty = if negative && i > 0 then magnitude qty else qty
-                let qtyStr = 
-                    match qty with
-                    | Expression.Number n when n.IsInteger ->
-                        let i = BigRational.ToBigInt n
-                        i.ToString()
-                    | Expression.Number _ -> fmt (Rational.round(qty, 3))
-                    | Approximation (Real r) -> r.ToString("0.###", Globalization.CultureInfo.InvariantCulture)
-                    | _ -> fmt qty
-                sprintf "%s %s" qtyStr (unitLabel unitExpr))
-            |> String.concat ", "
-            
         // Explicit conversions show decimals; the physical coefficient stays exact.
         let conversionCoefficient q =
             match q with
@@ -268,6 +275,8 @@ type ExpressionChoice =
             | _ -> Units.UnitDisplay.roundedCoefficient 4 q
         let conversionText q = snd (conversionCoefficient q)
         let basicUnitToPhysicsTerm = UnitExpr.BasicUnit >> physicsTerm
+        let culture = Globalization.CultureInfo.InvariantCulture
+        let clockFormat seconds = if seconds = 0 then "HH:mm" else "HH:mm:ss"
 
         match this with
         | NoExpression -> ""
@@ -301,7 +310,7 @@ type ExpressionChoice =
 
         | ForcedUnitCompoundExpr results ->
             // Format as "X unit1, Y unit2, Z unit3" 
-            let formatted = prettifyCompoundUnits results  
+            let formatted = prettifyCompoundUnits unitLabel results
             if formatted = "" then "0"
             else formatted
         | ForcedUnitExpression(q, tounitexpr, _) ->
@@ -335,20 +344,19 @@ type ExpressionChoice =
                 let coefficient = Units.moneyCoefficient basis.Dimension conversionCoefficient
                 Units.UnitDisplay.formatQuantity coefficient q basis.Notation + physicsTerm tounitexpr
         | PureExpression e -> fmt e
+        | TemporalExpression(TemporalValue.Date d) -> d.ToString("yyyy-MM-dd (dddd)", culture)
+        | TemporalExpression(TemporalValue.Time t) -> t.ToString(clockFormat t.Second, culture)
+        | TemporalExpression(TemporalValue.DateTime t) ->
+            t.ToString("yyyy-MM-dd " + clockFormat t.Second + " (dddd)", culture)
         | String s | EvaluationError s -> s
 
     static member PrettyPrint(e: ExpressionChoice) = e.PrettyPrint()
 
 
-let rec substitute (env: Map<string, Expr>) (expr: Expr) : Expr =
-    let sub = substitute env
+let rec private mapLeaves replace expr =
+    let sub = mapLeaves replace
     match expr with
-    | Variable(Identifier(Symbol s)) ->
-        match env.TryFind s with
-        | Some v -> v
-        | None -> expr
-    | Number _ -> expr
-    | DefineUnit _ -> expr
+    | Variable _ | Number _ | Temporal _ | CalendarMonths _ | DefineUnit _ -> replace expr
 
     | UnitExpr(e, u) -> UnitExpr(sub e, u)
     | ForcedUnitOutput(e, u) -> ForcedUnitOutput(sub e, u)
@@ -358,6 +366,7 @@ let rec substitute (env: Map<string, Expr>) (expr: Expr) : Expr =
     | Subtract(a, b) -> Subtract(sub a, sub b)
     | Multiply(a, b) -> Multiply(sub a, sub b)
     | Divide(a, b) -> Divide(sub a, sub b)
+    | Modulo(a, b) -> Modulo(sub a, sub b)
     | Power(a, b) -> Power(sub a, sub b)
 
     | FunctionCall(name, args) -> FunctionCall(name, List.map sub args)
@@ -374,6 +383,11 @@ let rec substitute (env: Map<string, Expr>) (expr: Expr) : Expr =
     | UserFunctionCall(name, args) -> UserFunctionCall(name, List.map sub args)
     | Assign(name, body) -> Assign(name, sub body)
 
+let substitute (env: Map<string, Expr>) =
+    mapLeaves (function
+        | Variable(Identifier(Symbol s)) as expr -> env.TryFind s |> Option.defaultValue expr
+        | expr -> expr)
+
 /// The names an expression's value can depend on: its free variables, plus those in the
 /// bodies of the user functions it calls (minus their parameters).
 let dependencies (funs: string -> (string list * Expr) option) (expr: Expr) : Set<string> =
@@ -382,10 +396,10 @@ let dependencies (funs: string -> (string list * Expr) option) (expr: Expr) : Se
         let go' = go bound
         match expr with
         | Variable(Identifier(Symbol s)) -> if Set.contains s bound then Set.empty else Set.singleton s
-        | Variable _ | Number _ | DefineUnit _ -> Set.empty
+        | Variable _ | Number _ | Temporal _ | CalendarMonths _ | DefineUnit _ -> Set.empty
         | UnitExpr(e, _) | ForcedUnitOutput(e, _) | ForcedCompoundUnitOutput(e, _)
         | FormatFloat e | FormatToEnglish(e, _) | Simplify(_, e) -> go' e
-        | Add(a, b) | Subtract(a, b) | Multiply(a, b) | Divide(a, b) | Power(a, b)
+        | Add(a, b) | Subtract(a, b) | Multiply(a, b) | Divide(a, b) | Modulo(a, b) | Power(a, b)
         | Log(a, b) | Equation(a, b) | SolveFor(_, a, b) -> Set.union (go' a) (go' b)
         | Differential(Variable(Identifier(Symbol name)), body) -> go (Set.add name bound) body
         | Differential(_, body) -> go' body
@@ -414,39 +428,222 @@ let findCycle (env: Env) (name: string) (body: Expr) : string list option =
     deps body |> Seq.tryPick (search [ name ] Set.empty)
 
 
-let rec evalUnitExpr (scope: Scope) =
-    let evalUnitExpr e = evalUnitExpr scope e
+let private temporalRange action =
+    try action ()
+    with
+    | :? ArgumentException
+    | :? OverflowException -> failwith "Temporal result is out of range."
+
+let private resolveDate (now: DateTimeOffset) = function
+    | TemporalDate.Date date -> date
+    | TemporalDate.Today -> DateOnly.FromDateTime now.DateTime
+    | TemporalDate.Tomorrow -> temporalRange (fun () -> (DateOnly.FromDateTime now.DateTime).AddDays 1)
+    | TemporalDate.MonthDay(month, day) ->
+        if day > DateTime.DaysInMonth(now.Year, month) then
+            failwithf "invalid date %04d-%02d-%02d" now.Year month day
+        DateOnly(now.Year, month, day)
+
+let private resolveLocal written (zone: TimeZoneInfo) (local: DateTime) =
+    let invalid () =
+        let stamp = local.ToString("yyyy-MM-dd HH:mm:ss", Globalization.CultureInfo.InvariantCulture)
+        failwithf "invalid local time %s" stamp
+    temporalRange (fun () ->
+        let validLocal =
+            if not (zone.IsInvalidTime local) then local
+            elif written then invalid ()
+            else
+                let before = DateTime(max DateTime.MinValue.Ticks (local.Ticks - TimeSpan.TicksPerDay))
+                let after = DateTime(min DateTime.MaxValue.Ticks (local.Ticks + TimeSpan.TicksPerDay))
+                let gap = zone.GetUtcOffset after - zone.GetUtcOffset before
+                if gap <= TimeSpan.Zero then invalid ()
+                let shifted = local.Add gap
+                if zone.IsInvalidTime shifted then invalid ()
+                shifted
+        let offset =
+            if zone.IsAmbiguousTime validLocal then zone.GetAmbiguousTimeOffsets validLocal |> Array.max
+            else zone.GetUtcOffset validLocal
+        DateTimeOffset(validLocal, offset))
+
+let private temporalLiteral (scope: Scope) = function
+    | TemporalLiteral.Date date -> TemporalValue.Date(resolveDate scope.Now date)
+    | TemporalLiteral.Time time -> TemporalValue.Time time
+    | TemporalLiteral.DateTime(date, time) ->
+        let day = resolveDate scope.Now date
+        TemporalValue.DateTime(resolveLocal true scope.Zone (day.ToDateTime time))
+    | TemporalLiteral.Now -> TemporalValue.DateTime scope.Now
+    | TemporalLiteral.Instant instant -> TemporalValue.DateTime instant
+
+let private captureRelativeWords now =
+    let captureDate = function
+        | (TemporalDate.Today | TemporalDate.Tomorrow) as relative -> TemporalDate.Date(resolveDate now relative)
+        | date -> date
+    mapLeaves (function
+        | Temporal TemporalLiteral.Now -> Temporal(TemporalLiteral.Instant now)
+        | Temporal(TemporalLiteral.Date date) -> Temporal(TemporalLiteral.Date(captureDate date))
+        | Temporal(TemporalLiteral.DateTime(date, time)) -> Temporal(TemporalLiteral.DateTime(captureDate date, time))
+        | expr -> expr)
+
+type private DifferenceFormat = WholeDays | DayHourMinute
+
+type private UnitEvaluation =
+    | TemporalValue of TemporalValue
+    | Difference of TimeSpan * DifferenceFormat
+    | CalendarSpan of months: bigint * quantity: Units.Units
+    | UnitValue of Units.UnitsExpr
+
+let private duration (span: TimeSpan) =
+    let ticks = Expression.FromInteger(bigint span.Ticks)
+    Units.sec * (ticks / Expression.FromInteger(bigint TimeSpan.TicksPerSecond))
+
+let private temporalKind = function
+    | TemporalValue.Date _ -> "a date"
+    | TemporalValue.Time _ -> "a clock time"
+    | TemporalValue.DateTime _ -> "a date and time"
+
+let private invalidModulo () = failwith "mod needs whole numbers and a positive modulus"
+
+let private modulo a b =
+    match a, b with
+    | Expression.Number left, Expression.Number right when left.IsInteger && right.IsInteger && right > 0N ->
+        let modulus = right.Numerator
+        let remainder = left.Numerator % modulus
+        Expression.FromInteger(if remainder < 0I then remainder + modulus else remainder)
+    | _ -> invalidModulo ()
+
+let private asUnitExpr operation = function
+    | UnitValue expr -> expr
+    | Difference(span, _) -> Units.UnitsExpr.Val(duration span)
+    | CalendarSpan(_, quantity) -> Units.UnitsExpr.Val quantity
+    | TemporalValue _ when operation = "mod" -> invalidModulo ()
+    | TemporalValue value -> failwithf "%s cannot use %s." operation (temporalKind value)
+
+let private durationSpan wrap seconds =
+    let ticksPerSecond = bigint TimeSpan.TicksPerSecond
+    let ticksPerDay = bigint TimeSpan.TicksPerDay
+    let ticks =
+        match seconds with
+        | Expression.Number n -> n.Numerator * ticksPerSecond / n.Denominator
+        | _ ->
+            match Expression.toFloat seconds with
+            | Some n when Double.IsFinite n ->
+                let seconds = if wrap then n % float (ticksPerDay / ticksPerSecond) else n
+                bigint (seconds * float ticksPerSecond)
+            | _ -> failwith "Temporal arithmetic needs a finite real duration."
+    TimeSpan.FromTicks(int64 (if wrap then ticks % ticksPerDay else ticks))
+
+let private unitKind (value: Units.Units) =
+    match physicsKinds.TryGetValue value.Unit with
+    | true, PhysicsUnits.Unitless -> "a number"
+    | true, PhysicsUnits.Time -> "a duration"
+    | true, kind -> $"a {(string kind).ToLowerInvariant()} quantity"
+    | _ -> "a quantity with a unit"
+
+let private shiftTemporal (scope: Scope) subtract temporalFirst value amount =
+    let sign = if subtract then -1 else 1
+    let zone = scope.Zone
+    let elapsed (instant: DateTimeOffset) seconds =
+        let shifted = instant.ToUniversalTime().Add(durationSpan false seconds)
+        let local = TimeZoneInfo.ConvertTime(shifted, zone)
+        // ConvertTime clamps if the target local date is outside the supported range.
+        if local.UtcTicks <> shifted.UtcTicks then failwith "Temporal result is out of range."
+        TemporalValue.DateTime local
+    let atMidnight (date: DateOnly) = resolveLocal false zone (date.ToDateTime TimeOnly.MinValue)
+    temporalRange (fun () ->
+        match value, amount with
+        | TemporalValue.Date date, CalendarSpan(months, _) ->
+            TemporalValue.Date(date.AddMonths(int (bigint sign * months)))
+        | TemporalValue.DateTime instant, CalendarSpan(months, _) ->
+            instant.DateTime.AddMonths(int (bigint sign * months)) |> resolveLocal false zone |> TemporalValue.DateTime
+        | _ ->
+            let quantity = amount |> asUnitExpr (if subtract then "subtract" else "add") |> evalUnitValue
+            if quantity.Unit <> Units.sec.Unit then
+                let temporal, other = temporalKind value, unitKind quantity
+                let left, right = if temporalFirst then temporal, other else other, temporal
+                failwithf "Cannot %s %s and %s. Use a duration such as 3 days." (if subtract then "subtract" else "add") left right
+            let seconds = Expression.simplify (if subtract then -quantity.Quantity else quantity.Quantity)
+            match value, seconds with
+            | TemporalValue.Date date, Expression.Number n
+                when n.IsInteger && n.Numerator % 86400I = 0I ->
+                TemporalValue.Date(date.AddDays(int (n.Numerator / 86400I)))
+            | TemporalValue.Date date, _ -> elapsed (atMidnight date) seconds
+            | TemporalValue.Time time, _ -> TemporalValue.Time(time.Add(durationSpan true seconds))
+            | TemporalValue.DateTime instant, _ -> elapsed instant seconds)
+
+let private addOrSubtract (scope: Scope) subtract left right =
+    let operation = if subtract then "subtract" else "add"
+    let unsupported l r = failwithf "Cannot %s %s and %s." operation l r
+    let difference span = Difference(span, DayHourMinute)
+    let instantDifference (left: DateTimeOffset) (right: DateTimeOffset) = difference (left - right)
+    let local (date: DateOnly) time = resolveLocal false scope.Zone (date.ToDateTime time)
+    let onLineDate time = local (DateOnly.FromDateTime scope.Now.DateTime) time
+    match left, right with
+    | TemporalValue l, TemporalValue r ->
+        match subtract, l, r with
+        | true, TemporalValue.Date a, TemporalValue.Date b ->
+            let ticks = int64 (a.DayNumber - b.DayNumber) * TimeSpan.TicksPerDay
+            Difference(TimeSpan.FromTicks ticks, WholeDays)
+        | true, TemporalValue.Time a, TemporalValue.Time b ->
+            let ticks = (a.Ticks - b.Ticks + TimeSpan.TicksPerDay) % TimeSpan.TicksPerDay
+            difference (TimeSpan.FromTicks ticks)
+        | true, TemporalValue.DateTime a, TemporalValue.DateTime b -> instantDifference a b
+        | true, TemporalValue.Time a, TemporalValue.DateTime b -> instantDifference (onLineDate a) b
+        | true, TemporalValue.DateTime a, TemporalValue.Time b -> instantDifference a (onLineDate b)
+        | true, TemporalValue.Date a, TemporalValue.DateTime b -> instantDifference (local a TimeOnly.MinValue) b
+        | true, TemporalValue.DateTime a, TemporalValue.Date b -> instantDifference a (local b TimeOnly.MinValue)
+        | _ -> unsupported (temporalKind l) (temporalKind r)
+    | TemporalValue value, amount -> TemporalValue(shiftTemporal scope subtract true value amount)
+    | amount, TemporalValue value when not subtract -> TemporalValue(shiftTemporal scope false false value amount)
+    | amount, TemporalValue value ->
+        unsupported (amount |> asUnitExpr operation |> evalUnitValue |> unitKind) (temporalKind value)
+    | l, r ->
+        let a = asUnitExpr operation l
+        let b = asUnitExpr operation r
+        UnitValue(Units.UnitsExpr.Add(a, if subtract then -b else b))
+
+let rec private evalUnitExpr (scope: Scope) =
+    let evaluate e = evalUnitExpr scope e
+    let inUnits operation e = evaluate e |> asUnitExpr operation
     function
-    | Number n -> Units.UnitsExpr.Const n
-    | UnitExpr(Number(Expression.Number _ as n), unit) -> Units.UnitsExpr.Val(n * unitLiteralValue unit)
-    | UnitExpr(expr, unit) -> Units.UnitsExpr.Mul(evalUnitExpr expr, Units.UnitsExpr.Val(unitLiteralValue unit))
-    | Add(a, b) -> Units.UnitsExpr.Add(evalUnitExpr a, evalUnitExpr b)
-    | Subtract(a, b) -> Units.UnitsExpr.Add(evalUnitExpr a, -evalUnitExpr b)
-    | Multiply(a, b) -> Units.UnitsExpr.Mul(evalUnitExpr a, evalUnitExpr b)
-    | Divide(a, b) -> Units.UnitsExpr.Div(evalUnitExpr a, evalUnitExpr b)
-    | Power(a, b) -> Units.UnitsExpr.Pow(evalUnitExpr a, evalUnitExpr b)
-    | Variable(Identifier(Symbol s)) when (scope.Var s).IsSome -> evalUnitExpr (scope.Var s).Value
-    | Variable(Identifier(Symbol s)) when knownUnits.ContainsKey s -> Units.UnitsExpr.Val(unitLiteralValue knownUnits.[s])
-    | Variable(Identifier(Symbol s)) when scope.IsCustomUnit s -> Units.UnitsExpr.Val(Units.Units(s))
-    | Variable(Identifier(Symbol s)) -> Units.UnitsExpr.Var s
-    | Variable v -> Units.UnitsExpr.Const v
+    | Number n -> UnitValue(Units.UnitsExpr.Const n)
+    | Temporal literal -> TemporalValue(temporalLiteral scope literal)
+    | CalendarMonths(months, coefficient, unit) -> CalendarSpan(months, coefficient * unitLiteralValue unit)
+    | UnitExpr(Number(Expression.Number _ as n), unit) -> UnitValue(Units.UnitsExpr.Val(n * unitLiteralValue unit))
+    | UnitExpr(expr, unit) ->
+        UnitValue(Units.UnitsExpr.Mul(inUnits "unit attachment" expr, Units.UnitsExpr.Val(unitLiteralValue unit)))
+    | Add(a, b) -> addOrSubtract scope false (evaluate a) (evaluate b)
+    | Subtract(a, b) -> addOrSubtract scope true (evaluate a) (evaluate b)
+    | Multiply(a, b) -> UnitValue(Units.UnitsExpr.Mul(inUnits "multiplication" a, inUnits "multiplication" b))
+    | Divide(a, b) -> UnitValue(Units.UnitsExpr.Div(inUnits "division" a, inUnits "division" b))
+    | Power(a, b) -> UnitValue(Units.UnitsExpr.Pow(inUnits "power" a, inUnits "power" b))
+    | Modulo(a, b) ->
+        let left = inUnits "mod" a |> evalUnitValue
+        let right = inUnits "mod" b |> evalUnitValue
+        if left.Unit <> 1Q || right.Unit <> 1Q then invalidModulo ()
+        UnitValue(Units.UnitsExpr.Const(modulo left.Quantity right.Quantity))
+    | Variable(Identifier(Symbol s)) ->
+        match scope.Var s with
+        | Some expr -> evaluate expr
+        | None when knownUnits.ContainsKey s -> UnitValue(Units.UnitsExpr.Val(unitLiteralValue knownUnits.[s]))
+        | None when scope.IsCustomUnit s -> UnitValue(Units.UnitsExpr.Val(Units.Units(s)))
+        | None -> UnitValue(Units.UnitsExpr.Var s)
+    | Variable v -> UnitValue(Units.UnitsExpr.Const v)
     | Simplify(level, body) ->
-        let value = evalUnitExpr body |> evalUnitValue
-        if value.Unit = 1Q then Units.UnitsExpr.Const(value.Quantity.simplify(level))
+        let value = inUnits "simplify" body |> evalUnitValue
+        if value.Unit = 1Q then UnitValue(Units.UnitsExpr.Const(value.Quantity.simplify(level)))
         else failwith "simplify: unit-bearing arguments are not supported"
     | FunctionCall(name, args) ->
         validateBuiltinArity name (List.length args)
-        let values = args |> List.map (evalUnitExpr >> evalUnitValue)
+        let values = args |> List.map (inUnits name >> evalUnitValue)
         match name.ToLowerInvariant(), values with
-        | "round", [ value ] -> Units.UnitsExpr.Val(Units.Units.Round(0, value))
+        | "round", [ value ] -> UnitValue(Units.UnitsExpr.Val(Units.Units.Round(0, value)))
         | "round", [ value; precision ] ->
             match precision.Unit, Expression.simplify precision.Quantity with
             | dimension, Expression.Number n when dimension = 1Q && n.IsInteger && n >= 0N && n <= 15N ->
-                Units.UnitsExpr.Val(Units.Units.Round(int n.Numerator, value))
+                UnitValue(Units.UnitsExpr.Val(Units.Units.Round(int n.Numerator, value)))
             | _ -> failwith "round: the precision must be a dimensionless integer from 0 to 15"
-        | "sqrt", [ value ] when value.Unit <> 1Q -> Units.UnitsExpr.Val(Units.Units.Sqrt value)
+        | "sqrt", [ value ] when value.Unit <> 1Q -> UnitValue(Units.UnitsExpr.Val(Units.Units.Sqrt value))
         | _, values when values |> List.forall (fun value -> value.Unit = 1Q) ->
-            values |> List.map (fun value -> value.Quantity) |> applyBuiltin name |> Units.UnitsExpr.Const
+            values |> List.map (fun value -> value.Quantity) |> applyBuiltin name |> Units.UnitsExpr.Const |> UnitValue
         | _ -> failwithf "%s: unit-bearing arguments are not supported" name
     | UserFunctionCall(name, args) ->
         match scope.Fun name with
@@ -457,7 +654,7 @@ let rec evalUnitExpr (scope: Scope) =
                 failwithf "Arity mismatch: %s expects %d args, got %d" name arity argc
             else
                 let env = List.zip ps args |> Map.ofList
-                evalUnitExpr (substitute env body)
+                evaluate (substitute env body)
         | None ->
             failwithf "Unknown function: %s" name
     | FormatFloat _ | FormatToEnglish _ ->
@@ -473,11 +670,12 @@ let rec evalExpr (scope: Scope) e =
     let rec eval =
         function 
         | Number n -> Some n
-        | UnitExpr _ -> None
+        | UnitExpr _ | Temporal _ | CalendarMonths _ -> None
         | Add(a, b) -> opfun (+) (eval a) (eval b)
         | Subtract(a, b) -> opfun (-) (eval a) (eval b)
         | Multiply(a, b) -> opfun (*) (eval a) (eval b)
         | Divide(a, b) -> opfun (/) (eval a) (eval b)
+        | Modulo(a, b) -> opfun modulo (eval a) (eval b)
         | Power(a, b) -> opfun (fun a b -> a ** b) (eval a) (eval b)
         | Variable(Identifier(Symbol s)) when (scope.Var s).IsSome -> eval (scope.Var s).Value
         | Variable v -> Some v
@@ -504,11 +702,29 @@ let rec evalExpr (scope: Scope) e =
         | _ -> None 
     eval e
 
+let private unitTarget (u: UnitExpr) = u, unitExprToUnits (u.Simplify())
+
+let private defaultDifference span format =
+    let value = duration span
+    let days = unitTarget knownUnits.["day"]
+    match format with
+    | WholeDays ->
+        let count = conversionCount days value
+        let label = if count = 1Q || count = -1Q then "day" else "days"
+        String(sprintf "%s %s" (fmt count) label)
+    | DayHourMinute when span = TimeSpan.Zero -> String "0 min"
+    | DayHourMinute ->
+        let minutes = unitTarget knownUnits.["min"]
+        let targets = [days; unitTarget knownUnits.["hr"]; minutes]
+        let label u = if u = fst minutes then "min" else unitLabel u
+        String(toCompoundUnits targets value |> prettifyCompoundUnits label)
+
 let rec evalStatement (scope: Scope) =
     let evalWithScope = evalStatement
     let evalStatement e = evalStatement scope e
     let evalExpr = evalExpr scope
     let evalUnitExpr e = evalUnitExpr scope e
+    let inUnits operation e = evalUnitExpr e |> asUnitExpr operation
     function
     | DefineFunction(name, _, _) -> EvaluationError(sprintf "%s can only be defined at the start of a line" name)
     | Assign(name, _) -> EvaluationError(sprintf "%s can only be assigned at the start of a line" name)
@@ -526,17 +742,17 @@ let rec evalStatement (scope: Scope) =
 
     | DefineUnit _ -> NoExpression
     | ForcedUnitOutput(e, u) ->
-        let target = unitExprToUnits (u.Simplify())
-        let value = evalUnitExpr e |> evalUnitValue |> applyCurrencyFriction [target]
+        let _, target = unitTarget u
+        let value = inUnits "unit conversion" e |> evalUnitValue |> applyCurrencyFriction [target]
         ForcedUnitExpression(conversionCount (u, target) value, u, target)
     | ForcedCompoundUnitOutput(e, us) ->
-        let targets = us |> List.map (fun u -> u, unitExprToUnits (u.Simplify()))
-        let value = evalUnitExpr e |> evalUnitValue |> applyCurrencyFriction (targets |> List.map snd)
+        let targets = us |> List.map unitTarget
+        let value = inUnits "unit conversion" e |> evalUnitValue |> applyCurrencyFriction (targets |> List.map snd)
         ForcedUnitCompoundExpr(toCompoundUnits targets value)
     | FormatFloat _ as e ->
         match evalExpr e with
         | Some v -> PureExpression v
-        | None -> PureExpression (Expression.Symbol ("Could not format as float."))
+        | None -> PureExpression (Expression.Symbol "Could not format as float.")
     | FormatToEnglish(e, precisionOpt) ->
         match evalExpr e with
         | Some expr ->
@@ -560,14 +776,20 @@ let rec evalStatement (scope: Scope) =
     | e ->
         match evalExpr e with
         | Some e -> PureExpression e
-        | None -> UnitExpression(evalUnitExpr e |> evalUnitValue)
+        | None ->
+            match evalUnitExpr e with
+            | TemporalValue value -> TemporalExpression value
+            | Difference(span, format) -> defaultDifference span format
+            | value -> UnitExpression(value |> asUnitExpr "evaluation" |> evalUnitValue)
 
 /// Lookups for one computation. Reading the maps through the token registers them as
 /// dependencies of the adaptive value being computed, so it re-runs when they change.
-let private scopeOf (env: Env) (token: AdaptiveToken) : Scope =
+let private scopeOf (env: Env) now (token: AdaptiveToken) : Scope =
     { Var = fun name -> (env.Var name).GetValue token
       Fun = fun name -> (env.Fun name).GetValue token
-      IsCustomUnit = fun name -> (env.IsCustomUnit name).GetValue token }
+      IsCustomUnit = fun name -> (env.IsCustomUnit name).GetValue token
+      Now = now
+      Zone = env.Zone }
 
 /// The custom units a line introduces: `defunit:widget`, and every `Custom` unit in it, which
 /// the parser accepted because it followed a number (`2 widgets`).
@@ -583,9 +805,9 @@ let customUnitsIn (expr: Expr) : Set<string> =
         | DefineUnit s -> Set.singleton s
         | UnitExpr(e, u) | ForcedUnitOutput(e, u) -> Set.union (go e) (ofUnit u)
         | ForcedCompoundUnitOutput(e, us) -> Set.union (go e) (Set.unionMany (List.map ofUnit us))
-        | Number _ | Variable _ -> Set.empty
+        | Number _ | Variable _ | Temporal _ | CalendarMonths _ -> Set.empty
         | FormatFloat e | FormatToEnglish(e, _) | DefineFunction(_, _, e) | Assign(_, e) | Simplify(_, e) -> go e
-        | Add(a, b) | Subtract(a, b) | Multiply(a, b) | Divide(a, b) | Power(a, b)
+        | Add(a, b) | Subtract(a, b) | Multiply(a, b) | Divide(a, b) | Modulo(a, b) | Power(a, b)
         | Log(a, b) | Equation(a, b) | SolveFor(_, a, b) | Differential(a, b) -> Set.union (go a) (go b)
         | FunctionCall(_, args) | UserFunctionCall(_, args) -> Set.unionMany (List.map go args)
     go expr
@@ -596,22 +818,24 @@ let customUnitsIn (expr: Expr) : Set<string> =
 /// called with the wrong number of arguments, come back as an EvaluationError instead of an
 /// exception.
 let evalLive (env: Env) (e: Expr) : aval<ExpressionChoice> =
-    let live e =
-        AVal.custom (fun token ->
-            try evalStatement (scopeOf env token) e
-            with Microsoft.FSharp.Core.Operators.Failure msg -> EvaluationError msg)
-    env.AddCustomUnits(customUnitsIn e)
-    match e with
-    | DefineFunction(name, ps, body) ->
-        env.Define(name, ps, body)
-        AVal.constant (String(sprintf "defined %s/%d" name ps.Length))
-    | Assign(name, body) ->
-        match findCycle env name body with
-        | Some path -> AVal.constant (EvaluationError(sprintf "%s would be circular: %s" name (String.concat " -> " path)))
-        | None ->
-            env.Assign(name, body)
-            live (Variable(Expression.Symbol name))
-    | e -> live e
+    try
+        let live e =
+            AVal.custom (fun token ->
+                try evalStatement (scopeOf env (env.ReadClock()) token) e
+                with Microsoft.FSharp.Core.Operators.Failure msg -> EvaluationError msg)
+        env.AddCustomUnits(customUnitsIn e)
+        match e with
+        | DefineFunction(name, ps, body) ->
+            env.Define(name, ps, body)
+            AVal.constant (String(sprintf "defined %s/%d" name ps.Length))
+        | Assign(name, body) ->
+            match findCycle env name body with
+            | Some path -> AVal.constant (EvaluationError(sprintf "%s would be circular: %s" name (String.concat " -> " path)))
+            | None ->
+                env.Assign(name, captureRelativeWords (env.ReadClock()) body)
+                live (Variable(Expression.Symbol name))
+        | e -> live e
+    with Microsoft.FSharp.Core.Operators.Failure msg -> AVal.constant (EvaluationError msg)
 
 /// One-shot evaluation for a REPL: the live result, forced once.
 let eval (env: Env) e = evalLive env e |> AVal.force

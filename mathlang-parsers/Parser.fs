@@ -8,6 +8,7 @@ open MathNet.Symbolics.Utils
 open FParsec
 open MathNet.Symbolics.NumberProperties
 open System.Collections.Generic
+open System.Globalization
 open System.Net.Http
 open System.Text.Json
 open SimpleSymbolics.MathLang.Types
@@ -165,7 +166,9 @@ let namedUnits =
       "h", scale Units.hr Units.sec S
       "V", voltExpr
       "volt", voltExpr
-      "coulomb", coulombExpr ]
+      "coulomb", coulombExpr
+      "picometre", UnitExpr.Scale(1Q / Units.trillion, UnitExpr.BasicUnit M)
+      "picometres", UnitExpr.Scale(1Q / Units.trillion, UnitExpr.BasicUnit M) ]
 
 let informationPrefixes =
     [ for name, symbol, exponent in ["kibi", "Ki", 1; "mebi", "Mi", 2; "gibi", "Gi", 3;
@@ -238,14 +241,27 @@ let private resolveUnitName (customUnits: Set<string>) (name: string) =
         |> List.filter ((<>) name)
         |> List.tryPick (tryExisting false)
   
-let ws = manySatisfy (fun c -> c = ' ' || c = '\t')
+let private isHorizontalSpace c = c = ' ' || c = '\t'
 
-let ws1 : Parser<string, ParseState> = many1Satisfy (fun c -> c = ' ' || c = '\t')
+let ws = manySatisfy isHorizontalSpace
+
+let ws1 : Parser<string, ParseState> = many1Satisfy isHorizontalSpace
 
 let str_ws s = pstring s >>. ws
+
+let private isIdentifierChar c = isLetter c || isDigit c || c = '_'
+
+let private keyword word =
+    attempt (skipString word .>> notFollowedBy (satisfy isIdentifierChar))
+
+let private unreserved : Parser<unit, ParseState> =
+    notFollowedByL (choice (List.map keyword ["now"; "today"; "tomorrow"; "mod"])) "reserved word"
+
+let private unitName =
+    unreserved >>. many1SatisfyL isLetter "unit name"
  
 let defineUnitParser =
-    pstring "defunit:" >>. ws >>. many1Satisfy isLetter
+    pstring "defunit:" >>. ws >>. unitName
     >>= fun key -> addCustomUnit key >>% DefineUnit key
         
 // Parser for simple non-basic units
@@ -270,7 +286,7 @@ let unitExpr, unitExprRef = createParserForwardedToRef<UnitExpr, ParseState> ()
 
 // Read a complete name before looking it up, so plural units retain their powers.
 let knownUnitName =
-    many1SatisfyL isLetter "unit name"
+    unitName
     >>= fun name ->
         getUserState >>= fun st ->
             match resolveUnitName st.CustomUnits name with
@@ -305,13 +321,19 @@ do
             (fun first rest -> List.fold (fun acc (op, u) -> op acc u) first rest)
 
 let expr, exprRef = createParserForwardedToRef ()
- 
+
+let private numberSign : Parser<char option, ParseState> = opt (anyOf "+-")
+
+let private integerDigits : Parser<string, ParseState> =
+    many1Satisfy isDigit
+    .>>. many (pchar '_' >>. many1Satisfy isDigit)
+    |>> fun (first, rest) -> first + String.concat "" rest
+
+let private wholeNumberText =
+    pipe2 numberSign integerDigits (fun sign digits ->
+        (sign |> Option.map string |> Option.defaultValue "") + digits)
+
 let simpleNumber: Parser<_, ParseState> =
-    let signParser = opt (pchar '+' <|> pchar '-')
-    let integerPartParser =
-        many1Satisfy isDigit
-        .>>. many (pchar '_' >>. many1Satisfy isDigit)
-        |>> fun (first, rest) -> first + String.concat "" rest
     let fractionalPartParser =
         opt (pchar '.' >>. manySatisfy isDigit |>> fun digits -> "." + digits)
     let exponentPartParser =
@@ -322,24 +344,100 @@ let simpleNumber: Parser<_, ParseState> =
                         let signStr = signOpt |> Option.map string |> Option.defaultValue ""
                         "e" + signStr + digits))
     let buildFloat (numberStr: string) =
-        Number(Utils.ofFloat (Double.Parse(numberStr, System.Globalization.CultureInfo.InvariantCulture)))
+        Number(Utils.ofFloat (Double.Parse(numberStr, CultureInfo.InvariantCulture)))
     let integerNumber =
-        pipe4 signParser integerPartParser fractionalPartParser exponentPartParser (fun signOpt intPart fracOpt expOpt ->
-            let signStr = signOpt |> Option.map string |> Option.defaultValue ""
-            let fracStr = defaultArg fracOpt ""
-            let expStr = defaultArg expOpt ""
-            let numberStr = signStr + intPart + fracStr + expStr
+        pipe3 wholeNumberText fractionalPartParser exponentPartParser (fun whole fracOpt expOpt ->
             if fracOpt.IsNone && expOpt.IsNone then
-                Number(Expression.FromInteger(BigInteger.Parse(numberStr)))
+                Number(Expression.FromInteger(BigInteger.Parse(whole)))
             else
-                buildFloat numberStr)
+                buildFloat (whole + defaultArg fracOpt "" + defaultArg expOpt ""))
     let fractionalOnly =
-        pipe3 signParser (pchar '.' >>. many1Satisfy isDigit) exponentPartParser (fun signOpt fracDigits expOpt ->
+        pipe3 numberSign (pchar '.' >>. many1Satisfy isDigit) exponentPartParser (fun signOpt fracDigits expOpt ->
             let signStr = signOpt |> Option.map string |> Option.defaultValue ""
             let expStr = defaultArg expOpt ""
             let numberStr = signStr + "0." + fracDigits + expStr
             buildFloat numberStr)
     attempt fractionalOnly <|> integerNumber
+
+let private clockTime : Parser<TimeOnly, ParseState> =
+    let meridiem =
+        let suffix = choice (List.map pstring ["am"; "pm"; "AM"; "PM"])
+        suffix .>> notFollowedBy (satisfy isIdentifierChar) >>= fun name ->
+            getUserState >>= fun state ->
+                if state.CustomUnits.Contains name then fail "declared unit"
+                else preturn (name = "pm" || name = "PM")
+
+    let twoDigits = manyMinMaxSatisfy 2 2 isDigit
+    let colonFields =
+        let fields =
+            pipe3 (manyMinMaxSatisfy 1 2 isDigit .>> pchar ':') twoDigits
+                (opt (attempt (pchar ':' >>. twoDigits)))
+                (fun hour minute second -> bigint (int hour), int minute, int (defaultArg second "0"))
+        let wholeTime = notFollowedBy (satisfy (fun c -> isDigit c || c = '.'))
+        pipe2 (attempt (fields .>> wholeTime)) (opt (attempt (ws >>. meridiem)))
+            (fun (hour, minute, second) period -> hour, minute, second, period)
+
+    let suffixedHour =
+        attempt (integerDigits .>> ws .>>. meridiem)
+        |>> fun (hour, period) -> BigInteger.Parse(hour), 0, 0, Some period
+
+    (colonFields <|> suffixedHour) >>= fun (hour, minute, second, period) ->
+        let minHour, maxHour = if period.IsSome then 1I, 12I else 0I, 23I
+        if hour < minHour || hour > maxHour || minute > 59 || second > 59 then
+            fail "invalid time"
+        else
+            let hour = int hour
+            let hourOfDay =
+                match period with
+                | Some pm -> hour % 12 + (if pm then 12 else 0)
+                | None -> hour
+            preturn (TimeOnly(hourOfDay, minute, second))
+
+let private temporal : Parser<Expr, ParseState> =
+    let dateBoundary = notFollowedBy (satisfy (fun c -> isIdentifierChar c || c = '.'))
+    let twoDigits = skipManyMinMaxSatisfy 2 2 isDigit
+    let isoDate =
+        let dateText =
+            skipManyMinMaxSatisfy 4 4 isDigit >>. pchar '-' >>. twoDigits
+            >>. pchar '-' >>. twoDigits .>> dateBoundary
+        attempt (skipped dateText) >>= fun text ->
+            match DateOnly.TryParseExact(text, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None) with
+            | true, date -> preturn (TemporalDate.Date date)
+            | false, _ -> fail (sprintf "invalid date %s" text)
+
+    let monthDay =
+        let names =
+            [ "january"; "february"; "march"; "april"; "may"; "june"
+              "july"; "august"; "september"; "october"; "november"; "december" ]
+        let monthName =
+            names
+            |> List.mapi (fun i name -> (skipStringCI name <|> skipStringCI (name.Substring(0, 3))) >>% (i + 1))
+            |> choice
+        let day = manyMinMaxSatisfy 1 2 isDigit .>> dateBoundary .>> notFollowedBy (pchar ':')
+        attempt (monthName .>> ws1 .>>. day) >>= fun (month, day) ->
+            let day = int day
+            if day < 1 || day > DateTime.DaysInMonth(2000, month) then
+                fail "invalid date"
+            else
+                preturn (TemporalDate.MonthDay(month, day))
+
+    let date =
+        choice
+            [ isoDate
+              monthDay
+              keyword "today" >>% TemporalDate.Today
+              keyword "tomorrow" >>% TemporalDate.Tomorrow ]
+    let dateOrDateTime =
+        pipe2 date (opt (ws1 >>? clockTime)) (fun date time ->
+            match time with
+            | Some time -> TemporalLiteral.DateTime(date, time)
+            | None -> TemporalLiteral.Date date)
+
+    choice
+        [ dateOrDateTime
+          clockTime |>> TemporalLiteral.Time
+          keyword "now" >>% TemporalLiteral.Now ]
+    |>> Temporal
 
 let scaleFactors =
     [ "million", 1_000_000Q
@@ -368,10 +466,19 @@ let scaledNumber: Parser<_, ParseState> =
 // A number and the unit expression after it: `1000 m^3` is 1000 * (m^3). The unit stops before
 // arithmetic, so `5 m^3 * 3 kg` is two quantities. Unit names include plural forms.
 let numberWithUnit =
-    pipe2 (scaledNumber .>> ws) (unitExpr .>> notFollowedBy (satisfy isLetter)) (fun num u -> UnitExpr(num, u))
+    let withSpelling parser = withSkippedString (fun text value -> text, value) parser
+    let isIntegerSpelling = String.forall (fun c -> isDigit c || c = '_' || c = '+' || c = '-')
+    pipe2 (withSpelling scaledNumber .>> ws) (withSpelling unitExpr .>> notFollowedBy (satisfy isLetter))
+        (fun (numberText, number) (unitText, unit) ->
+            match number, unit, unitText.ToLowerInvariant() with
+            | Number(Expression.Number n as coefficient), UnitExpr.Scale(_, UnitExpr.BasicUnit S), ("month" | "months")
+                when isIntegerSpelling numberText -> CalendarMonths(n.Numerator, coefficient, unit)
+            | Number(Expression.Number n as coefficient), UnitExpr.Scale(_, UnitExpr.BasicUnit S), ("year" | "years" | "yr" | "yrs")
+                when isIntegerSpelling numberText -> CalendarMonths(n.Numerator * 12I, coefficient, unit)
+            | _ -> UnitExpr(number, unit))
 
 let identifierString: Parser<string, ParseState> =
-    many1Satisfy2L isLetter (fun c -> isLetter c || isDigit c || c = '_') "identifier"
+    unreserved >>. many1Satisfy2L isLetter isIdentifierChar "identifier"
 
 let variableParser: Parser<Expr, ParseState> =
     identifierString
@@ -385,7 +492,7 @@ let variableWithUnit : Parser<Expr, ParseState> =
 let numberWithCustomUnit: Parser<_, ParseState> =
     pipe2
         (scaledNumber .>> ws) // Parse a floating-point number followed by optional spaces
-        (many1SatisfyL isLetter "custom unit") // Parse one or more letters
+        unitName
         (fun num name -> num, name)
     >>= fun (num, name) ->
         getUserState >>= fun st ->
@@ -547,12 +654,9 @@ let standaloneUnitAsOne : Parser<Expr, ParseState> =
     unitExpr
     |>> fun u -> UnitExpr(Number (Expression.FromInteger 1I), u)
 
-let choices: Parser<Expr, ParseState> =
+let private atomChoices : Parser<Expr, ParseState> =
     choice
-        [ attempt defineUnitParser
-          attempt differentialParser
-          attempt solveForParser
-          attempt solveForAltParser
+        [ temporal .>> ws
           attempt logParser
           callParser .>> ws
           attempt (parens .>> ws)
@@ -563,9 +667,18 @@ let choices: Parser<Expr, ParseState> =
           attempt (scaledNumber .>> ws)
           simpleNumber .>> ws ]
 
+let choices: Parser<Expr, ParseState> =
+    choice
+        [ attempt defineUnitParser
+          attempt differentialParser
+          attempt solveForParser
+          attempt solveForAltParser
+          atomChoices ]
+
 let powchoices: Parser<Expr, ParseState> =
     choice
-        [ attempt logParser
+        [ temporal .>> ws
+          attempt logParser
           attempt differentialParser
           callParser .>> ws
           attempt (parens .>> ws)
@@ -581,7 +694,7 @@ let powOp: Parser<_, ParseState> = pstring "^" >>% Power
 
 // A numeric coefficient binds less tightly than pi's exponent: 2 pi^2 = 2 * (pi^2).
 let private numberTimesPi =
-    pipe2 (scaledNumber .>> ws) (pstring "pi" .>> notFollowedBy (satisfy (fun c -> isLetter c || isDigit c || c = '_')) .>> ws) (fun n _ -> n)
+    pipe2 (scaledNumber .>> ws) (keyword "pi" .>> ws) (fun n _ -> n)
     >>= fun number ->
         getUserState >>= fun state ->
             if Set.contains "pi" state.CustomUnits then fail "pi is a custom unit"
@@ -634,6 +747,15 @@ let opApply op a b = op (a, b)
 // Parse multiplication and division
 let factor = chainl1 term (mulOp <|> divOp |>> opApply)
 
+let private modPrefix : Parser<unit, ParseState> =
+    // The left term already consumed its trailing whitespace.
+    let afterSpace : Parser<unit, ParseState> =
+        fun stream ->
+            if isHorizontalSpace (stream.Peek(-1)) then preturn () stream
+            else fail "expected whitespace before mod" stream
+    let beforeTerm = followedBy (satisfy (fun c -> isHorizontalSpace c || c = '('))
+    afterSpace >>. keyword "mod" .>> beforeTerm .>> skipManySatisfy isHorizontalSpace
+
 // A whole line: a function definition or an expression.
 let statement, statementRef = createParserForwardedToRef<Expr, ParseState> ()
 
@@ -642,10 +764,12 @@ do
     let arithmetic = chainl1 factor (addOp <|> subOp |>> opApply)
     derivativeBodyRef.Value <- arithmetic
 
-    // A trailing ? evaluates derivative notation in the whole arithmetic expression.
+    // A side can end with a remainder or a derivative evaluation request.
     let evaluatedArithmetic =
-        pipe2 arithmetic (opt (pchar '?' .>> ws)) (fun body evaluate ->
-            if evaluate.IsSome then FunctionCall("eval", [body]) else body)
+        arithmetic >>= fun body ->
+            (modPrefix >>. atomChoices |>> fun modulus -> Modulo(body, modulus))
+            <|> (pchar '?' .>> ws >>% FunctionCall("eval", [body]))
+            <|> preturn body
 
     let equationParser =
         pipe2 evaluatedArithmetic (opt (ws >>. pchar '=' >>. ws >>. evaluatedArithmetic)) (fun left rightOpt ->
@@ -658,17 +782,19 @@ do
         let name =
             identifierString >>= fun n -> if isBuiltin n then fail "built-in function name" else preturn n
         let parameters = between (str_ws "(") (str_ws ")") (sepBy1 (identifierString .>> ws) (str_ws ","))
-        pipe3 (name .>> ws) parameters (pchar '=' >>. ws >>. evaluatedArithmetic) (fun name ps body ->
+        let header = attempt ((name .>> ws) .>>. parameters .>> str_ws "=")
+        pipe2 header evaluatedArithmetic (fun (name, ps) body ->
             DefineFunction(name, ps, body))
 
     // x <- body. Only at the start of a line, like a definition. `<` is not an operator yet;
     // if comparisons are added, `<-` stays assignment and `x < -3` needs the space.
     let assignParser : Parser<Expr, ParseState> =
-        pipe2 (identifierString .>> ws) (pstring "<-" >>. ws >>. evaluatedArithmetic) (fun name body -> Assign(name, body))
+        let header = attempt (identifierString .>> ws .>> str_ws "<-")
+        pipe2 header evaluatedArithmetic (fun name body -> Assign(name, body))
 
     // Definitions are recognised only at the start of a line, so `f(x) = 3` inside an
     // expression (e.g. after `solve for x in`) is an equation.
-    statementRef.Value <- attempt assignParser <|> attempt functionDefParser <|> expr
+    statementRef.Value <- assignParser <|> functionDefParser <|> expr
 
     exprRef.Value <-
         pipe2 equationParser (opt outputModifierParser) (fun e modifierOpt ->

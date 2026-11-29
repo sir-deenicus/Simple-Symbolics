@@ -1,5 +1,6 @@
 module SimpleSymbolics.MathLang.Types
 
+open System
 open System.Collections.Generic
 open MathNet.Symbolics
 open FSharp.Data.Adaptive
@@ -80,9 +81,25 @@ type UnitExpr =
 
         simplify this
 
-// Define the expression type
+[<RequireQualifiedAccess>]
+type TemporalDate =
+    | Date of DateOnly
+    | MonthDay of month: int * day: int
+    | Today
+    | Tomorrow
+
+[<RequireQualifiedAccess>]
+type TemporalLiteral =
+    | Date of TemporalDate
+    | Time of TimeOnly
+    | DateTime of TemporalDate * TimeOnly
+    | Now
+    | Instant of DateTimeOffset
+
 type Expr = 
     | Number of Expression
+    | Temporal of TemporalLiteral
+    | CalendarMonths of months: bigint * coefficient: Expression * unit: UnitExpr
     | UnitExpr of Expr * UnitExpr
     | ForcedUnitOutput of Expr * UnitExpr
     | ForcedCompoundUnitOutput of Expr * UnitExpr list 
@@ -92,6 +109,7 @@ type Expr =
     | Variable of Expression
     | Multiply of Expr * Expr
     | Divide of Expr * Expr
+    | Modulo of Expr * Expr
     | Power of Expr * Expr
     | FunctionCall of string * Expr list
     | Simplify of MathNet.Symbolics.Core.SimplificationLevel * Expr
@@ -116,7 +134,12 @@ type Builtin =
 /// depends on whatever `x <- ...` currently says. The collections are adaptive, and each name
 /// gets one cached adaptive lookup, so a result built by `evalLive` depends only on the names
 /// it read and re-runs when one of them changes. Function names are case-insensitive.
-type Env private (vars: cmap<string, Expr>, funs: cmap<string, string list * Expr>, units: cset<string>) =
+type Env private (
+    vars: cmap<string, Expr>,
+    funs: cmap<string, string list * Expr>,
+    units: cset<string>,
+    clock: unit -> DateTimeOffset,
+    zone: TimeZoneInfo) =
     let varLookups = Dictionary<string, aval<Expr option>>()
     let funLookups = Dictionary<string, aval<(string list * Expr) option>>()
     let unitLookups = Dictionary<string, aval<bool>>()
@@ -127,10 +150,16 @@ type Env private (vars: cmap<string, Expr>, funs: cmap<string, string list * Exp
             let v = make key
             table.[key] <- v
             v
-    static member Create() =
-        let env = Env(cmap (), cmap (), cset ())
+    static member Create(clock: unit -> DateTimeOffset, zone: TimeZoneInfo) =
+        let env = Env(cmap (), cmap (), cset (), clock, zone)
         env.Assign("pi", Number MathNet.Symbolics.Utils.Constants.pi)
         env
+
+    static member Create() =
+        Env.Create((fun () -> DateTimeOffset.UtcNow), TimeZoneInfo.Local)
+
+    member _.ReadClock() = TimeZoneInfo.ConvertTime(clock (), zone)
+    member _.Zone = zone
 
     member _.Var(name: string) : aval<Expr option> = cached varLookups name (fun k -> AMap.tryFind k vars)
     member _.Fun(name: string) : aval<(string list * Expr) option> =
@@ -155,7 +184,9 @@ type Env private (vars: cmap<string, Expr>, funs: cmap<string, string list * Exp
 type Scope =
     { Var: string -> Expr option
       Fun: string -> (string list * Expr) option
-      IsCustomUnit: string -> bool }
+      IsCustomUnit: string -> bool
+      Now: DateTimeOffset
+      Zone: TimeZoneInfo }
 
 /// State threaded through a parse: the custom units known so far, seeded from the `Env` and
 /// extended by `defunit:` and by `2 widgets` as the parse goes, so later text on the same

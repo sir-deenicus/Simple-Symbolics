@@ -51,8 +51,12 @@ let private prefixCases = gen {
     let! word, symbol, exponent = Gen.elements prefixes
     let! unitWord, unitSymbol = Gen.elements unitNames
     let! chooseWords = Gen.elements [false; true]
+    // Use picometer because pm after a whole number is clock syntax.
+    let isPicometre = symbol = "p" && unitSymbol = "m"
     // The symbols T, P and E join only g, m, s, J and W, so other units take these prefixes as words.
-    let useWords = chooseWords || (List.contains symbol ["T"; "P"; "E"] && not (List.contains unitSymbol ["g"; "m"; "s"; "J"; "W"]))
+    let useWords =
+        chooseWords || isPicometre
+        || (List.contains symbol ["T"; "P"; "E"] && not (List.contains unitSymbol ["g"; "m"; "s"; "J"; "W"]))
     let spelling = if useWords then word + unitWord else symbol + unitSymbol
     return amount, spelling, (if useWords then unitWord else unitSymbol), exponent
 }

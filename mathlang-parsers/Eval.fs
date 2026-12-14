@@ -254,8 +254,27 @@ type TemporalValue =
     | Time of TimeOnly
     | DateTime of DateTimeOffset
 
+let private functionMessage = "a function of one argument; pipe a value into it with |>"
+
+let private listOnlyTrace = "a list can only be read by trace so far"
+
+/// Written text with each run of whitespace that holds a line break collapsed to one space.
+let private onOneLine (text: string) = System.Text.RegularExpressions.Regex.Replace(text, @"\s*\n\s*", " ")
+
+/// A list as written: each entry's text with its label, joined by `; ` inside brackets.
+let private listText (entries: ListEntry list) =
+    entries
+    |> List.map (function
+        | Item(text, _, None) -> onOneLine text
+        | Item(text, _, Some label) -> sprintf "%s, \"%s\"" (onOneLine text) label
+        | Text comment -> sprintf "\"%s\"" comment)
+    |> String.concat "; "
+    |> sprintf "[%s]"
+
 type ExpressionChoice =
     | NoExpression
+    | FunctionValue
+    | ListValue of ListEntry list
     | UnitExpression of Units.Units
     | ForcedUnitExpression of Expression * UnitExpr * Units.Units
     | ForcedUnitCompoundExpr of (Expression * (UnitExpr * Units.Units)) list
@@ -280,6 +299,8 @@ type ExpressionChoice =
 
         match this with
         | NoExpression -> ""
+        | FunctionValue -> functionMessage
+        | ListValue entries -> listText entries
         | UnitExpression u -> Units.simplifyUnitDesc u
         | EquationListExpression [eq]
         | EquationExpression eq -> $"{eq.ToString()}"
@@ -352,72 +373,294 @@ type ExpressionChoice =
 
     static member PrettyPrint(e: ExpressionChoice) = e.PrettyPrint()
 
+/// What the scalar evaluator computes. Every function value is a one-parameter lambda, and a
+/// list holds its entries unevaluated.
+type Value =
+    | Scalar of Expression
+    | Eqn of Equations.Equation
+    | Fn of param: string * body: Expr
+    | Listed of ListEntry list
+
+/// One evaluated line: a trace line's rendered block, empty for any other line, the result and
+/// the time-limit notes.
+type LineOutcome = { Block: string list; Result: ExpressionChoice; Notes: string list }
+
+/// What the evaluator sees while computing one result. The lookups go through the adaptive
+/// token the result is being built with, which is what records its dependencies.
+type Scope =
+    { Var: string -> Expr option
+      Fun: string -> (string list * Expr) option
+      IsCustomUnit: string -> bool
+      Now: DateTimeOffset
+      Zone: TimeZoneInfo
+      /// Runs a simplify, expand or factor call, named by its command label, on its input
+      /// expressions. The first input is the expression the command transforms, and that input
+      /// is the value when the call times out or the session's lane is occupied.
+      Bounded: string -> Expression list -> (unit -> Expression) -> Expression
+      /// Receives the result of a trace line's item at its position when the calculation
+      /// computes the item. Every other evaluation ignores the result.
+      Record: int -> ExpressionChoice -> unit }
+
+let private printValue = function
+    | Scalar e -> fmt e
+    | Eqn q -> string q
+    | Fn _ -> functionMessage
+    | Listed entries -> listText entries
+
+let private choiceOf = function
+    | Scalar e -> PureExpression e
+    | Eqn q -> EquationExpression q
+    | Fn _ -> FunctionValue
+    | Listed entries -> ListValue entries
+
+/// The expression that an operation needs, or the failure that names what it received instead.
+let private scalarOf operation = function
+    | Scalar e -> e
+    | Eqn _ -> failwithf "%s cannot use an equation here" operation
+    | Fn _ -> failwithf "%s needs a value, not a function" operation
+    | Listed _ -> failwith listOnlyTrace
+
+/// A list or a function fails at once, even beside a value that needs the unit evaluator, so
+/// the unit evaluator never retries such a line.
+let private rejectNonScalar operation (values: Value option list) =
+    for value in values do
+        match value with
+        | Some(Fn _ | Listed _ as v) -> scalarOf operation v |> ignore
+        | _ -> ()
+
+/// A scalar operation on a value, applied to each side of an equation through Equation.Apply.
+let private perSide operation (f: Expression -> Expression) = function
+    | Eqn q -> Eqn(Equations.Equation.Apply f q)
+    | value -> Scalar(f (scalarOf operation value))
+
+/// An arithmetic operator, with the library's Equation operator for each order it defines.
+type private Operator =
+    { Operation: string
+      OnScalars: Expression -> Expression -> Expression
+      EquationFirst: (Equations.Equation -> Expression -> Equations.Equation) option
+      EquationSecond: (Expression -> Equations.Equation -> Equations.Equation) option }
+
+let private applyOperator (op: Operator) (a: Value) (b: Value) =
+    let unsupported () = Scalar(op.OnScalars (scalarOf op.Operation a) (scalarOf op.Operation b))
+    match a, b with
+    | Scalar x, Scalar y -> Scalar(op.OnScalars x y)
+    | Eqn _, Eqn _ -> failwith "arithmetic between two equations is not supported"
+    | Eqn q, Scalar y -> match op.EquationFirst with Some f -> Eqn(f q y) | None -> unsupported ()
+    | Scalar x, Eqn q -> match op.EquationSecond with Some f -> Eqn(f x q) | None -> unsupported ()
+    | _ -> unsupported ()
+
+
+/// A node without the Recorded wrappers at its top. A form that reads a node's syntax reads the
+/// written node, and a form that then computes the node computes the original, wrapper included,
+/// so a trace line still records every item that the calculation computes.
+let rec written expr =
+    match expr with
+    | Recorded(_, inner) -> written inner
+    | _ -> expr
 
 let rec private mapLeaves replace expr =
-    let sub = mapLeaves replace
     match expr with
     | Variable _ | Number _ | Temporal _ | CalendarMonths _ | DefineUnit _ -> replace expr
+    | _ -> mapChildren (mapLeaves replace) expr
 
-    | UnitExpr(e, u) -> UnitExpr(sub e, u)
-    | ForcedUnitOutput(e, u) -> ForcedUnitOutput(sub e, u)
-    | ForcedCompoundUnitOutput(e, us) -> ForcedCompoundUnitOutput(sub e, us)
+/// Every name that occurs in an expression, bound or free.
+let rec private namesIn expr =
+    let own =
+        match expr with
+        | Variable(Identifier(Symbol s)) -> Set.singleton s
+        | Lambda(p, _) -> Set.singleton p
+        | DefineFunction(_, ps, _) -> Set.ofList ps
+        | _ -> Set.empty
+    subexpressions expr |> List.fold (fun names e -> Set.union names (namesIn e)) own
 
-    | Add(a, b) -> Add(sub a, sub b)
-    | Subtract(a, b) -> Subtract(sub a, sub b)
-    | Multiply(a, b) -> Multiply(sub a, sub b)
-    | Divide(a, b) -> Divide(sub a, sub b)
-    | Modulo(a, b) -> Modulo(sub a, sub b)
-    | Power(a, b) -> Power(sub a, sub b)
+/// Generated parameter names, such as `_2`, that are not in `used`. Identifiers start with a
+/// letter, so a generated name never clashes with a user name.
+let private freshNames count (used: Set<string>) =
+    Seq.initInfinite (fun i -> sprintf "_%d" (i + 1))
+    |> Seq.filter (fun name -> not (used.Contains name))
+    |> Seq.take count
+    |> List.ofSeq
 
-    | FunctionCall(name, args) -> FunctionCall(name, List.map sub args)
-    | Simplify(level, body) -> Simplify(level, sub body)
-    | Log(b, a) -> Log(sub b, sub a)
-    | FormatFloat e -> FormatFloat(sub e)
-    | FormatToEnglish(e, n) -> FormatToEnglish(sub e, n)
+let private variable name = Variable(Expression.Symbol name)
 
-    | Equation(l, r) -> Equation(sub l, sub r)
-    | SolveFor(domain, t, e) -> SolveFor(domain, sub t, sub e)
-    | Differential(a, b) -> Differential(sub a, sub b)
+/// Replaces free names, in a call's target as in any other position. A lambda's parameter
+/// shadows a replacement of the same name, and a parameter that a replacement mentions is
+/// renamed to a fresh name, so the lambda never captures the replacement.
+let rec substitute (env: Map<string, Expr>) expr =
+    match expr with
+    | Variable(Identifier(Symbol s)) -> env.TryFind s |> Option.defaultValue expr
+    | Lambda(p, body) ->
+        let env = env.Remove p
+        let replacementNames = env |> Seq.map (fun binding -> namesIn binding.Value) |> Set.unionMany
+        if env.IsEmpty then expr
+        elif replacementNames.Contains p then
+            let fresh = freshNames 1 (Set.union replacementNames (namesIn body)) |> List.head
+            Lambda(fresh, substitute (env.Add(p, variable fresh)) body)
+        else Lambda(p, substitute env body)
+    | _ -> mapChildren (substitute env) expr
 
-    | DefineFunction(name, ps, body) -> DefineFunction(name, ps, body)
-    | UserFunctionCall(name, args) -> UserFunctionCall(name, List.map sub args)
-    | Assign(name, body) -> Assign(name, sub body)
+/// Fails when D's variable has a binding. The check never evaluates the binding.
+let private requireFree (scope: Scope) name =
+    if (scope.Var name).IsSome then
+        failwithf "%s is assigned; write open %s to use %s as a variable again" name name name
 
-let substitute (env: Map<string, Expr>) =
-    mapLeaves (function
-        | Variable(Identifier(Symbol s)) as expr -> env.TryFind s |> Option.defaultValue expr
-        | expr -> expr)
+/// A builtin that the parser builds into its own node, such as D's Differential. Receive checks
+/// the arguments when the call receives them, before the call is complete.
+type private SyntaxRow =
+    { Name: string
+      Required: int
+      Receive: Scope -> Expr list -> unit
+      Build: Expr list -> Expr }
 
-/// The names an expression's value can depend on: its free variables, plus those in the
-/// bodies of the user functions it calls (minus their parameters).
-let dependencies (funs: string -> (string list * Expr) option) (expr: Expr) : Set<string> =
+/// An equation builtin. Its last argument is the equation, and its leading arguments name the
+/// functions that Run applies to the sides.
+type private EquationRow =
+    { Count: int
+      Run: (Expression -> Expression) list -> Equations.Equation -> Value }
+
+type private Callable =
+    | TableBuiltin of name: string * Builtin
+    | EquationBuiltin of name: string * EquationRow
+    | SyntaxBuiltin of SyntaxRow
+    /// A user function, a lambda or a function value: parameters and a body to substitute into.
+    | Function of name: string * parameters: string list * body: Expr
+
+let private differentiation =
+    { Name = "D"
+      Required = 2
+      Receive =
+        fun scope args ->
+            match written (List.head args) with
+            | Variable(Identifier(Symbol name)) -> requireFree scope name
+            | _ -> failwith "D expects the differentiation variable first: D(x, expression)"
+      Build = fun args -> Differential(List.item 0 args, List.item 1 args) }
+
+let private namedBuiltins =
+    let noCheck (_: Scope) (_: Expr list) = ()
+    let equationRows =
+        [ "applyToLeft", { Count = 2; Run = fun fs q -> Eqn(Equations.Equation.ApplyToLeft (List.exactlyOne fs) q) }
+          "applyToRight", { Count = 2; Run = fun fs q -> Eqn(Equations.Equation.ApplyToRight (List.exactlyOne fs) q) }
+          "swap", { Count = 1; Run = fun _ q -> Eqn(Equations.Equation.swap q) }
+          "eqLeft", { Count = 1; Run = fun _ q -> Scalar(Equations.Equation.left q) }
+          "eqRight", { Count = 1; Run = fun _ q -> Scalar(Equations.Equation.right q) } ]
+    let syntaxRows =
+        [ differentiation
+          { Name = "simplify"; Required = 1; Receive = noCheck
+            Build = List.exactlyOne >> fun body -> Simplify(SimplificationLevel.Default, body) }
+          { Name = "hold"; Required = 1; Receive = noCheck; Build = List.exactlyOne >> Hold } ]
+    let rows =
+        [ for name, row in equationRows -> name, EquationBuiltin(name, row)
+          for row in syntaxRows -> row.Name, SyntaxBuiltin row ]
+    let implemented = rows |> List.map (fun (name, _) -> name.ToLowerInvariant()) |> set
+    if implemented <> namedBuiltinNames then
+        failwithf "Named builtins %A differ from the names the parser reserves %A" implemented namedBuiltinNames
+    Collections.Generic.Dictionary<string, Callable>(dict rows, StringComparer.OrdinalIgnoreCase)
+
+/// A name by commitment 5: the builtin of that name, else the user function of that name.
+/// None means that the name reads as a variable, bound or not.
+let private lookupName (funs: string -> (string list * Expr) option) (name: string) : Callable option =
+    match builtins.TryGetValue name with
+    | true, builtin -> Some(TableBuiltin(name, builtin))
+    | _ ->
+        match namedBuiltins.TryGetValue name with
+        | true, callable -> Some callable
+        | _ -> funs name |> Option.map (fun (ps, body) -> Function(name, ps, body))
+
+/// The result of applying a callable to unevaluated arguments.
+type private Applied =
+    /// A completed call whose node or substituted body the evaluator computes.
+    | Body of Expr
+    | TableCall of name: string * Expr list
+    | EquationCall of name: string * EquationRow * Expr list
+    | Partial of Value
+
+let private arityError callable count =
+    let expects name n = failwithf "%s expects %d argument%s, got %d" name n (if n = 1 then "" else "s") count
+    match callable with
+    | TableBuiltin(name, _) -> validateBuiltinArity name count
+    | EquationBuiltin(name, row) -> expects name row.Count
+    | SyntaxBuiltin row -> expects row.Name row.Required
+    | Function(name, ps, _) -> failwithf "Arity mismatch: %s expects %d args, got %d" name ps.Length count
+
+/// Applies a callable to arguments in the written order. Fewer arguments than required give a
+/// partial: a lambda over a generated parameter for each missing argument, wrapping the full call.
+/// More arguments than the callable accepts give the arity error.
+let private applyCallable (scope: Scope) (callable: Callable) (args: Expr list) : Applied =
+    let count = List.length args
+    let required, full =
+        match callable with
+        | TableBuiltin(name, builtin) -> builtin.MinArgs, fun args -> FunctionCall(name, args)
+        | EquationBuiltin(name, row) -> row.Count, fun args -> Call(variable name, args)
+        | SyntaxBuiltin row -> row.Required, row.Build
+        | Function(name, ps, _) -> ps.Length, fun args -> Call(variable name, args)
+    match callable with
+    | SyntaxBuiltin row -> row.Receive scope args
+    | _ -> ()
+    if count < required then
+        let parameters = freshNames (required - count) (args |> List.map namesIn |> Set.unionMany)
+        let call = full (args @ List.map variable parameters)
+        let body = List.foldBack (fun p body -> Lambda(p, body)) (List.tail parameters) call
+        Partial(Fn(List.head parameters, body))
+    else
+        let maximum =
+            match callable with
+            | TableBuiltin(_, builtin) -> builtin.MaxArgs
+            | _ -> required
+        if count > maximum then arityError callable count
+        match callable with
+        | TableBuiltin(name, _) -> TableCall(name, args)
+        | EquationBuiltin(name, row) -> EquationCall(name, row, args)
+        | SyntaxBuiltin row -> Body(row.Build args)
+        | Function(_, ps, body) -> Body(substitute (List.zip ps args |> Map.ofList) body)
+
+/// The names an expression's value can depend on. The walk is structural: it substitutes no
+/// arguments and does not look through variable bindings. A user function's body names, other
+/// than its parameters, count at the function's first visit wherever the function's name can be
+/// applied: as a call target, as a list item, and as a bare-name argument of a call whose target
+/// is not a table builtin or D.
+let private dependencies (lookup: string -> Callable option) (expr: Expr) : Set<string> =
     let visitedFuns = Hashset<string>(StringComparer.OrdinalIgnoreCase)
     let rec go bound expr =
         let go' = go bound
+        let visit name =
+            match lookup name with
+            | Some(Function(_, ps, body)) when visitedFuns.Add name -> go (Set.ofList ps) body
+            | _ -> Set.empty
+        let applicable e =
+            match e with
+            | Variable(Identifier(Symbol s)) when not (Set.contains s bound) -> visit s
+            | _ -> Set.empty
         match expr with
         | Variable(Identifier(Symbol s)) -> if Set.contains s bound then Set.empty else Set.singleton s
-        | Variable _ | Number _ | Temporal _ | CalendarMonths _ | DefineUnit _ -> Set.empty
-        | UnitExpr(e, _) | ForcedUnitOutput(e, _) | ForcedCompoundUnitOutput(e, _)
-        | FormatFloat e | FormatToEnglish(e, _) | Simplify(_, e) -> go' e
-        | Add(a, b) | Subtract(a, b) | Multiply(a, b) | Divide(a, b) | Modulo(a, b) | Power(a, b)
-        | Log(a, b) | Equation(a, b) | SolveFor(_, a, b) -> Set.union (go' a) (go' b)
-        | Differential(Variable(Identifier(Symbol name)), body) -> go (Set.add name bound) body
-        | Differential(_, body) -> go' body
-        | FunctionCall(_, args) -> Set.unionMany (List.map go' args)
-        | UserFunctionCall(name, args) ->
-            let fromArgs = Set.unionMany (List.map go' args)
-            match funs name with
-            | Some(ps, body) when visitedFuns.Add name -> Set.union fromArgs (go (Set.ofList ps) body)
-            | _ -> fromArgs
+        | Call(target, args) ->
+            let appliesArguments, fromTarget =
+                match target with
+                | Variable(Identifier(Symbol name)) when Set.contains name bound -> true, Set.empty
+                | Variable(Identifier(Symbol name)) ->
+                    match lookup name with
+                    | Some(TableBuiltin _) -> false, Set.empty
+                    | Some(SyntaxBuiltin row) when row.Name = differentiation.Name -> false, Set.empty
+                    | Some(Function _) -> true, visit name
+                    | Some _ -> true, Set.empty
+                    | None -> true, Set.singleton name
+                | _ -> true, go' target
+            let fromArgs =
+                args |> List.map (fun a -> if appliesArguments then Set.union (go' a) (applicable a) else go' a)
+            Set.unionMany (fromTarget :: fromArgs)
+        | Lambda(p, body) -> go (Set.add p bound) body
+        | Expr.List entries ->
+            entries
+            |> List.map (function Item(_, e, _) -> Set.union (go' e) (applicable e) | Text _ -> Set.empty)
+            |> Set.unionMany
         | DefineFunction(_, ps, body) -> go (Set.ofList ps) body
-        | Assign(_, body) -> go' body
+        | e -> subexpressions e |> List.map go' |> Set.unionMany
     go Set.empty expr
 
 /// `name <- body` is refused when following body's names through the existing bindings leads
 /// back to `name`. Gives the path, e.g. ["x"; "y"; "x"], when it does.
 let findCycle (env: Env) (name: string) (body: Expr) : string list option =
     let vars = env.CurrentVars
-    let deps e = dependencies env.CurrentFun e
+    let deps e = dependencies (lookupName env.CurrentFun) e
     let rec search path visited current =
         if String.Equals(current, name, StringComparison.Ordinal) then Some(List.rev (current :: path))
         elif Set.contains current visited then None
@@ -617,16 +860,210 @@ let private applyBuiltinIn (scope: Scope) name (values: Expression list) =
     | Some command -> scope.Bounded command values (fun () -> applyBuiltin name values)
     | None -> applyBuiltin name values
 
-let rec private evalUnitExpr (scope: Scope) =
+let private unitTarget (u: UnitExpr) = u, unitExprToUnits (u.Simplify())
+
+let private defaultDifference span format =
+    let value = duration span
+    let days = unitTarget knownUnits.["day"]
+    match format with
+    | WholeDays ->
+        let count = conversionCount days value
+        let label = if count = 1Q || count = -1Q then "day" else "days"
+        String(sprintf "%s %s" (fmt count) label)
+    | DayHourMinute when span = TimeSpan.Zero -> String "0 min"
+    | DayHourMinute ->
+        let minutes = unitTarget knownUnits.["min"]
+        let targets = [days; unitTarget knownUnits.["hr"]; minutes]
+        let label u = if u = fst minutes then "min" else unitLabel u
+        String(toCompoundUnits targets value |> prettifyCompoundUnits label)
+
+let private unitChoice = function
+    | TemporalValue value -> TemporalExpression value
+    | Difference(span, format) -> defaultDifference span format
+    | value -> UnitExpression(value |> asUnitExpr "evaluation" |> evalUnitValue)
+
+let private operator operation onScalars equationFirst equationSecond =
+    { Operation = operation; OnScalars = onScalars; EquationFirst = equationFirst; EquationSecond = equationSecond }
+
+let private addition = operator "addition" (+) (Some(fun q e -> q + e)) (Some(fun e q -> e + q))
+let private subtraction = operator "subtraction" (-) (Some(fun q e -> q - e)) (Some(fun e q -> e - q))
+let private multiplication = operator "multiplication" (*) (Some(fun q e -> q * e)) (Some(fun e q -> e * q))
+let private division = operator "division" (/) (Some(fun q e -> q / e)) (Some(fun e q -> e / q))
+let private power = operator "power" ( ** ) (Some(fun q e -> Equations.Equation.Pow(q, e))) None
+let private remainder = operator "mod" modulo None None
+let private logarithm = operator "log" (fun b a -> Expression.Log(b, a)) None None
+
+/// A failure inside a trace line's item at a position. An enclosing item re-raises the exception
+/// unchanged, so the position names the innermost failing item.
+exception private TraceStepFailure of position: int * message: string
+
+/// Computes a trace line's item at a position. A failure inside the item becomes the item's
+/// TraceStepFailure.
+let private atPosition position compute =
+    try compute ()
+    with Microsoft.FSharp.Core.Operators.Failure message -> raise (TraceStepFailure(position, message))
+
+/// A scalar value inside the unit evaluator, as a dimensionless quantity.
+let private unitOfValue = function
+    | Some value -> UnitValue(Units.UnitsExpr.Const(scalarOf "a calculation with units" value))
+    | None -> failwith "invalid unit expression"
+
+/// A trace's chain of applications: the start wrapped at position 0, then each item at position
+/// i applied to the chain so far and wrapped at i. A comment adds nothing and keeps its position.
+let traceChain (wrap: int -> Expr -> Expr) (start: Expr) (entries: ListEntry list) : Expr =
+    entries
+    |> List.indexed
+    |> List.fold
+        (fun chain (i, entry) ->
+            match entry with
+            | Item(_, step, _) -> wrap (i + 1) (Call(asStep step, [ chain ]))
+            | Text _ -> chain)
+        (wrap 0 start)
+
+/// The scalar evaluator. None means that the expression needs the unit evaluator, such as a
+/// quantity with a unit or a date.
+let rec private evalValue (scope: Scope) (expr: Expr) : Value option =
+    let evaluate = evalValue scope
+    let binary op a b =
+        match evaluate a, evaluate b with
+        | Some x, Some y -> Some(applyOperator op x y)
+        | x, y ->
+            rejectNonScalar op.Operation [ x; y ]
+            None
+    match expr with
+    | Number n -> Some(Scalar n)
+    | UnitExpr _ | Temporal _ | CalendarMonths _ -> None
+    | Add(a, b) -> binary addition a b
+    | Subtract(a, b) -> binary subtraction a b
+    | Multiply(a, b) -> binary multiplication a b
+    | Divide(a, b) -> binary division a b
+    | Modulo(a, b) -> binary remainder a b
+    | Power(a, b) -> binary power a b
+    | Log(b, a) -> binary logarithm b a
+    | Variable(Identifier(Symbol s) as v) ->
+        match scope.Var s with
+        | Some bound -> evaluate bound
+        | None -> Some(Scalar v)
+    | Variable v -> Some(Scalar v)
+    | Differential(variableSlot, body) ->
+        match written variableSlot with
+        | Variable(Identifier(Symbol name) as dx) ->
+            requireFree scope name
+            evaluate body |> Option.map (perSide "D" (diff dx))
+        | _ -> failwith "Differentiation requires a symbolic variable; differentiate before substituting a numeric argument."
+    | Simplify(level, body) -> evaluate body |> Option.map (perSide "simplify" (simplifyIn scope level))
+    | FunctionCall(name, args) -> applyCallable scope (TableBuiltin(name, builtins.[name])) args |> evalApplied scope
+    | Call(target, args) -> applyCall scope target args |> evalApplied scope
+    | FormatFloat e -> evaluate e |> Option.map (fun v -> Scalar(Rational.round(scalarOf "float" v, sigDigits = 6)))
+    | Equation(l, r) ->
+        match evaluate l, evaluate r with
+        | Some x, Some y -> Some(Eqn(Equations.Equation(scalarOf "an equation side" x, scalarOf "an equation side" y)))
+        | x, y ->
+            rejectNonScalar "an equation side" [ x; y ]
+            None
+    | Lambda(p, body) -> Some(Fn(p, body))
+    | Expr.List entries -> Some(Listed entries)
+    | Trace(start, _, steps) -> evaluate (plainChain scope start steps)
+    | Recorded(position, child) ->
+        let value = atPosition position (fun () -> evaluate child)
+        value |> Option.iter (choiceOf >> scope.Record position)
+        value
+    | Hold operand -> Some(holdValue scope operand)
+    | ForcedUnitOutput _ | ForcedCompoundUnitOutput _ | DefineUnit _ | FormatToEnglish _ | SolveFor _
+    | DefineFunction _ | Assign _ | Open _ -> None
+
+/// Resolves a call target by commitment 5, reading the target through `written`. A name is a
+/// builtin or a user function, and any other target, a variable included, must evaluate to a
+/// function value.
+and private resolve (scope: Scope) (target: Expr) : Callable =
+    let name =
+        match written target with
+        | Variable(Identifier(Symbol name)) -> Some name
+        | _ -> None
+    match name |> Option.bind (lookupName scope.Fun) with
+    | Some callable -> callable
+    | None ->
+        let notAFunction shown = failwithf "%s is not a function, so it cannot be applied" shown
+        match evalValue scope target with
+        | Some(Fn(p, body)) -> Function(defaultArg name "the function", [ p ], body)
+        | Some value -> notAFunction (printValue value)
+        | None -> notAFunction ((unitChoice (evalUnitExpr scope target)).PrettyPrint())
+
+and private applyCall scope target args = applyCallable scope (resolve scope target) args
+
+and private evalApplied (scope: Scope) = function
+    | Body body -> evalValue scope body
+    | TableCall(name, args) -> invokeTable scope name args
+    | EquationCall(name, row, args) -> invokeEquation scope name row args
+    | Partial value -> Some value
+
+/// A table builtin computes its arguments, then applies. An equation as the first argument
+/// applies the builtin to each side.
+and private invokeTable (scope: Scope) name args =
+    let values = List.map (evalValue scope) args
+    rejectNonScalar name values
+    if List.exists Option.isNone values then None
+    else
+        match List.choose id values with
+        | first :: rest ->
+            let rest = List.map (scalarOf name) rest
+            Some(perSide name (fun value -> applyBuiltinIn scope name (value :: rest)) first)
+        | [] -> Some(Scalar(applyBuiltinIn scope name []))
+
+/// An equation builtin applies the functions that its leading arguments name to the sides of the
+/// equation that its last argument gives.
+and private invokeEquation (scope: Scope) name (row: EquationRow) args =
+    let applyTo f side =
+        match evalValue scope (Call(f, [ Number side ])) with
+        | Some value -> scalarOf name value
+        | None -> failwithf "%s: unit-bearing results are not supported" name
+    match evalValue scope (List.last args) with
+    | Some(Eqn q) -> Some(row.Run (List.truncate (row.Count - 1) args |> List.map applyTo) q)
+    | Some(Listed _) -> failwith listOnlyTrace
+    | _ when row.Count = 1 -> failwithf "%s requires an equation argument" name
+    | _ -> failwithf "%s requires an equation as its last argument" name
+
+and private stepsOf (scope: Scope) steps =
+    match evalValue scope steps with
+    | Some(Listed entries) -> entries
+    | _ -> failwith "trace needs a list of steps, such as [expand; simplify]"
+
+/// A trace outside a trace line: its plain chain of applications, with nothing recorded.
+and private plainChain (scope: Scope) start steps = traceChain (fun _ e -> e) start (stepsOf scope steps)
+
+/// hold descends through the arithmetic operators and equations, reading each node through
+/// `written`. It holds each number and each bound name's value, and every other form's value
+/// whole. Unbound names stay symbols.
+and private holdValue (scope: Scope) (operand: Expr) : Value =
+    let holdWhole = function
+        | Some(Fn _) -> failwith "hold needs an expression or an equation, not a function"
+        | Some value -> perSide "hold" hold value
+        | None -> failwith "hold cannot hold a quantity with a unit or a date"
+    let rec held node =
+        match written node with
+        | Add(a, b) -> applyOperator addition (held a) (held b)
+        | Subtract(a, b) -> applyOperator subtraction (held a) (held b)
+        | Multiply(a, b) -> applyOperator multiplication (held a) (held b)
+        | Divide(a, b) -> applyOperator division (held a) (held b)
+        | Power(a, b) -> applyOperator power (held a) (held b)
+        | Equation(l, r) -> Eqn(Equations.Equation(scalarOf "hold" (held l), scalarOf "hold" (held r)))
+        | Number n -> Scalar(hold n)
+        | Variable(Identifier(Symbol s) as v) when (scope.Var s).IsNone -> Scalar v
+        | UnitExpr _ | Temporal _ | CalendarMonths _ -> holdWhole None
+        | _ -> holdWhole (evalValue scope node)
+    held operand
+
+and private evalUnitExpr (scope: Scope) (expr: Expr) : UnitEvaluation =
     let evaluate e = evalUnitExpr scope e
     let inUnits operation e = evaluate e |> asUnitExpr operation
-    function
+    match expr with
     | Number n -> UnitValue(Units.UnitsExpr.Const n)
     | Temporal literal -> TemporalValue(temporalLiteral scope literal)
     | CalendarMonths(months, coefficient, unit) -> CalendarSpan(months, coefficient * unitLiteralValue unit)
-    | UnitExpr(Number(Expression.Number _ as n), unit) -> UnitValue(Units.UnitsExpr.Val(n * unitLiteralValue unit))
-    | UnitExpr(expr, unit) ->
-        UnitValue(Units.UnitsExpr.Mul(inUnits "unit attachment" expr, Units.UnitsExpr.Val(unitLiteralValue unit)))
+    | UnitExpr(e, unit) ->
+        match written e with
+        | Number(Expression.Number _ as n) -> UnitValue(Units.UnitsExpr.Val(n * unitLiteralValue unit))
+        | _ -> UnitValue(Units.UnitsExpr.Mul(inUnits "unit attachment" e, Units.UnitsExpr.Val(unitLiteralValue unit)))
     | Add(a, b) -> addOrSubtract scope false (evaluate a) (evaluate b)
     | Subtract(a, b) -> addOrSubtract scope true (evaluate a) (evaluate b)
     | Multiply(a, b) -> UnitValue(Units.UnitsExpr.Mul(inUnits "multiplication" a, inUnits "multiplication" b))
@@ -648,156 +1085,126 @@ let rec private evalUnitExpr (scope: Scope) =
         let value = inUnits "simplify" body |> evalUnitValue
         if value.Unit = 1Q then UnitValue(Units.UnitsExpr.Const(simplifyIn scope level value.Quantity))
         else failwith "simplify: unit-bearing arguments are not supported"
-    | FunctionCall(name, args) ->
-        validateBuiltinArity name (List.length args)
-        let values = args |> List.map (inUnits name >> evalUnitValue)
-        match name.ToLowerInvariant(), values with
-        | "round", [ value ] -> UnitValue(Units.UnitsExpr.Val(Units.Units.Round(0, value)))
-        | "round", [ value; precision ] ->
-            match precision.Unit, Expression.simplify precision.Quantity with
-            | dimension, Expression.Number n when dimension = 1Q && n.IsInteger && n >= 0N && n <= 15N ->
-                UnitValue(Units.UnitsExpr.Val(Units.Units.Round(int n.Numerator, value)))
-            | _ -> failwith "round: the precision must be a dimensionless integer from 0 to 15"
-        | "sqrt", [ value ] when value.Unit <> 1Q -> UnitValue(Units.UnitsExpr.Val(Units.Units.Sqrt value))
-        | _, values when values |> List.forall (fun value -> value.Unit = 1Q) ->
-            values |> List.map (fun value -> value.Quantity) |> applyBuiltinIn scope name |> Units.UnitsExpr.Const |> UnitValue
-        | _ -> failwithf "%s: unit-bearing arguments are not supported" name
-    | UserFunctionCall(name, args) ->
-        match scope.Fun name with
-        | Some(ps, body) ->
-            let argc = List.length args
-            let arity = List.length ps
-            if arity <> argc then
-                failwithf "Arity mismatch: %s expects %d args, got %d" name arity argc
-            else
-                let env = List.zip ps args |> Map.ofList
-                evaluate (substitute env body)
-        | None ->
-            failwithf "Unknown function: %s" name
+    | FunctionCall(name, args) -> applyCallable scope (TableBuiltin(name, builtins.[name])) args |> unitApplied scope
+    | Call(target, args) -> applyCall scope target args |> unitApplied scope
+    | Trace(start, _, steps) -> evaluate (plainChain scope start steps)
+    | Recorded(position, child) -> atPosition position (fun () -> evaluate child)
+    | Hold operand -> unitOfValue (Some(holdValue scope operand))
+    | Lambda _ | Expr.List _ -> unitOfValue (evalValue scope expr)
     | FormatFloat _ | FormatToEnglish _ ->
         failwith "format not valid in unit expression context"
     | _ -> failwith "invalid unit expression"
 
-let rec evalExpr (scope: Scope) e =
-    let opfun op a b =
-        match (a, b) with
-        | Some a', Some b' -> Some(op a' b')
-        | _ -> None
+/// A completed call in the unit evaluator.
+and private unitApplied (scope: Scope) = function
+    | Body body -> evalUnitExpr scope body
+    | TableCall(name, args) -> unitBuiltin scope name args
+    | applied -> unitOfValue (evalApplied scope applied)
 
-    let rec eval =
-        function 
-        | Number n -> Some n
-        | UnitExpr _ | Temporal _ | CalendarMonths _ -> None
-        | Add(a, b) -> opfun (+) (eval a) (eval b)
-        | Subtract(a, b) -> opfun (-) (eval a) (eval b)
-        | Multiply(a, b) -> opfun (*) (eval a) (eval b)
-        | Divide(a, b) -> opfun (/) (eval a) (eval b)
-        | Modulo(a, b) -> opfun modulo (eval a) (eval b)
-        | Power(a, b) -> opfun (fun a b -> a ** b) (eval a) (eval b)
-        | Variable(Identifier(Symbol s)) when (scope.Var s).IsSome -> eval (scope.Var s).Value
-        | Variable v -> Some v
-        | Differential(Variable(Identifier(Symbol name) as variable), body) ->
+and private unitBuiltin (scope: Scope) name args =
+    let values = args |> List.map (fun e -> evalUnitExpr scope e |> asUnitExpr name |> evalUnitValue)
+    match name.ToLowerInvariant(), values with
+    | "round", [ value ] -> UnitValue(Units.UnitsExpr.Val(Units.Units.Round(0, value)))
+    | "round", [ value; precision ] ->
+        match precision.Unit, Expression.simplify precision.Quantity with
+        | dimension, Expression.Number n when dimension = 1Q && n.IsInteger && n >= 0N && n <= 15N ->
+            UnitValue(Units.UnitsExpr.Val(Units.Units.Round(int n.Numerator, value)))
+        | _ -> failwith "round: the precision must be a dimensionless integer from 0 to 15"
+    | "sqrt", [ value ] when value.Unit <> 1Q -> UnitValue(Units.UnitsExpr.Val(Units.Units.Sqrt value))
+    | _, values when values |> List.forall (fun value -> value.Unit = 1Q) ->
+        values |> List.map (fun value -> value.Quantity) |> applyBuiltinIn scope name |> Units.UnitsExpr.Const |> UnitValue
+    | _ -> failwithf "%s: unit-bearing arguments are not supported" name
+
+let evalExpr (scope: Scope) e =
+    match evalValue scope e with
+    | Some(Scalar value) -> Some value
+    | _ -> None
+
+let private unitOutcome (scope: Scope) e = unitChoice (evalUnitExpr scope e)
+
+/// A statement's result from the scalar evaluator, or, for a statement that needs the unit
+/// evaluator, the unit evaluator's computation of the statement. A trace line shows its steps
+/// only for a Computed result, because the unit evaluator records no items.
+type private Statement =
+    | Computed of ExpressionChoice
+    | NeedsUnits of (unit -> ExpressionChoice)
+
+let rec private statementOf (scope: Scope) (expr: Expr) : Statement =
+    let inUnits operation e = evalUnitExpr scope e |> asUnitExpr operation
+    let ofValue needsUnits = function
+        | Some value -> Computed(choiceOf value)
+        | None -> NeedsUnits needsUnits
+    // A completed call's body is a statement, so a function whose body solves still solves.
+    let ofApplied = function
+        | Body body -> statementOf scope body
+        | applied -> evalApplied scope applied |> ofValue (fun () -> unitChoice (unitApplied scope applied))
+    let ofExpression expr = evalValue scope expr |> ofValue (fun () -> unitOutcome scope expr)
+    match expr with
+    | DefineFunction(name, _, _) -> Computed(EvaluationError(sprintf "%s can only be defined at the start of a line" name))
+    | Assign(name, _) -> Computed(EvaluationError(sprintf "%s can only be assigned at the start of a line" name))
+    | Open _ -> Computed(EvaluationError "open can only be used at the start of a line")
+    | FunctionCall(name, args) -> applyCallable scope (TableBuiltin(name, builtins.[name])) args |> ofApplied
+    | Call(target, args) -> applyCall scope target args |> ofApplied
+    // A binding and a trace's plain chain are statements, so reading a variable bound to a solve,
+    // or to a trace whose final step solves, still solves.
+    | Variable(Identifier(Symbol name)) ->
+        match scope.Var name with
+        | Some bound -> statementOf scope bound
+        | None -> ofExpression expr
+    | Trace(start, _, steps) -> statementOf scope (plainChain scope start steps)
+    // A trace line's item computed as a statement, such as a final step whose body solves.
+    | Recorded(position, child) ->
+        let failOnError = function
+            | EvaluationError message -> raise (TraceStepFailure(position, message))
+            | result -> result
+        match atPosition position (fun () -> statementOf scope child) with
+        | Computed result ->
+            let result = failOnError result
+            scope.Record position result
+            Computed result
+        | NeedsUnits run -> NeedsUnits(fun () -> failOnError (atPosition position run))
+    | DefineUnit _ -> Computed NoExpression
+    | ForcedUnitOutput(e, u) ->
+        NeedsUnits(fun () ->
+            let _, target = unitTarget u
+            let value = inUnits "unit conversion" e |> evalUnitValue |> applyCurrencyFriction [target]
+            ForcedUnitExpression(conversionCount (u, target) value, u, target))
+    | ForcedCompoundUnitOutput(e, us) ->
+        NeedsUnits(fun () ->
+            let targets = us |> List.map unitTarget
+            let value = inUnits "unit conversion" e |> evalUnitValue |> applyCurrencyFriction (targets |> List.map snd)
+            ForcedUnitCompoundExpr(toCompoundUnits targets value))
+    | FormatFloat _ ->
+        match evalExpr scope expr with
+        | Some v -> Computed(PureExpression v)
+        | None -> Computed(PureExpression (Expression.Symbol "Could not format as float."))
+    | FormatToEnglish(e, precisionOpt) ->
+        match evalExpr scope e with
+        | Some value ->
+            let p = defaultArg precisionOpt 0
+            Computed(String(Rational.toEnglish p value))
+        | None -> Computed(String "Could not format to English.")
+    | SolveFor(domain, target, equation) ->
+        match written target, written equation with
+        | Variable(Identifier(Symbol name) as t), Equation(eql, eqr) ->
             let symbolicScope =
                 { scope with Var = fun s -> if s = name then None else scope.Var s }
-            evalExpr symbolicScope body |> Option.map (diff variable)
-        | Differential _ -> failwith "Differentiation requires a symbolic variable; differentiate before substituting a numeric argument."
-        | Log(base_, arg) -> Option.map2 (fun b a -> Expression.Log(b, a)) (eval base_) (eval arg)
-        | Simplify(level, body) -> eval body |> Option.map (simplifyIn scope level)
-        | FunctionCall(f, args) ->
-            let values = List.map eval args
-            if List.forall Option.isSome values then Some(applyBuiltinIn scope f (List.map Option.get values))
-            else None
-        | UserFunctionCall(name, args) ->
-            match scope.Fun name with
-            | Some(ps, body) when List.length ps = List.length args ->
-                let env = List.zip ps args |> Map.ofList
-                eval (substitute env body)
-            | _ ->
-                None
-        | FormatFloat e ->
-            Option.map (fun e -> Rational.round(e, sigDigits = 6)) (eval e)
-        | _ -> None 
-    eval e
+            let solve = function
+                | EquationExpression solved ->
+                    match Solving.solveForChecked domain t solved with
+                    | Result.Ok branches -> SolveResultExpression(domain, t, solved, branches)
+                    | Result.Error message -> EvaluationError message
+                | _ -> EvaluationError "Solving requires a scalar target and a scalar equation."
+            match statementOf symbolicScope (Equation(eql, eqr)) with
+            | Computed equation -> Computed(solve equation)
+            | NeedsUnits inUnits -> NeedsUnits(inUnits >> solve)
+        | _ -> Computed(EvaluationError "Solving requires a symbolic target and an equation.")
+    | _ -> ofExpression expr
 
-let private unitTarget (u: UnitExpr) = u, unitExprToUnits (u.Simplify())
-
-let private defaultDifference span format =
-    let value = duration span
-    let days = unitTarget knownUnits.["day"]
-    match format with
-    | WholeDays ->
-        let count = conversionCount days value
-        let label = if count = 1Q || count = -1Q then "day" else "days"
-        String(sprintf "%s %s" (fmt count) label)
-    | DayHourMinute when span = TimeSpan.Zero -> String "0 min"
-    | DayHourMinute ->
-        let minutes = unitTarget knownUnits.["min"]
-        let targets = [days; unitTarget knownUnits.["hr"]; minutes]
-        let label u = if u = fst minutes then "min" else unitLabel u
-        String(toCompoundUnits targets value |> prettifyCompoundUnits label)
-
-let rec evalStatement (scope: Scope) =
-    let evalWithScope = evalStatement
-    let evalStatement e = evalStatement scope e
-    let evalExpr = evalExpr scope
-    let evalUnitExpr e = evalUnitExpr scope e
-    let inUnits operation e = evalUnitExpr e |> asUnitExpr operation
-    function
-    | DefineFunction(name, _, _) -> EvaluationError(sprintf "%s can only be defined at the start of a line" name)
-    | Assign(name, _) -> EvaluationError(sprintf "%s can only be assigned at the start of a line" name)
-
-    | UserFunctionCall(name, args) ->
-        match scope.Fun name with
-        | Some(ps, body) ->
-            if List.length ps <> List.length args then
-                EvaluationError(sprintf "Arity mismatch: %s expects %d args, got %d" name (List.length ps) (List.length args))
-            else
-                let env = List.zip ps args |> Map.ofList
-                evalStatement (substitute env body)
-        | None ->
-            EvaluationError(sprintf "Unknown function: %s" name)
-
-    | DefineUnit _ -> NoExpression
-    | ForcedUnitOutput(e, u) ->
-        let _, target = unitTarget u
-        let value = inUnits "unit conversion" e |> evalUnitValue |> applyCurrencyFriction [target]
-        ForcedUnitExpression(conversionCount (u, target) value, u, target)
-    | ForcedCompoundUnitOutput(e, us) ->
-        let targets = us |> List.map unitTarget
-        let value = inUnits "unit conversion" e |> evalUnitValue |> applyCurrencyFriction (targets |> List.map snd)
-        ForcedUnitCompoundExpr(toCompoundUnits targets value)
-    | FormatFloat _ as e ->
-        match evalExpr e with
-        | Some v -> PureExpression v
-        | None -> PureExpression (Expression.Symbol "Could not format as float.")
-    | FormatToEnglish(e, precisionOpt) ->
-        match evalExpr e with
-        | Some expr ->
-            let p = defaultArg precisionOpt 0
-            String(Rational.toEnglish p expr)
-        | None -> String "Could not format to English."
-    | Equation(l,r) ->
-        match evalExpr l, evalExpr r with
-        | Some l', Some r' -> EquationExpression(Equations.Equation(l', r'))
-        | _ -> String "Error evaluating equation."
-    | SolveFor(domain, Variable(Identifier(Symbol name) as target), Equation(eql, eqr)) ->
-        let symbolicScope =
-            { scope with Var = fun s -> if s = name then None else scope.Var s }
-        match evalWithScope symbolicScope (Equation(eql, eqr)) with
-        | EquationExpression equation ->
-            match Solving.solveForChecked domain target equation with
-            | Result.Ok branches -> SolveResultExpression(domain, target, equation, branches)
-            | Result.Error message -> EvaluationError message
-        | _ -> EvaluationError "Solving requires a scalar target and a scalar equation."
-    | SolveFor _ -> EvaluationError "Solving requires a symbolic target and an equation."
-    | e ->
-        match evalExpr e with
-        | Some e -> PureExpression e
-        | None ->
-            match evalUnitExpr e with
-            | TemporalValue value -> TemporalExpression value
-            | Difference(span, format) -> defaultDifference span format
-            | value -> UnitExpression(value |> asUnitExpr "evaluation" |> evalUnitValue)
+let evalStatement (scope: Scope) (expr: Expr) : ExpressionChoice =
+    match statementOf scope expr with
+    | Computed result -> result
+    | NeedsUnits inUnits -> inUnits ()
 
 let private limitText (limit: TimeSpan) =
     if limit.Ticks % TimeSpan.TicksPerSecond = 0L then sprintf "%d s" (int64 limit.TotalSeconds)
@@ -832,7 +1239,8 @@ let private scopeOf (env: Env) now (token: AdaptiveToken) : Scope * (unit -> str
       IsCustomUnit = fun name -> (env.IsCustomUnit name).GetValue token
       Now = now
       Zone = env.Zone
-      Bounded = bounded },
+      Bounded = bounded
+      Record = fun _ _ -> () },
     fun () -> List.ofSeq notes
 
 /// The custom units a line introduces: `defunit:widget`, and every `Custom` unit in it, which
@@ -849,32 +1257,84 @@ let customUnitsIn (expr: Expr) : Set<string> =
         | DefineUnit s -> Set.singleton s
         | UnitExpr(e, u) | ForcedUnitOutput(e, u) -> Set.union (go e) (ofUnit u)
         | ForcedCompoundUnitOutput(e, us) -> Set.union (go e) (Set.unionMany (List.map ofUnit us))
-        | Number _ | Variable _ | Temporal _ | CalendarMonths _ -> Set.empty
-        | FormatFloat e | FormatToEnglish(e, _) | DefineFunction(_, _, e) | Assign(_, e) | Simplify(_, e) -> go e
-        | Add(a, b) | Subtract(a, b) | Multiply(a, b) | Divide(a, b) | Modulo(a, b) | Power(a, b)
-        | Log(a, b) | Equation(a, b) | SolveFor(_, a, b) | Differential(a, b) -> Set.union (go a) (go b)
-        | FunctionCall(_, args) | UserFunctionCall(_, args) -> Set.unionMany (List.map go args)
+        | e -> subexpressions e |> List.map go |> Set.unionMany
     go expr
+
+/// The start as written, without one pair of parentheses that encloses all of it.
+let private startAsWritten (text: string) =
+    let depths =
+        text |> Seq.scan (fun depth c -> match c with '(' -> depth + 1 | ')' -> depth - 1 | _ -> depth) 0
+    let enclosed =
+        text.Length >= 2 && text.EndsWith ")"
+        && depths |> Seq.skip 1 |> Seq.take (text.Length - 1) |> Seq.forall (fun depth -> depth > 0)
+    if enclosed then text.Substring(1, text.Length - 2).Trim() else text
+
+/// A trace block by commitment 12: the start, then each list item before the failing item. An
+/// item that the calculation computed prints its recorded value, and any other item prints as
+/// written.
+let private renderBlock startText (entries: ListEntry list) (record: Collections.Generic.IDictionary<int, ExpressionChoice>) failedAt =
+    let recorded position =
+        match record.TryGetValue position with
+        | true, result -> Some(result.PrettyPrint())
+        | _ -> None
+    let item (position, entry) =
+        match entry, recorded position with
+        | Text comment, _ -> [ sprintf "%d: %s" position comment ]
+        | Item(_, _, Some label), Some value -> [ sprintf "%d: %s:" position label; sprintf "⟹ %s" value ]
+        | Item(_, _, None), Some value -> [ sprintf "%d: ⟹ %s" position value ]
+        | Item(text, _, Some label), None -> [ sprintf "%d: %s: %s" position label (onOneLine text) ]
+        | Item(text, _, None), None -> [ sprintf "%d: %s" position (onOneLine text) ]
+    let start = recorded 0 |> Option.defaultWith (fun () -> startAsWritten startText)
+    let items =
+        entries
+        |> List.mapi (fun i entry -> i + 1, entry)
+        |> List.takeWhile (fun (position, _) -> failedAt |> Option.forall (fun failed -> position < failed))
+        |> List.collect item
+    start :: items
+
+/// A trace line: the plain statement of the chain, observed through a record that is local to
+/// this evaluation. A result or failure from the unit evaluator shows no steps, because the
+/// record holds only the scalar pass's items. A failing item ends the line with the innermost
+/// failing position.
+let private traceLine (scope: Scope) start startText steps : string list * ExpressionChoice =
+    let entries = stepsOf scope steps
+    let record = Collections.Generic.Dictionary<int, ExpressionChoice>()
+    let recording = { scope with Record = fun position result -> record.[position] <- result }
+    let chain = traceChain (fun position e -> Recorded(position, e)) start entries
+    let failure position message =
+        let item = if position = 0 then "trace start" else sprintf "trace step %d" position
+        EvaluationError(sprintf "%s: %s" item message)
+    match (try Ok(statementOf recording chain) with TraceStepFailure(position, message) -> Error(position, message)) with
+    | Ok(Computed result) -> renderBlock startText entries record None, result
+    | Error(position, message) -> renderBlock startText entries record (Some position), failure position message
+    | Ok(NeedsUnits inUnits) ->
+        let start = startAsWritten startText
+        let notShown = "steps with units or dates are not shown"
+        try [ start; notShown ], inUnits ()
+        with TraceStepFailure(position, message) ->
+            (if position = 0 then [ start ] else [ start; notShown ]), failure position message
 
 /// Evaluates a parsed line against `env`. Definitions, assignments and custom units update
 /// `env` at once; every other line, and the value shown for an assignment, is a live result
 /// that changes when a binding it read changes. Errors raised with failwith, such as a built-in
 /// called with the wrong number of arguments, come back as an EvaluationError instead of an
 /// exception. Each result comes with the notes of the evaluation that produced it, such as a
-/// simplify that reached the session's time limit and returned its input unchanged.
-let evalLiveWithNotes (env: Env) (e: Expr) : aval<ExpressionChoice * string list> =
-    let constant choice = AVal.constant (choice, [])
+/// simplify that reached the session's time limit and returned its input unchanged. A trace
+/// line, a trace or an assignment of a trace, also gives its block.
+let evalLine (env: Env) (e: Expr) : aval<LineOutcome> =
+    let outcome block result notes = { Block = block; Result = result; Notes = notes }
+    let constant result = AVal.constant (outcome [] result [])
     try
-        let live e =
+        let live (compute: Scope -> string list * ExpressionChoice) =
             AVal.custom (fun token ->
                 match (try Ok(scopeOf env (env.ReadClock()) token)
                        with Microsoft.FSharp.Core.Operators.Failure msg -> Error msg) with
-                | Error msg -> EvaluationError msg, []
+                | Error msg -> outcome [] (EvaluationError msg) []
                 | Ok(scope, notes) ->
-                    let result =
-                        try evalStatement scope e
-                        with Microsoft.FSharp.Core.Operators.Failure msg -> EvaluationError msg
-                    result, notes ())
+                    let block, result =
+                        try compute scope
+                        with Microsoft.FSharp.Core.Operators.Failure msg -> [], EvaluationError msg
+                    outcome block result (notes ()))
         env.AddCustomUnits(customUnitsIn e)
         match e with
         | DefineFunction(name, ps, body) ->
@@ -885,9 +1345,20 @@ let evalLiveWithNotes (env: Env) (e: Expr) : aval<ExpressionChoice * string list
             | Some path -> constant (EvaluationError(sprintf "%s would be circular: %s" name (String.concat " -> " path)))
             | None ->
                 env.Assign(name, captureRelativeWords (env.ReadClock()) body)
-                live (Variable(Expression.Symbol name))
-        | e -> live e
+                live (fun scope ->
+                    match scope.Var name with
+                    | Some(Trace(start, startText, steps)) -> traceLine scope start startText steps
+                    | _ -> [], evalStatement scope (variable name))
+        | Open name ->
+            if env.Unassign name then constant (String(sprintf "opened %s" name))
+            else constant (String(sprintf "%s has no value to remove" name))
+        | Trace(start, startText, steps) -> live (fun scope -> traceLine scope start startText steps)
+        | e -> live (fun scope -> [], evalStatement scope e)
     with Microsoft.FSharp.Core.Operators.Failure msg -> constant (EvaluationError msg)
+
+/// The live result and its notes, without a trace line's block.
+let evalLiveWithNotes (env: Env) (e: Expr) : aval<ExpressionChoice * string list> =
+    evalLine env e |> AVal.map (fun line -> line.Result, line.Notes)
 
 /// The live result without its notes.
 let evalLive (env: Env) (e: Expr) : aval<ExpressionChoice> = evalLiveWithNotes env e |> AVal.map fst

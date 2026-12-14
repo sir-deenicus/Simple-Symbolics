@@ -33,7 +33,7 @@ User functions are stored by name and looked up when called. Redefining `f` ther
 
 ## Built-ins
 
-Ordinary built-ins are the rows of the `builtins` table in Parser.fs: name → `{ MinArgs; MaxArgs; Apply }`. Names are case-insensitive. Adding an ordinary built-in means adding a row; the parser doesn't change. `D` and `simplify` have dedicated syntax and typed expression cases. Their names are also reserved against function redefinition.
+Ordinary built-ins are the rows of the `builtins` table in Parser.fs: name → `{ MinArgs; MaxArgs; Apply }`. Names are case-insensitive. Adding an ordinary built-in means adding a row; the parser doesn't change. `D`, `simplify` and `hold` have dedicated syntax and typed expression cases. Their names are also reserved against function redefinition. `D(x, expression)` takes the differentiation variable first, the order of the library's `Differentiation.D dx e`, and an assigned x is an error until `open x` removes the assignment.
 
 | Name | Arguments | Notes |
 |---|---|---|
@@ -68,19 +68,17 @@ The mode is a case-insensitive, complete keyword in the second argument position
 
 `eval` returns errors raised with `failwith` as a `String` result instead of throwing, so the commandline-calc REPL keeps running after an argument-count error or an unknown function. `parse` returns parse errors as before.
 
-## No currying
+## Partial calls
 
-Calling a two-argument function with one argument is an error, not a partial application. Automatic currying fits this language poorly:
+A call with fewer arguments than its function requires is a partial. The partial keeps the supplied arguments in order and waits for the remaining ones, so `gcd(12)` waits for one more integer and `18 |> gcd(12)` is `gcd(12, 18)`. The required count of a table built-in is its MinArgs, and the required count of a user function is its parameter count. A call that supplies the required count is complete, even when it leaves out optional arguments, such as `round(3)`. docs/calculator-trace-design.md describes partial calls together with lambdas, the `|>` pipe, lists and trace.
 
-- A forgotten argument would print a function instead of an error, and in a calculator that is usually a typo.
-- It fixes arguments from the left. The built-ins take the value first and the setting last (`round(e, 3)`, `factor(p, x)`), so the useful partial application fixes the last argument.
-- `gcd` and `lcm` take any number of arguments, so `gcd(12)` has no fixed count to be missing arguments against.
-
-To name a partial application, define it: `g(y) = f(2, y)`.
+- A forgotten argument prints `a function of one argument; pipe a value into it with |>`, not a number.
+- Arguments are fixed from the left, as in F#. `D`, `applyToLeft` and `applyToRight` take the library's order, so a partial such as `D(x)` fixes the setting and the pipe supplies the data. `round`, `factor` and `simplify` keep the value first, so a step that sets their option is a lambda, such as `e -> round(e, 2)`.
+- `gcd` and `lcm` require two arguments, their MinArgs.
 
 ## Planned: placeholders
 
-When partial application is needed, it will be explicit. `_` marks an argument left open, and the call becomes a function of the open arguments, in order:
+A partial call fixes only leading arguments. A placeholder would leave any argument open: `_` marks an argument left open, and the call becomes a function of the open arguments, in order:
 
 ```
 round(_, 2)      one argument: rounds to 2 places
@@ -104,6 +102,8 @@ Until something takes a function as an argument, placeholders can't do anything 
 
 ## Planned: higher-order functions
 
+One-parameter lambdas, the `|>` pipe, calls whose target is any expression, item 1 and item 4 are implemented, and docs/calculator-trace-design.md describes them. Partial calls replace item 3. A list is written with `;`, such as `[-3; +3]`, and serves only trace.
+
 Most higher-order operations in a computer algebra system take an expression and the variable it binds, as `solve for x in` already does, and need no function values:
 
 ```
@@ -122,4 +122,4 @@ The result stays an ordinary expression. Function values are needed only to appl
 
 ## Two copies
 
-calc.fsx is a script copy of Types.fs, Parser.fs and Eval.fs, with tests at the bottom, so changes must be made in both places. The one intended difference is that `parse` throws in calc.fsx and returns a `Result` in Parser.fs.
+calc.fsx is a script copy of Types.fs, Parser.fs and Eval.fs, with tests at the bottom, from before lambdas, the pipe, lists and trace. calc.fsx has none of those features and keeps the earlier `D(expression, variable)` order. The other difference is that `parse` throws in calc.fsx and returns a `Result` in Parser.fs.

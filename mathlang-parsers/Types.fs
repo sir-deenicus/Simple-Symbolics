@@ -120,8 +120,78 @@ type Expr =
     | Equation of Expr * Expr        
     | FormatToEnglish of Expr * int option 
     | DefineFunction of string * string list * Expr
-    | UserFunctionCall of string * Expr list
+    /// A call whose target is a name outside the builtin table (`Variable name`), a lambda, or
+    /// any expression whose value is a function, such as the inner call of a pipe.
+    | Call of target: Expr * args: Expr list
     | Assign of string * Expr
+    /// `name -> body`, a function of one parameter.
+    | Lambda of string * Expr
+    /// `[a; b, "label"; "comment"]`, kept as written until a consumer reads an entry.
+    | List of ListEntry list
+    /// `trace start list`. The steps give a list: a List node or a name bound to one.
+    | Trace of start: Expr * startText: string * steps: Expr
+    /// An item of a trace line's chain, wrapped by the evaluator. The parser never builds it.
+    | Recorded of position: int * Expr
+    | Hold of Expr
+    /// `open x` removes the assignment of x.
+    | Open of string
+
+/// A list entry: an expression or section with its written text and optional label, or a comment.
+and ListEntry =
+    | Item of written: string * Expr * label: string option
+    | Text of string
+
+/// The direct subexpressions of a node, including a call's target and a list's items.
+let subexpressions =
+    function
+    | Number _ | Temporal _ | CalendarMonths _ | DefineUnit _ | Variable _ | Open _ -> []
+    | UnitExpr(e, _) | ForcedUnitOutput(e, _) | ForcedCompoundUnitOutput(e, _) | Simplify(_, e)
+    | FormatFloat e | FormatToEnglish(e, _) | DefineFunction(_, _, e) | Assign(_, e)
+    | Lambda(_, e) | Recorded(_, e) | Hold e -> [ e ]
+    | Add(a, b) | Subtract(a, b) | Multiply(a, b) | Divide(a, b) | Modulo(a, b) | Power(a, b)
+    | Log(a, b) | SolveFor(_, a, b) | Differential(a, b) | Equation(a, b) | Trace(a, _, b) -> [ a; b ]
+    | FunctionCall(_, args) -> args
+    | Call(target, args) -> target :: args
+    | Expr.List entries -> entries |> List.choose (function Item(_, e, _) -> Some e | Text _ -> None)
+
+/// Rebuilds a node with f applied to each direct subexpression. A function definition's body
+/// belongs to the definition and stays as it is.
+let mapChildren (f: Expr -> Expr) expr =
+    match expr with
+    | Variable _ | Number _ | Temporal _ | CalendarMonths _ | DefineUnit _ | Open _ | DefineFunction _ -> expr
+    | UnitExpr(e, u) -> UnitExpr(f e, u)
+    | ForcedUnitOutput(e, u) -> ForcedUnitOutput(f e, u)
+    | ForcedCompoundUnitOutput(e, us) -> ForcedCompoundUnitOutput(f e, us)
+    | Add(a, b) -> Add(f a, f b)
+    | Subtract(a, b) -> Subtract(f a, f b)
+    | Multiply(a, b) -> Multiply(f a, f b)
+    | Divide(a, b) -> Divide(f a, f b)
+    | Modulo(a, b) -> Modulo(f a, f b)
+    | Power(a, b) -> Power(f a, f b)
+    | FunctionCall(name, args) -> FunctionCall(name, List.map f args)
+    | Simplify(level, body) -> Simplify(level, f body)
+    | Log(b, a) -> Log(f b, f a)
+    | FormatFloat e -> FormatFloat(f e)
+    | FormatToEnglish(e, n) -> FormatToEnglish(f e, n)
+    | Equation(l, r) -> Equation(f l, f r)
+    | SolveFor(domain, t, e) -> SolveFor(domain, f t, f e)
+    | Differential(a, b) -> Differential(f a, f b)
+    | Call(target, args) -> Call(f target, List.map f args)
+    | Assign(name, body) -> Assign(name, f body)
+    | Lambda(p, body) -> Lambda(p, f body)
+    | Expr.List entries ->
+        entries
+        |> List.map (function Item(text, e, label) -> Item(text, f e, label) | comment -> comment)
+        |> Expr.List
+    | Trace(start, startText, steps) -> Trace(f start, startText, f steps)
+    | Recorded(position, e) -> Recorded(position, f e)
+    | Hold e -> Hold(f e)
+
+/// Builtin names outside the builtin table: the evaluator implements them, and the parser
+/// reserves them, so no user function can take one of these names. Names are case-insensitive.
+let namedBuiltinNames =
+    set [ "D"; "simplify"; "hold"; "applyToLeft"; "applyToRight"; "swap"; "eqLeft"; "eqRight" ]
+    |> Set.map (fun name -> name.ToLowerInvariant())
 
 /// A built-in function: the range of argument counts it accepts, and its implementation.
 type Builtin =
@@ -185,6 +255,8 @@ type Env private (
     member _.CurrentCustomUnits = ASet.force units
 
     member _.Assign(name: string, body: Expr) = transact (fun () -> vars.[name] <- body)
+    /// Removes the variable's binding. Gives false when the name had no binding.
+    member _.Unassign(name: string) = transact (fun () -> vars.Remove name)
     member _.Define(name: string, ps: string list, body: Expr) =
         transact (fun () -> funs.[name.ToLowerInvariant()] <- (ps, body))
     //TODO: Env needs operations to clear all custom units, remove a specific custom unit, and list the custom units.
@@ -192,22 +264,11 @@ type Env private (
         let fresh = names |> Seq.filter (fun n -> not (units.Contains n)) |> Seq.toList
         if not fresh.IsEmpty then transact (fun () -> for n in fresh do units.Add n |> ignore)
 
-/// What the evaluator sees while computing one result. The lookups go through the adaptive
-/// token the result is being built with, which is what records its dependencies.
-type Scope =
-    { Var: string -> Expr option
-      Fun: string -> (string list * Expr) option
-      IsCustomUnit: string -> bool
-      Now: DateTimeOffset
-      Zone: TimeZoneInfo
-      /// Runs a simplify, expand or factor call, named by its command label, on its input
-      /// expressions. The first input is the expression the command transforms, and that input
-      /// is the value when the call times out or the session's lane is occupied.
-      Bounded: string -> Expression list -> (unit -> Expression) -> Expression }
-
 /// State threaded through a parse: the custom units known so far, seeded from the `Env` and
 /// extended by `defunit:` and by `2 widgets` as the parse goes, so later text can use
 /// `widget` as a unit. Call arguments reserve commas until a grouped expression begins.
+/// Inside a list, a line break is whitespace.
 type ParseState =
     { CustomUnits: Set<string>
-      CommaSeparatesArguments: bool }
+      CommaSeparatesArguments: bool
+      LineBreakIsSpace: bool }

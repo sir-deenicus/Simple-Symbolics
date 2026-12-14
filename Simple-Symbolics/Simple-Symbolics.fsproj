@@ -36,6 +36,7 @@
     <Compile Include="Numbers.fs" />
     <Compile Include="Equations.fs" />
     <Compile Include="Trigonometric.fs" />
+    <Compile Include="TimeLimit.fs" />
     <Compile Include="Core.fs" />
     <Compile Include="OEIS.fs" />
     <Compile Include="Powers.fs" />

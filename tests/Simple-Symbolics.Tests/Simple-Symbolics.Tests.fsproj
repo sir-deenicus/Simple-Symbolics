@@ -24,6 +24,7 @@
     <Compile Include="TimeLimitTests.fs" />
     <Compile Include="QuarticTests.fs" />
     <Compile Include="DifferentiationTests.fs" />
+    <Compile Include="TraceTests.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>
   <ItemGroup>

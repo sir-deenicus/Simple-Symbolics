@@ -600,6 +600,23 @@ let private addOrSubtract (scope: Scope) subtract left right =
         let b = asUnitExpr operation r
         UnitValue(Units.UnitsExpr.Add(a, if subtract then -b else b))
 
+/// simplify at the full and fuller levels runs bounded. The lighter levels are quick.
+let private simplifyIn (scope: Scope) level (value: Expression) =
+    match level with
+    | SimplificationLevel.Mid -> scope.Bounded "simplify full" [ value ] (fun () -> value.simplify level)
+    | SimplificationLevel.High -> scope.Bounded "simplify fuller" [ value ] (fun () -> value.simplify level)
+    | _ -> value.simplify level
+
+let private boundedBuiltins = [ "expand"; "factor" ]
+
+/// Applies a builtin. The arity is checked before any bounded run, so a malformed call reports
+/// its arity error under any limit. expand and factor run bounded.
+let private applyBuiltinIn (scope: Scope) name (values: Expression list) =
+    validateBuiltinArity name (List.length values)
+    match boundedBuiltins |> List.tryFind (fun command -> System.String.Equals(command, name, StringComparison.OrdinalIgnoreCase)) with
+    | Some command -> scope.Bounded command values (fun () -> applyBuiltin name values)
+    | None -> applyBuiltin name values
+
 let rec private evalUnitExpr (scope: Scope) =
     let evaluate e = evalUnitExpr scope e
     let inUnits operation e = evaluate e |> asUnitExpr operation
@@ -629,7 +646,7 @@ let rec private evalUnitExpr (scope: Scope) =
     | Variable v -> UnitValue(Units.UnitsExpr.Const v)
     | Simplify(level, body) ->
         let value = inUnits "simplify" body |> evalUnitValue
-        if value.Unit = 1Q then UnitValue(Units.UnitsExpr.Const(value.Quantity.simplify(level)))
+        if value.Unit = 1Q then UnitValue(Units.UnitsExpr.Const(simplifyIn scope level value.Quantity))
         else failwith "simplify: unit-bearing arguments are not supported"
     | FunctionCall(name, args) ->
         validateBuiltinArity name (List.length args)
@@ -643,7 +660,7 @@ let rec private evalUnitExpr (scope: Scope) =
             | _ -> failwith "round: the precision must be a dimensionless integer from 0 to 15"
         | "sqrt", [ value ] when value.Unit <> 1Q -> UnitValue(Units.UnitsExpr.Val(Units.Units.Sqrt value))
         | _, values when values |> List.forall (fun value -> value.Unit = 1Q) ->
-            values |> List.map (fun value -> value.Quantity) |> applyBuiltin name |> Units.UnitsExpr.Const |> UnitValue
+            values |> List.map (fun value -> value.Quantity) |> applyBuiltinIn scope name |> Units.UnitsExpr.Const |> UnitValue
         | _ -> failwithf "%s: unit-bearing arguments are not supported" name
     | UserFunctionCall(name, args) ->
         match scope.Fun name with
@@ -685,10 +702,10 @@ let rec evalExpr (scope: Scope) e =
             evalExpr symbolicScope body |> Option.map (diff variable)
         | Differential _ -> failwith "Differentiation requires a symbolic variable; differentiate before substituting a numeric argument."
         | Log(base_, arg) -> Option.map2 (fun b a -> Expression.Log(b, a)) (eval base_) (eval arg)
-        | Simplify(level, body) -> eval body |> Option.map (fun value -> value.simplify(level))
+        | Simplify(level, body) -> eval body |> Option.map (simplifyIn scope level)
         | FunctionCall(f, args) ->
             let values = List.map eval args
-            if List.forall Option.isSome values then Some(applyBuiltin f (List.map Option.get values))
+            if List.forall Option.isSome values then Some(applyBuiltinIn scope f (List.map Option.get values))
             else None
         | UserFunctionCall(name, args) ->
             match scope.Fun name with
@@ -782,14 +799,41 @@ let rec evalStatement (scope: Scope) =
             | Difference(span, format) -> defaultDifference span format
             | value -> UnitExpression(value |> asUnitExpr "evaluation" |> evalUnitValue)
 
-/// Lookups for one computation. Reading the maps through the token registers them as
-/// dependencies of the adaptive value being computed, so it re-runs when they change.
-let private scopeOf (env: Env) now (token: AdaptiveToken) : Scope =
+let private limitText (limit: TimeSpan) =
+    if limit.Ticks % TimeSpan.TicksPerSecond = 0L then sprintf "%d s" (int64 limit.TotalSeconds)
+    else sprintf "%g ms" limit.TotalMilliseconds
+
+/// Lookups for one computation, and the notes it produced. Reading the maps through the token
+/// registers them as dependencies of the adaptive value being computed, so it re-runs when they
+/// change. The scalar and unit passes over a line share one scope, and its memo runs each bounded
+/// command on each input once. The memo and the notes change only on the evaluating thread,
+/// after the session's lane returns, so an abandoned call never touches them.
+let private scopeOf (env: Env) now (token: AdaptiveToken) : Scope * (unit -> string list) =
+    let memo = Collections.Generic.Dictionary<string * Expression list, Expression>(HashIdentity.Structural)
+    let notes = ResizeArray<string>()
+    let bounded command (inputs: Expression list) f =
+        let key = command, inputs
+        match memo.TryGetValue key with
+        | true, value -> value
+        | _ ->
+            let value =
+                match env.TryRunBounded f with
+                | Some(Completed value) -> value
+                | Some TimedOut ->
+                    notes.Add(sprintf "%s reached the %s time limit and returned its input unchanged." command (limitText env.Limit))
+                    List.head inputs
+                | None ->
+                    notes.Add(sprintf "%s returned its input unchanged because an earlier simplify, expand or factor call has not finished." command)
+                    List.head inputs
+            memo.[key] <- value
+            value
     { Var = fun name -> (env.Var name).GetValue token
       Fun = fun name -> (env.Fun name).GetValue token
       IsCustomUnit = fun name -> (env.IsCustomUnit name).GetValue token
       Now = now
-      Zone = env.Zone }
+      Zone = env.Zone
+      Bounded = bounded },
+    fun () -> List.ofSeq notes
 
 /// The custom units a line introduces: `defunit:widget`, and every `Custom` unit in it, which
 /// the parser accepted because it followed a number (`2 widgets`).
@@ -816,26 +860,37 @@ let customUnitsIn (expr: Expr) : Set<string> =
 /// `env` at once; every other line, and the value shown for an assignment, is a live result
 /// that changes when a binding it read changes. Errors raised with failwith, such as a built-in
 /// called with the wrong number of arguments, come back as an EvaluationError instead of an
-/// exception.
-let evalLive (env: Env) (e: Expr) : aval<ExpressionChoice> =
+/// exception. Each result comes with the notes of the evaluation that produced it, such as a
+/// simplify that reached the session's time limit and returned its input unchanged.
+let evalLiveWithNotes (env: Env) (e: Expr) : aval<ExpressionChoice * string list> =
+    let constant choice = AVal.constant (choice, [])
     try
         let live e =
             AVal.custom (fun token ->
-                try evalStatement (scopeOf env (env.ReadClock()) token) e
-                with Microsoft.FSharp.Core.Operators.Failure msg -> EvaluationError msg)
+                match (try Ok(scopeOf env (env.ReadClock()) token)
+                       with Microsoft.FSharp.Core.Operators.Failure msg -> Error msg) with
+                | Error msg -> EvaluationError msg, []
+                | Ok(scope, notes) ->
+                    let result =
+                        try evalStatement scope e
+                        with Microsoft.FSharp.Core.Operators.Failure msg -> EvaluationError msg
+                    result, notes ())
         env.AddCustomUnits(customUnitsIn e)
         match e with
         | DefineFunction(name, ps, body) ->
             env.Define(name, ps, body)
-            AVal.constant (String(sprintf "defined %s/%d" name ps.Length))
+            constant (String(sprintf "defined %s/%d" name ps.Length))
         | Assign(name, body) ->
             match findCycle env name body with
-            | Some path -> AVal.constant (EvaluationError(sprintf "%s would be circular: %s" name (String.concat " -> " path)))
+            | Some path -> constant (EvaluationError(sprintf "%s would be circular: %s" name (String.concat " -> " path)))
             | None ->
                 env.Assign(name, captureRelativeWords (env.ReadClock()) body)
                 live (Variable(Expression.Symbol name))
         | e -> live e
-    with Microsoft.FSharp.Core.Operators.Failure msg -> AVal.constant (EvaluationError msg)
+    with Microsoft.FSharp.Core.Operators.Failure msg -> constant (EvaluationError msg)
+
+/// The live result without its notes.
+let evalLive (env: Env) (e: Expr) : aval<ExpressionChoice> = evalLiveWithNotes env e |> AVal.map fst
 
 /// One-shot evaluation for a REPL: the live result, forced once.
 let eval (env: Env) e = evalLive env e |> AVal.force

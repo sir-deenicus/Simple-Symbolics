@@ -2,6 +2,7 @@
 open SimpleSymbolics.MathLang.Types
 open SimpleSymbolics.MathLang.Parser
 open System.Collections.Generic
+open FSharp.Data.Adaptive
 open SimpleSymbolics.MathLang.Eval
 
 let previousMsgs = ResizeArray([""])
@@ -75,6 +76,8 @@ let rec getInputWithHistory prefillmsg pos (prevMsg:string) =
     Console.WriteLine()
     currentInput
 
+let printNotes notes = for note in notes do printfn "Note: %s" note
+
 let rec generalRepl prefilloutput parseFunc evalFunc prettyPrintFunc counter prevOutput =
     printf $"In [{counter}]: "
     let input = getInputWithHistory prefilloutput (previousMsgs.Count - 1) prevOutput
@@ -84,8 +87,9 @@ let rec generalRepl prefilloutput parseFunc evalFunc prettyPrintFunc counter pre
         match parseFunc input with
         | Result.Ok parsedExpr ->  
             let result = evalFunc parsedExpr
-            let output = prettyPrintFunc input result
+            let output, notes = prettyPrintFunc input result
             printfn $"Out[{counter}]: {output}" 
+            printNotes notes
             generalRepl prefilloutput parseFunc evalFunc prettyPrintFunc (counter + 1) (convertSuperscripts output)
         | Result.Error msg -> 
             printfn "Error: %s" msg
@@ -99,24 +103,26 @@ let repl =
     generalRepl
         true
         (parse env)
-        (eval env)
-        (fun s exprchoice ->
-            ExpressionChoice.PrettyPrint(exprchoice))
+        (evalLiveWithNotes env >> AVal.force)
+        (fun _ (exprchoice: ExpressionChoice, notes) -> exprchoice.PrettyPrint(), notes)
 
 let dicerepl = 
     generalRepl 
         false
         DiceRollerMathParser.runParser 
         (_.Eval()) 
-        (fun _ -> function Result.Ok dice -> DiceRollerMathParser.DiceExpr.InfoString dice | Result.Error s -> s)
+        (fun _ result ->
+            let output = match result with Result.Ok dice -> DiceRollerMathParser.DiceExpr.InfoString dice | Result.Error s -> s
+            output, [])
 
+/// A line's printed result or error message, and the notes of its evaluation.
 let evaluateFileLine env source =
     match parse env source with
-    | Result.Error message -> Result.Error message
+    | Result.Error message -> Result.Error message, []
     | Result.Ok expression ->
-        match eval env expression with
-        | EvaluationError message -> Result.Error message
-        | result -> try Result.Ok (result.PrettyPrint()) with Failure msg -> Result.Error msg
+        match evalLiveWithNotes env expression |> AVal.force with
+        | EvaluationError message, notes -> Result.Error message, notes
+        | result, notes -> (try Result.Ok (result.PrettyPrint()) with Failure msg -> Result.Error msg), notes
 
 let runFile env path =
     try
@@ -128,14 +134,16 @@ let runFile env path =
                     lineNumber, failed
                 else
                     printfn $"In [{lineNumber}]: {source}"
+                    let outcome, notes = evaluateFileLine env source
                     let lineFailed =
-                        match evaluateFileLine env source with
+                        match outcome with
                         | Result.Ok output ->
                             printfn $"Out[{lineNumber}]: {output}"
                             false
                         | Result.Error message ->
                             printfn "Error on line %d: %s" lineNumber message
                             true
+                    printNotes notes
                     lineNumber, (failed || lineFailed)) (0, false)
         if failed then 1 else 0
     with

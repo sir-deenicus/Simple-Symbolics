@@ -20,6 +20,8 @@
     <Compile Include="UnitNameTests.fs" />
     <Compile Include="ConversionPrintingTests.fs" />
     <Compile Include="CalculatorDatesTests.fs" />
+    <Compile Include="CalculatorTimeLimitTests.fs" />
+    <Compile Include="TimeLimitTests.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>
   <ItemGroup>

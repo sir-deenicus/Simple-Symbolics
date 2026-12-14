@@ -139,7 +139,9 @@ type Env private (
     funs: cmap<string, string list * Expr>,
     units: cset<string>,
     clock: unit -> DateTimeOffset,
-    zone: TimeZoneInfo) =
+    zone: TimeZoneInfo,
+    limit: TimeSpan) =
+    let lane = TimeLimit.Lane()
     let varLookups = Dictionary<string, aval<Expr option>>()
     let funLookups = Dictionary<string, aval<(string list * Expr) option>>()
     let unitLookups = Dictionary<string, aval<bool>>()
@@ -150,16 +152,27 @@ type Env private (
             let v = make key
             table.[key] <- v
             v
-    static member Create(clock: unit -> DateTimeOffset, zone: TimeZoneInfo) =
-        let env = Env(cmap (), cmap (), cset (), clock, zone)
+    /// A session whose simplify, expand and factor commands each wait at most `limit` for their
+    /// result. The limit's range is checked here, so a bad limit fails when the session is created.
+    static member Create(clock: unit -> DateTimeOffset, zone: TimeZoneInfo, limit: TimeSpan) =
+        TimeLimit.checkLimit limit
+        let env = Env(cmap (), cmap (), cset (), clock, zone, limit)
         env.Assign("pi", Number MathNet.Symbolics.Utils.Constants.pi)
         env
+
+    static member Create(clock: unit -> DateTimeOffset, zone: TimeZoneInfo) =
+        Env.Create(clock, zone, TimeSpan.FromSeconds 1.)
 
     static member Create() =
         Env.Create((fun () -> DateTimeOffset.UtcNow), TimeZoneInfo.Local)
 
     member _.ReadClock() = TimeZoneInfo.ConvertTime(clock (), zone)
     member _.Zone = zone
+
+    member internal _.Limit = limit
+    /// Runs f in the session's lane under the session's limit, so a session has at most one
+    /// abandoned call, and the lane refuses work while that call runs.
+    member internal _.TryRunBounded(f: unit -> Expression) = lane.TryRun(limit, f)
 
     member _.Var(name: string) : aval<Expr option> = cached varLookups name (fun k -> AMap.tryFind k vars)
     member _.Fun(name: string) : aval<(string list * Expr) option> =
@@ -186,7 +199,11 @@ type Scope =
       Fun: string -> (string list * Expr) option
       IsCustomUnit: string -> bool
       Now: DateTimeOffset
-      Zone: TimeZoneInfo }
+      Zone: TimeZoneInfo
+      /// Runs a simplify, expand or factor call, named by its command label, on its input
+      /// expressions. The first input is the expression the command transforms, and that input
+      /// is the value when the call times out or the session's lane is occupied.
+      Bounded: string -> Expression list -> (unit -> Expression) -> Expression }
 
 /// State threaded through a parse: the custom units known so far, seeded from the `Env` and
 /// extended by `defunit:` and by `2 widgets` as the parse goes, so later text can use

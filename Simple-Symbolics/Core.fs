@@ -1277,6 +1277,19 @@ module Expression =
             true
         | _ -> false
 
+    let private integerPowerLimit = 100_000N
+
+    let private simplifyIntegerPower (baseValue : BigRational) (exponent : BigRational) =
+        if exponent.IsZero || baseValue = 1N then 1Q
+        elif baseValue.IsZero then
+            if exponent.IsNegative then ComplexInfinity else 0Q
+        elif baseValue = -1N then
+            if exponent.Numerator.IsEven then 1Q else -1Q
+        elif BigRational.Abs exponent <= integerPowerLimit then
+            Expression.FromRational(BigRational.Pow(baseValue, int exponent))
+        else
+            Power(Number baseValue, Number exponent)
+
     /// <summary>
     /// Attempts to simplify a square root expression by extracting perfect-square factors.
     /// </summary>
@@ -1287,18 +1300,24 @@ module Expression =
     /// <param name="expr">The square root expression to simplify.</param>
     /// <returns>The simplified expression, or <see cref="None"/> if no simplification was possible.</returns>
     let private simplifySquareRoot (expr : Expression) =
-        let simplifyNumericPower =
-            function
-            | Power(Number n, Number m) when m.IsInteger ->
-                Expression.FromRational(n ** (int m))
-            | f -> f
         let sqRootGrouping =
             function
-            | (Power(x, Number n)) when n > 1N ->
-                if (int n % 2 = 0) then
-                    x ** (Expression.FromRational(n / 2N)), 1Q
+            | Power(x, Number n) when n.IsInteger && n > 1N ->
+                if n.Numerator.IsEven then
+                    let exponent = n / 2N
+                    let extracted =
+                        match x with
+                        | Number baseValue -> simplifyIntegerPower baseValue exponent
+                        | _ -> x ** Expression.FromRational exponent
+                    extracted, 1Q
                 elif n = 3N then x, x
-                else x, simplifyNumericPower (Power(x, Number(n - 2N)))
+                else
+                    let exponent = n - 2N
+                    let remainder =
+                        match x with
+                        | Number baseValue -> simplifyIntegerPower baseValue exponent
+                        | _ -> Power(x, Number exponent)
+                    x, remainder
             | x -> 1Q, x
         match expr with
         | Power(x, n) when n = 1Q / 2Q ->
@@ -1336,8 +1355,7 @@ module Expression =
     let rec simplifyLite =
         function
         | Sum [ x ] | Product [ x ] -> simplifyLite x
-        | Power(Number n, Number m) when m.IsInteger && m <= 100_000N ->
-            Expression.FromRational(n ** (int m))
+        | Power(Number n, Number m) when m.IsInteger -> simplifyIntegerPower n m
         | Power(x, p) -> Power(simplifyLite x, simplifyLite p)
         | Product (n::rest) when n = 1Q -> simplifyLite (Product rest)
         | Product l ->
@@ -1385,14 +1403,14 @@ module Expression =
     let internal simplifyaux removeseals simplifysqrt fx =
         let rec simplifyLoop =
             function
+            | Power(Number n, Number m) when m.IsInteger -> simplifyIntegerPower n m
             | Power(_, Number n) when n = 0N -> 1Q
             | Power(x, Number n) when n = 1N -> simplifyLoop x
             | Power(Number x, _) when x = 1N -> 1Q
             | Power(Product [ x ], n) | Power(Sum [ x ], n) ->
                 simplifyLoop (Power(x, n))
+            | Power(Number n, Number m) when n.IsZero && m.IsNegative -> ComplexInfinity
             | Power(Number n, _) when n = 0N -> 0Q
-            | Power(Number n, Number m) when m.IsInteger && m <= 100_000N ->
-                Expression.FromRational(n ** (int m))
             | Power(Power(x, a), b) -> simplifyLoop (Power(x, (a * b)))
             | Power(Power(a,Number n), Number m) when n = 2N && m = (1N/2N) ->
                 abs (simplifyLoop a)
@@ -1472,7 +1490,7 @@ module Expression =
         // +infinity. |n| stays within the exact-power bound above, so Algebraic.expand never casts a larger
         // exponent to int.
         and (|ExpOfIntegerLog|_|) = function
-            | Product [ Number n; Function(Ln, a) ] when n.IsInteger && BigRational.Abs n <= 100_000N ->
+            | Product [ Number n; Function(Ln, a) ] when n.IsInteger && BigRational.Abs n <= integerPowerLimit ->
                 match simplifyLoop a with
                 | Undefined | PositiveInfinity | NegativeInfinity | ComplexInfinity -> None
                 | Approximation (Real r) when not (Double.IsFinite r) -> None

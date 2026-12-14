@@ -12,13 +12,15 @@ open MathNet.Symbolics.Operators
 open System
 open MathNet.Numerics.RootFinding
 
+/// The roots of a y^2 + b y + c, the root with + sqrt first.
+let private quadraticFormula (a: Expression) (b: Expression) (c: Expression) =
+    let d = sqrt (b ** 2 - 4 * a * c)
+    Expression.simplify ((-b + d) / (2 * a)), Expression.simplify ((-b - d) / (2 * a))
+
 let quadraticSolve x p =
     if Polynomial.isPolynomial x p && Polynomial.degree x p = 2Q then
         let coeffs = Polynomial.coefficients x p
-        let a, b, c = coeffs.[2], coeffs.[1], coeffs.[0]
-
-        Expression.simplify ((-b + sqrt (b ** 2 - 4 * a * c)) / (2 * a)),
-        Expression.simplify ((-b - sqrt (b ** 2 - 4 * a * c)) / (2 * a))
+        quadraticFormula coeffs.[2] coeffs.[1] coeffs.[0]
     else
         undefined, undefined
 
@@ -99,49 +101,125 @@ let cubicSolveSymbolic (coeffs: Expression[]) =
                Complex(-t1 + temp * cos ((d1 + 2Q * Math.PI) / 3Q), 0Q)
                Complex(-t1 + temp * cos ((d1 + 4Q * Math.PI) / 3Q), 0Q) |]
 
-//https://stackoverflow.com/a/71012895
+/// The sign of a numeric expression: exact for a Number, otherwise the sign of its float value.
+let private signOf (e: Expression) =
+    match e with
+    | Number n -> n.Sign
+    | _ -> Math.Sign(Expression.forceToFloat e)
+
+/// The positive root, as a float, of g(z) = z^3 + c2 z^2 + c1 z + c0 with c0 < 0.
+/// A safeguarded Newton iteration keeps a bracket lo < hi with g(lo) < 0 < g(hi). Each candidate is
+/// a float, and the bracket follows the sign of g at the candidate as an exact rational, so the
+/// bracket closes on a root of g rather than on a root of its float rounding.
+/// None when a coefficient has no finite float value, when no finite upper endpoint has g > 0,
+/// or when the root lies below the least positive float.
+let private resolventRoot (c2: Expression) (c1: Expression) (c0: Expression) =
+    let finite e = Expression.toFloat e |> Option.filter Double.IsFinite
+    match finite c2, finite c1, finite c0 with
+    | Some f2, Some f1, Some f0 ->
+        let signAt z =
+            let zq = Expression.fromFloat64 z
+            signOf (((zq + c2) * zq + c1) * zq + c0)
+        let newton z = z - (((z + f2) * z + f1) * z + f0) / ((3.0 * z + 2.0 * f2) * z + f1)
+        // z is the last candidate; a Newton step that did not halve the bracket makes the next step a bisection.
+        // A proposal is used only strictly inside the bracket, so a NaN or infinite proposal never sets an endpoint.
+        let rec refine lo hi z halved =
+            let mid = lo + (hi - lo) / 2.0
+            // A bracket that closes against 0 holds a root below the least positive float.
+            if mid <= lo || mid >= hi then (if lo = 0.0 then None else Some hi)
+            else
+                let n = newton z
+                let next = if halved && lo < n && n < hi then n else mid
+                match signAt next with
+                | 0 -> Some next
+                | s ->
+                    let lo', hi' = if s < 0 then next, hi else lo, next
+                    refine lo' hi' next (2.0 * (hi' - lo') <= hi - lo)
+        // The float Cauchy bound 1 + max |ci|, inflated for the rounding of the ci, only proposes the upper
+        // endpoint. The exact sign of g confirms it, and the endpoint doubles while g is not positive there.
+        let rec upper hi =
+            if not (Double.IsFinite hi) then None
+            else
+                match signAt hi with
+                | 0 -> Some hi
+                | s when s > 0 -> refine 0.0 hi hi true
+                | _ -> upper (2.0 * hi)
+        upper ((1.0 + List.max [ Math.Abs f2; Math.Abs f1; Math.Abs f0 ]) * (1.0 + 1e-15))
+    | _ -> None
+
+/// The exact roots y + shift of y^4 + p y^2 + r, a quadratic in u = y^2.
+let private biquadraticRoots shift p r =
+    let fromSquare (u: Expression) nonnegative =
+        if nonnegative then
+            let y = Expression.simplify (sqrt u)
+            [ Complex(shift + y, 0Q); Complex(shift - y, 0Q) ]
+        else
+            let y = Expression.simplify (sqrt (-u))
+            [ Complex(shift, y); Complex(shift, -y) ]
+    let sp, sr = signOf p, signOf r
+    if signOf (p ** 2 - 4Q * r) >= 0 then
+        let larger, smaller = quadraticFormula 1Q p r
+        fromSquare larger (sp <= 0 || sr <= 0) @ fromSquare smaller (sp <= 0 && sr >= 0) |> List.toArray
+    else
+        // r > 0 here, and the roots are y = ±alpha ± i beta.
+        let rootR = sqrt r
+        let alpha = Expression.simplify (sqrt ((rootR - p / 2Q) / 2Q))
+        let beta = Expression.simplify (sqrt ((rootR + p / 2Q) / 2Q))
+        [| for re in [ shift + alpha; shift - alpha ] do
+               for im in [ beta; -beta ] -> Complex(re, im) |]
+
+/// The float roots y + shift of y^4 + p y^2 + q y + r with q <> 0, from the real factorisation
+/// (y^2 + s y + t)(y^2 - s y + v) with s^2 = z a positive root of the resolvent cubic.
+/// [||] when the resolvent root has no binary64 bracket, or when a non-real pair lies too close
+/// together to separate in binary64.
+let private ferrariRoots shift p q r =
+    let disc =
+        256Q * r ** 3 - 128Q * p ** 2 * r ** 2 + 144Q * p * q ** 2 * r - 27Q * q ** 4
+        + 16Q * p ** 4 * r - 4Q * p ** 3 * q ** 2
+    let p2r = p ** 2 - 4Q * r
+    match resolventRoot (2Q * p) p2r (-(q ** 2)) with
+    | None -> [||]
+    | Some z ->
+        let s = Math.Sqrt z
+        let pf, qf, shiftf = Expression.forceToFloat p, Expression.forceToFloat q, Expression.forceToFloat shift
+        let w1 = -z - 2.0 * pf + 2.0 * qf / s
+        let w2 = -z - 2.0 * pf - 2.0 * qf / s
+        // The exact real-root count fixes the sign of each radicand; w1 - w2 = 4q/s decides which
+        // radicand is nonnegative when there are two real roots.
+        let nonnegative1, nonnegative2 =
+            match signOf disc with
+            | 0 -> w1 >= 0.0, w2 >= 0.0
+            | sd when sd < 0 -> signOf q > 0, signOf q < 0
+            | _ ->
+                let four = signOf p < 0 && signOf p2r > 0
+                four, four
+        let roots centre (w: float) nonnegative =
+            let h = Math.Sqrt(Math.Abs w) / 2.0
+            if nonnegative then [ Numerics.Complex(centre + h, 0.0); Numerics.Complex(centre - h, 0.0) ]
+            else [ Numerics.Complex(centre, h); Numerics.Complex(centre, -h) ]
+        // A radicand that must be negative but computes as 0 belongs to an unseparable non-real pair;
+        // a zero imaginary part would pass that pair as real.
+        if (not nonnegative1 && w1 = 0.0) || (not nonnegative2 && w2 = 0.0) then [||]
+        else
+            roots (shiftf - s / 2.0) w1 nonnegative1 @ roots (shiftf + s / 2.0) w2 nonnegative2
+            |> List.map Complex.ofNumericsComplex
+            |> List.toArray
+
+/// The four roots of a x^4 + b x^3 + c x^2 + d x + e from its coefficients, constant term first.
+/// Returns [||] when a coefficient has no float value, or when the resolvent root or the roots
+/// cannot be resolved in binary64.
 let quarticSolve (coeffs: Expression[]) =
-    let inline cx r = Numerics.Complex(r, 0.)
-
-    let coeffs =
-        [| for c in coeffs do
-               match Expression.toFloat c with
-               | Some c -> c
-               | None -> () |]
-
-    if coeffs.Length <> 5 then
+    if coeffs.Length <> 5 || Array.exists (Expression.toFloat >> Option.isNone) coeffs then
         [||]
     else
         let a = coeffs[4]
-        let b = coeffs[3]
-        let c = coeffs[2]
-        let d = coeffs[1]
-        let e = coeffs[0]
-
-        let D0 = cx (c * c - 3.0 * b * d + 12.0 * a * e)
-
-        let D1 =
-            cx (
-                2.0 * c * c * c - 9.0 * b * c * d + 27.0 * b * b * e + 27.0 * a * d * d
-                - 72.0 * a * c * e
-            )
-
-        let p = cx ((8.0 * a * c - 3.0 * b * b) / (8.0 * a * a))
-        let q = cx ((b * b * b - 4.0 * a * b * c + 8.0 * a * a * d) / (8.0 * a * a * a))
-
-        let c1 = Numerics.Complex.Sqrt(D1 * D1 - 4.0 * D0 * D0 * D0)
-
-        let Q = Numerics.Complex.Pow((D1 + c1) / cx 2.0, 1.0 / 3.0)
-
-        let S = Numerics.Complex.Sqrt(-2.0 * p / 3.0 + (Q + D0 / Q) / (3.0 * a)) / 2.0
-        let u = Numerics.Complex.Sqrt(-4.0 * S * S - 2.0 * p + q / S) / 2.0
-        let v = Numerics.Complex.Sqrt(-4.0 * S * S - 2.0 * p - q / S) / 2.0
-        let ba = cx (-b / (4.0 * a))
-        let x1 = ba - S + u
-        let x2 = ba - S - u
-        let x3 = ba + S + v
-        let x4 = ba + S - v
-        [| x1; x2; x3; x4 |] |> Array.map Complex.ofNumericsComplex
+        let b, c, d, e = coeffs[3] / a, coeffs[2] / a, coeffs[1] / a, coeffs[0] / a
+        // x = y + shift gives the depressed quartic y^4 + p y^2 + q y + r.
+        let shift = -b / 4Q
+        let p = c - 3Q * b ** 2 / 8Q
+        let q = d - b * c / 2Q + b ** 3 / 8Q
+        let r = e - b * d / 4Q + b ** 2 * c / 16Q - 3Q * b ** 4 / 256Q
+        if signOf q = 0 then biquadraticRoots shift p r else ferrariRoots shift p q r
 
 
 module Polynomial =

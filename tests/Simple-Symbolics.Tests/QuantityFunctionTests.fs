@@ -71,7 +71,7 @@ let tests =
                 let expected = rounded coefficient places * scale
                 [call "round" [input; precision]
                  call "round" [variable "q"; precision]
-                 Expr.UserFunctionCall("r", [variable "q"])]
+                 Expr.Call(variable "r", [variable "q"])]
                 |> List.forall (evaluate env >> hasValue expected dimension)))
 
         testCase "sqrt evaluates both metre and scaled square units" <| fun _ ->
@@ -85,7 +85,7 @@ let tests =
             let env = Env.Create()
             env.Define("r", ["x"], call "round" [variable "x"])
             let input = Expr.UnitExpr(variable "a", kg)
-            let live = evalLive env (Expr.UserFunctionCall("r", [input]))
+            let live = evalLive env (Expr.Call(variable "r", [input]))
             AVal.force live |> ignore
             for coefficient, expected in [rational 5I 2I, 3000N; rational 7I 2I, 4000N] do
                 env.Assign("a", number coefficient)

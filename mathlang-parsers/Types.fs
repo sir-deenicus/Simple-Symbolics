@@ -120,8 +120,26 @@ type Expr =
     | Equation of Expr * Expr        
     | FormatToEnglish of Expr * int option 
     | DefineFunction of string * string list * Expr
-    | UserFunctionCall of string * Expr list
+    /// A call whose target is a name outside the builtin table (`Variable name`), a lambda, or
+    /// any expression whose value is a function, such as the inner call of a pipe.
+    | Call of target: Expr * args: Expr list
     | Assign of string * Expr
+    /// `name -> body`, a function of one parameter.
+    | Lambda of string * Expr
+    /// `[a; b, "label"; "comment"]`, kept as written until a consumer reads an entry.
+    | List of ListEntry list
+    /// `trace start list`. The steps give a list: a List node or a name bound to one.
+    | Trace of start: Expr * startText: string * steps: Expr
+    /// An item of a trace line's chain, wrapped by the evaluator. The parser never builds it.
+    | Recorded of position: int * Expr
+    | Hold of Expr
+    /// `open x` removes the assignment of x.
+    | Open of string
+
+/// A list entry: an expression or section with its written text and optional label, or a comment.
+and ListEntry =
+    | Item of written: string * Expr * label: string option
+    | Text of string
 
 /// A built-in function: the range of argument counts it accepts, and its implementation.
 type Builtin =
@@ -185,6 +203,8 @@ type Env private (
     member _.CurrentCustomUnits = ASet.force units
 
     member _.Assign(name: string, body: Expr) = transact (fun () -> vars.[name] <- body)
+    /// Removes the variable's binding. Gives false when the name had no binding.
+    member _.Unassign(name: string) = transact (fun () -> vars.Remove name)
     member _.Define(name: string, ps: string list, body: Expr) =
         transact (fun () -> funs.[name.ToLowerInvariant()] <- (ps, body))
     //TODO: Env needs operations to clear all custom units, remove a specific custom unit, and list the custom units.
@@ -208,6 +228,8 @@ type Scope =
 /// State threaded through a parse: the custom units known so far, seeded from the `Env` and
 /// extended by `defunit:` and by `2 widgets` as the parse goes, so later text can use
 /// `widget` as a unit. Call arguments reserve commas until a grouped expression begins.
+/// Inside a list, a line break is whitespace.
 type ParseState =
     { CustomUnits: Set<string>
-      CommaSeparatesArguments: bool }
+      CommaSeparatesArguments: bool
+      LineBreakIsSpace: bool }

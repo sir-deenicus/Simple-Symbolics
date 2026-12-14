@@ -272,17 +272,30 @@ let private resolveUnitName (customUnits: Set<string>) (name: string) =
   
 let private isHorizontalSpace c = c = ' ' || c = '\t'
 
-let ws = manySatisfy isHorizontalSpace
+let private isLineSpace c = isHorizontalSpace c || c = '\n'
 
-let ws1 : Parser<string, ParseState> = many1Satisfy isHorizontalSpace
+/// The whitespace test of the current state: a line break is space only inside a list.
+let private spaceTest : Parser<char -> bool, ParseState> =
+    getUserState |>> fun state -> if state.LineBreakIsSpace then isLineSpace else isHorizontalSpace
+
+let ws : Parser<string, ParseState> = spaceTest >>= manySatisfy
+
+let ws1 : Parser<string, ParseState> = spaceTest >>= many1Satisfy
 
 let str_ws s = pstring s >>. ws
 
-let private withCommaSeparator separates (parser: Parser<'a, ParseState>) =
-    let set value = updateUserState (fun state -> { state with CommaSeparatesArguments = value })
-    getUserState >>= fun state ->
-        if state.CommaSeparatesArguments = separates then parser
-        else set separates >>. parser .>> set state.CommaSeparatesArguments
+/// Runs parser with the flags that `set` gives, then restores the flags. Custom units that the
+/// parser adds stay, because they extend the rest of the line.
+let private withFlags (set: ParseState -> ParseState) (parser: Parser<'a, ParseState>) =
+    getUserState >>= fun before ->
+        let restore (after: ParseState) =
+            { after with
+                CommaSeparatesArguments = before.CommaSeparatesArguments
+                LineBreakIsSpace = before.LineBreakIsSpace }
+        updateUserState set >>. parser .>> updateUserState restore
+
+let private withCommaSeparator separates parser =
+    withFlags (fun state -> { state with CommaSeparatesArguments = separates }) parser
 
 let private isIdentifierChar c = isLetter c || isDigit c || c = '_'
 
@@ -290,7 +303,7 @@ let private keyword word =
     attempt (skipString word .>> notFollowedBy (satisfy isIdentifierChar))
 
 let private unreserved : Parser<unit, ParseState> =
-    notFollowedByL (choice (List.map keyword ["now"; "today"; "tomorrow"; "mod"])) "reserved word"
+    notFollowedByL (choice (List.map keyword ["now"; "today"; "tomorrow"; "mod"; "trace"; "open"])) "reserved word"
 
 let private unitName =
     unreserved >>. many1SatisfyL isLetter "unit name"
@@ -594,10 +607,12 @@ let builtins =
               "factor", { MinArgs = 1; MaxArgs = 2; Apply = factorBuiltin } ],
         StringComparer.OrdinalIgnoreCase)
 
-let isBuiltin name =
-    builtins.ContainsKey name
-    || String.Equals(name, "D", StringComparison.OrdinalIgnoreCase)
-    || String.Equals(name, "simplify", StringComparison.OrdinalIgnoreCase)
+/// Builtin names outside the builtin table. No user function can take one of these names.
+let private reservedBuiltins =
+    set [ "d"; "simplify"; "hold"; "applytoleft"; "applytoright"; "swap"; "eqleft"; "eqright" ]
+
+let isBuiltin (name: string) =
+    builtins.ContainsKey name || reservedBuiltins.Contains(name.ToLowerInvariant())
 
 let validateBuiltinArity name n =
     let b = builtins[name]
@@ -639,16 +654,27 @@ let private simplifyArgs : Parser<Expr, ParseState> =
             <?> arity
     str_ws "(" >>. withCommaSeparator true args
 
+/// D takes the differentiation variable first, as the library's `Differentiation.D dx e` does.
+/// `D(x)` alone is an ordinary call with fewer arguments than D requires, which the evaluator
+/// makes a partial.
+let private differentiationCall name =
+    function
+    | [ Variable(Identifier _) as variable; body ] -> preturn (Differential(variable, body))
+    | [ Variable(Identifier _) ] as args -> preturn (Call(Variable(Expression.Symbol name), args))
+    | _ -> fail "D expects the differentiation variable first: D(x, expression)"
+
 let callParser : Parser<Expr, ParseState> =
+    let named target name = String.Equals(name, target, StringComparison.OrdinalIgnoreCase)
     attempt (identifierString .>> ws .>> lookAhead (pchar '(')) >>= fun name ->
-        if String.Equals(name, "simplify", StringComparison.OrdinalIgnoreCase) then simplifyArgs
+        if named "simplify" name then simplifyArgs
         else
             argList >>= fun args ->
-                if String.Equals(name, "D", StringComparison.OrdinalIgnoreCase) then
-                    match args with
-                    | [ body; (Variable(Identifier _) as variable) ] -> preturn (Differential(variable, body))
-                    | _ -> fail "D expects an expression and a variable: D(expression, x)"
-                else preturn (if isBuiltin name then FunctionCall(name, args) else UserFunctionCall(name, args))
+                match args with
+                | _ when named "D" name -> differentiationCall name args
+                | [ operand ] when named "hold" name -> preturn (Hold operand)
+                | _ when named "hold" name -> fail "hold expects one expression: hold(expression)"
+                | _ when builtins.ContainsKey name -> preturn (FunctionCall(name, args))
+                | _ -> preturn (Call(Variable(Expression.Symbol name), args))
 
 // Leibniz notation takes the arithmetic expression to its right; parentheses delimit it.
 let derivativeBody, derivativeBodyRef = createParserForwardedToRef<Expr, ParseState> ()
@@ -698,9 +724,15 @@ let standaloneUnitAsOne : Parser<Expr, ParseState> =
     unitExpr
     |>> fun u -> UnitExpr(Number (Expression.FromInteger 1I), u)
 
+// The list and trace atoms reach the whole expression grammar, so they are set with it below.
+let listAtom, listAtomRef = createParserForwardedToRef<Expr, ParseState> ()
+let traceAtom, traceAtomRef = createParserForwardedToRef<Expr, ParseState> ()
+
 let private atomChoices : Parser<Expr, ParseState> =
     choice
         [ temporal .>> ws
+          traceAtom .>> ws
+          listAtom .>> ws
           attempt logParser
           callParser .>> ws
           attempt (parens .>> ws)
@@ -731,7 +763,8 @@ let powchoices: Parser<Expr, ParseState> =
           simpleNumber .>> ws ]
 
 let addOp: Parser<_, ParseState> = ws >>. str_ws "+" >>% Add
-let subOp: Parser<_, ParseState> = ws >>. str_ws "-" >>% Subtract
+// `->` belongs to a lambda and is never a minus.
+let subOp: Parser<_, ParseState> = attempt (ws >>. pchar '-' .>> notFollowedBy (pchar '>')) >>. ws >>% Subtract
 let mulOp: Parser<_, ParseState> = ws >>. str_ws "*" >>% Multiply
 let divOp: Parser<_, ParseState> = ws >>. str_ws "/" >>% Divide
 let powOp: Parser<_, ParseState> = pstring "^" >>% Power
@@ -755,6 +788,28 @@ let term =
         match exp with
         | Some e -> Power(baseexpr, e)
         | None -> baseexpr)
+
+/// The parameter of a section or of a written-number step. Identifiers start with a letter, so
+/// no user name can be this name.
+let stepParameter = "_1"
+
+let private overStepParameter op operand =
+    Lambda(stepParameter, op (Variable(Expression.Symbol stepParameter), operand))
+
+/// `*2`, `/2` and `^2`: an operator whose left operand is missing. The operand is what the
+/// operator takes on its right in ordinary arithmetic.
+let section : Parser<Expr, ParseState> =
+    choice
+        [ str_ws "*" >>. term |>> overStepParameter Multiply
+          str_ws "/" >>. term |>> overStepParameter Divide
+          pstring "^" >>. powchoices |>> overStepParameter Power ]
+
+/// A pipe right side or list entry as a step function: a written number k adds k, and every
+/// other step is unchanged.
+let asStep =
+    function
+    | Number _ as k -> overStepParameter Add k
+    | step -> step
 
 // Parser for unit output specification
 let unitOutputParser = str_ws ":" >>. unitExpr
@@ -793,12 +848,13 @@ let factor = chainl1 term (mulOp <|> divOp |>> opApply)
 
 let private modPrefix : Parser<unit, ParseState> =
     // The left term already consumed its trailing whitespace.
-    let afterSpace : Parser<unit, ParseState> =
-        fun stream ->
-            if isHorizontalSpace (stream.Peek(-1)) then preturn () stream
-            else fail "expected whitespace before mod" stream
-    let beforeTerm = followedBy (satisfy (fun c -> isHorizontalSpace c || c = '('))
-    afterSpace >>. keyword "mod" .>> beforeTerm .>> skipManySatisfy isHorizontalSpace
+    spaceTest >>= fun isSpace ->
+        let afterSpace : Parser<unit, ParseState> =
+            fun stream ->
+                if isSpace (stream.Peek(-1)) then preturn () stream
+                else fail "expected whitespace before mod" stream
+        let beforeTerm = followedBy (satisfy (fun c -> isSpace c || c = '('))
+        afterSpace >>. keyword "mod" .>> beforeTerm .>> skipManySatisfy isSpace
 
 // A whole line: a function definition or an expression.
 let statement, statementRef = createParserForwardedToRef<Expr, ParseState> ()
@@ -821,27 +877,91 @@ do
             | Some right -> Equation(left, right)
             | None -> left)
 
+    // The text a parser read, without its surrounding whitespace, beside the parsed value.
+    let written parser = withSkippedString (fun (text: string) value -> text.Trim(), value) parser
+
+    // A pipeline as a lambda, or as a chain folded into calls. The parser is set below.
+    let pipeline, pipelineRef = createParserForwardedToRef<Expr, ParseState> ()
+
+    // `name -> body`. The body extends as far right as an expression can.
+    let lambda =
+        pipe2 (attempt (identifierString .>> ws .>> pstring "->" .>> ws)) pipeline (fun parameter body ->
+            Lambda(parameter, body))
+
+    let rightSide =
+        choice
+            [ lambda
+              section
+              attempt (scaledNumber .>> ws)
+              callParser .>> ws
+              variableParser .>> ws
+              parens .>> ws ]
+
+    // A written chain: the start and the ordered right sides, each with its written text.
+    let chain =
+        let pipe = attempt (ws >>. skipString "|>") >>. ws
+        written equationParser .>>. many (pipe >>. written rightSide)
+
+    // `x |> f(y)` is `Call(Call(f, [y]), [x])`: each right side builds one outer call.
+    let plainPipeline =
+        chain |>> fun ((_, start), rightSides) ->
+            List.fold (fun piped (_, step) -> Call(asStep step, [ piped ])) start rightSides
+
+    pipelineRef.Value <- lambda <|> plainPipeline
+
+    let stringLiteral =
+        between (pchar '"') (pchar '"' <?> "closing quote") (manySatisfy (fun c -> c <> '"' && c <> '\n'))
+
+    // `[a; b, "label"; "comment"]`. Inside the list a comma ends an entry and a line break is space.
+    listAtomRef.Value <-
+        let label = str_ws "," >>. stringLiteral .>> ws
+        let entry =
+            (stringLiteral .>> ws |>> Text)
+            <|> pipe2 (written (section <|> expr)) (opt label) (fun (text, step) label -> Item(text, step, label))
+        let inList state = { state with CommaSeparatesArguments = true; LineBreakIsSpace = true }
+        pchar '[' >>. withFlags inList (ws >>. sepBy (entry .>> ws) (str_ws ";") .>> pchar ']')
+        |>> Expr.List
+
+    // `trace (e |> f |> g)` is `trace e [f; g]`. A parenthesized pipeline directly after trace is
+    // the whole trace, and any other start is read at the equation level before its list.
+    traceAtomRef.Value <-
+        let pipelineForm =
+            let wholeChain =
+                chain .>> ws >>= fun (start, rightSides) ->
+                    if List.isEmpty rightSides then fail "a pipeline" else preturn (start, rightSides)
+            attempt (str_ws "(" >>. withCommaSeparator false wholeChain .>> pchar ')')
+            |>> fun ((startText, start), rightSides) ->
+                let items = rightSides |> List.map (fun (text, step) -> Item(text, step, None))
+                Trace(start, startText, Expr.List items)
+        let listForm =
+            let steps = listAtom <|> variableParser <|> fail "trace needs a list of steps after its start"
+            pipe2 (written equationParser) steps (fun (startText, start) steps -> Trace(start, startText, steps))
+        keyword "trace" >>. ws >>. (pipelineForm <|> listForm)
+
     // f(x, y) = body. Built-in names can't be redefined, so `cos(x) = 1/2` stays an equation.
     let functionDefParser : Parser<Expr, ParseState> =
         let name =
             identifierString >>= fun n -> if isBuiltin n then fail "built-in function name" else preturn n
         let parameters = between (str_ws "(") (str_ws ")") (sepBy1 (identifierString .>> ws) (str_ws ","))
         let header = attempt ((name .>> ws) .>>. parameters .>> str_ws "=")
-        pipe2 header evaluatedArithmetic (fun (name, ps) body ->
+        pipe2 header pipeline (fun (name, ps) body ->
             DefineFunction(name, ps, body))
 
     // x <- body. Only at the start of a line, like a definition. `<` is not an operator yet;
     // if comparisons are added, `<-` stays assignment and `x < -3` needs the space.
     let assignParser : Parser<Expr, ParseState> =
         let header = attempt (identifierString .>> ws .>> str_ws "<-")
-        pipe2 header evaluatedArithmetic (fun name body -> Assign(name, body))
+        pipe2 header pipeline (fun name body -> Assign(name, body))
+
+    // open x. A statement written alone on a line, as an assignment is.
+    let openParser : Parser<Expr, ParseState> = keyword "open" >>. ws1 >>. identifierString |>> Open
 
     // Definitions are recognised only at the start of a line, so `f(x) = 3` inside an
     // expression (e.g. after `solve for x in`) is an equation.
-    statementRef.Value <- assignParser <|> functionDefParser <|> expr
+    statementRef.Value <- assignParser <|> openParser <|> functionDefParser <|> expr
 
     exprRef.Value <-
-        pipe2 equationParser (opt outputModifierParser) (fun e modifierOpt ->
+        pipe2 pipeline (opt outputModifierParser) (fun e modifierOpt ->
             match modifierOpt with
             | None -> e
             | Some (UnitMod u) -> ForcedUnitOutput(e, u)
@@ -851,15 +971,53 @@ do
  
 let private lineParser = ws >>. statement .>> ws .>> eof
 
+let private subexpressions =
+    function
+    | Number _ | Temporal _ | CalendarMonths _ | DefineUnit _ | Variable _ | Open _ -> []
+    | UnitExpr(e, _) | ForcedUnitOutput(e, _) | ForcedCompoundUnitOutput(e, _) | Simplify(_, e)
+    | FormatFloat e | FormatToEnglish(e, _) | DefineFunction(_, _, e) | Assign(_, e)
+    | Lambda(_, e) | Recorded(_, e) | Hold e -> [ e ]
+    | Add(a, b) | Subtract(a, b) | Multiply(a, b) | Divide(a, b) | Modulo(a, b) | Power(a, b)
+    | Log(a, b) | SolveFor(_, a, b) | Differential(a, b) | Equation(a, b) | Trace(a, _, b) -> [ a; b ]
+    | FunctionCall(_, args) -> args
+    | Call(target, args) -> target :: args
+    | Expr.List entries -> entries |> List.choose (function Item(_, e, _) -> Some e | Text _ -> None)
+
+let rec private containsTrace expr =
+    match expr with
+    | Trace _ -> true
+    | _ -> List.exists containsTrace (subexpressions expr)
+
+/// A trace written inside another trace's start or steps. A trace reached through a variable or
+/// a function call is a value, so the check reads only the written statement.
+let rec private hasNestedTrace expr =
+    match expr with
+    | Trace(start, _, steps) -> containsTrace start || containsTrace steps
+    | _ -> List.exists hasNestedTrace (subexpressions expr)
+
+/// A syntax error. Line and column count within the statement, from 1.
+type SyntaxError = { Message: string; Line: int64; Column: int64 }
+
+/// The one parse implementation: the statement and the state after it, or a syntax error. A
+/// nested trace has no parser position, so its error names the statement's first line.
+let private runStatement (state: ParseState) (input: string) : Result<Expr * ParseState, SyntaxError> =
+    match runParserOnString lineParser state "" input with
+    | Success(result, _, _) when hasNestedTrace result ->
+        Result.Error { Message = "a trace cannot contain another trace"; Line = 1L; Column = 1L }
+    | Success(result, state', _) -> Result.Ok(result, state')
+    | Failure(errorMsg, error, _) ->
+        Result.Error { Message = errorMsg; Line = error.Position.Line; Column = error.Position.Column }
+
 /// Parses one line starting from `state`, returning the result and the state after it.
 let parseLine (state: ParseState) (input: string) : Expr * ParseState =
-    match runParserOnString lineParser state "" input with
-    | Success(result, state', _) -> result, state'
-    | Failure(errorMsg, _, _) -> failwith errorMsg
+    match runStatement state input with
+    | Result.Ok parsed -> parsed
+    | Result.Error error -> failwith error.Message
 
 let parseStateOf (env: Env) =
     { CustomUnits = Set.ofSeq env.CurrentCustomUnits
-      CommaSeparatesArguments = false }
+      CommaSeparatesArguments = false
+      LineBreakIsSpace = false }
 
 /// Parses one line against what `env` has defined so far.
 let parseIn (env: Env) (input: string) : Expr =
@@ -883,10 +1041,51 @@ let mparseIn (env: Env) (input: string) : Expr list =
         |> fst
         |> Array.toList
 
-/// Parses one line against what `env` has defined so far. A syntax error comes back as `Error`.
-let parse (env: Env) (input: string) : Result<Expr, string> =
+/// Parses one statement, which may span several physical lines joined with `\n`, against what
+/// `env` has defined so far. A syntax error carries its position within the statement.
+let parseStatement (env: Env) (input: string) : Result<Expr, SyntaxError> =
     if String.IsNullOrWhiteSpace (input.Trim()) then failwith "input is empty"
-    else
-        match runParserOnString lineParser (parseStateOf env) "" input with
-        | Success(result, _, _) -> Result.Ok result
-        | Failure(errorMsg, _, _) -> Result.Error errorMsg
+    else runStatement (parseStateOf env) input |> Result.map fst
+
+/// Parses one statement against what `env` has defined so far. A syntax error comes back as `Error`.
+let parse (env: Env) (input: string) : Result<Expr, string> =
+    parseStatement env input |> Result.mapError (fun error -> error.Message)
+
+/// A statement whose list is still open: its first physical line number, its lines so far and
+/// the depth of open brackets.
+type PendingStatement = { FirstLine: int; Lines: string list; Depth: int }
+
+/// A complete statement: its first physical line number, its physical lines, and the lines
+/// joined with `\n` for the parser.
+type CompleteStatement = { FirstLine: int; Lines: string list; Joined: string }
+
+type StatementRead =
+    | Complete of CompleteStatement
+    | Pending of PendingStatement
+
+/// The bracket depth after one line. A bracket inside double-quoted text is text, and the quoted
+/// state ends with the line, because a string literal cannot contain a line break.
+let private depthAfter depth (line: string) =
+    let step (depth, quoted) c =
+        match c with
+        | '"' -> depth, not quoted
+        | '[' when not quoted -> depth + 1, quoted
+        | ']' when not quoted -> depth - 1, quoted
+        | _ -> depth, quoted
+    Seq.fold step (depth, false) line |> fst
+
+/// Adds the next physical line to the pending statement, or starts a statement at `lineNumber`
+/// when none is pending. A newline ends the statement unless a list is still open. The reader
+/// looks only at brackets and quotes, and syntax errors stay with the parser.
+let readStatement (pending: PendingStatement option) (lineNumber: int) (line: string) : StatementRead =
+    let first, earlier, depth =
+        match pending with
+        | Some statement -> statement.FirstLine, statement.Lines, statement.Depth
+        | None -> lineNumber, [], 0
+    let lines = earlier @ [ line ]
+    match depthAfter depth line with
+    | stillOpen when stillOpen > 0 -> Pending { PendingStatement.FirstLine = first; Lines = lines; Depth = stillOpen }
+    | _ -> Complete { CompleteStatement.FirstLine = first; Lines = lines; Joined = String.concat "\n" lines }
+
+/// The error for a statement still pending at the end of input: its first line and the message.
+let unclosedList (pending: PendingStatement) = pending.FirstLine, "the list is not closed"

@@ -353,6 +353,19 @@ type ExpressionChoice =
     static member PrettyPrint(e: ExpressionChoice) = e.PrettyPrint()
 
 
+// trace-impl: evaluator pending
+let private notImplemented (expr: Expr) =
+    let case =
+        match expr with
+        | Lambda _ -> "lambda"
+        | Expr.List _ -> "list"
+        | Trace _ -> "trace"
+        | Recorded _ -> "recorded"
+        | Hold _ -> "hold"
+        | Open _ -> "open"
+        | _ -> "call target"
+    failwithf "not implemented: %s" case
+
 let rec private mapLeaves replace expr =
     let sub = mapLeaves replace
     match expr with
@@ -380,8 +393,11 @@ let rec private mapLeaves replace expr =
     | Differential(a, b) -> Differential(sub a, sub b)
 
     | DefineFunction(name, ps, body) -> DefineFunction(name, ps, body)
-    | UserFunctionCall(name, args) -> UserFunctionCall(name, List.map sub args)
+    // trace-impl: evaluator pending (the target is not mapped yet)
+    | Call(target, args) -> Call(target, List.map sub args)
     | Assign(name, body) -> Assign(name, sub body)
+    // trace-impl: evaluator pending
+    | Lambda _ | Expr.List _ | Trace _ | Recorded _ | Hold _ | Open _ -> notImplemented expr
 
 let substitute (env: Map<string, Expr>) =
     mapLeaves (function
@@ -404,13 +420,15 @@ let dependencies (funs: string -> (string list * Expr) option) (expr: Expr) : Se
         | Differential(Variable(Identifier(Symbol name)), body) -> go (Set.add name bound) body
         | Differential(_, body) -> go' body
         | FunctionCall(_, args) -> Set.unionMany (List.map go' args)
-        | UserFunctionCall(name, args) ->
+        | Call(Variable(Identifier(Symbol name)), args) ->
             let fromArgs = Set.unionMany (List.map go' args)
             match funs name with
             | Some(ps, body) when visitedFuns.Add name -> Set.union fromArgs (go (Set.ofList ps) body)
             | _ -> fromArgs
         | DefineFunction(_, ps, body) -> go (Set.ofList ps) body
         | Assign(_, body) -> go' body
+        // trace-impl: evaluator pending
+        | Call _ | Lambda _ | Expr.List _ | Trace _ | Recorded _ | Hold _ | Open _ -> notImplemented expr
     go Set.empty expr
 
 /// `name <- body` is refused when following body's names through the existing bindings leads
@@ -662,7 +680,7 @@ let rec private evalUnitExpr (scope: Scope) =
         | _, values when values |> List.forall (fun value -> value.Unit = 1Q) ->
             values |> List.map (fun value -> value.Quantity) |> applyBuiltinIn scope name |> Units.UnitsExpr.Const |> UnitValue
         | _ -> failwithf "%s: unit-bearing arguments are not supported" name
-    | UserFunctionCall(name, args) ->
+    | Call(Variable(Identifier(Symbol name)), args) ->
         match scope.Fun name with
         | Some(ps, body) ->
             let argc = List.length args
@@ -707,7 +725,7 @@ let rec evalExpr (scope: Scope) e =
             let values = List.map eval args
             if List.forall Option.isSome values then Some(applyBuiltinIn scope f (List.map Option.get values))
             else None
-        | UserFunctionCall(name, args) ->
+        | Call(Variable(Identifier(Symbol name)), args) ->
             match scope.Fun name with
             | Some(ps, body) when List.length ps = List.length args ->
                 let env = List.zip ps args |> Map.ofList
@@ -746,7 +764,7 @@ let rec evalStatement (scope: Scope) =
     | DefineFunction(name, _, _) -> EvaluationError(sprintf "%s can only be defined at the start of a line" name)
     | Assign(name, _) -> EvaluationError(sprintf "%s can only be assigned at the start of a line" name)
 
-    | UserFunctionCall(name, args) ->
+    | Call(Variable(Identifier(Symbol name)), args) ->
         match scope.Fun name with
         | Some(ps, body) ->
             if List.length ps <> List.length args then
@@ -756,6 +774,8 @@ let rec evalStatement (scope: Scope) =
                 evalStatement (substitute env body)
         | None ->
             EvaluationError(sprintf "Unknown function: %s" name)
+    // trace-impl: evaluator pending
+    | Call _ | Lambda _ | Expr.List _ | Trace _ | Recorded _ | Hold _ | Open _ as e -> notImplemented e
 
     | DefineUnit _ -> NoExpression
     | ForcedUnitOutput(e, u) ->
@@ -853,7 +873,10 @@ let customUnitsIn (expr: Expr) : Set<string> =
         | FormatFloat e | FormatToEnglish(e, _) | DefineFunction(_, _, e) | Assign(_, e) | Simplify(_, e) -> go e
         | Add(a, b) | Subtract(a, b) | Multiply(a, b) | Divide(a, b) | Modulo(a, b) | Power(a, b)
         | Log(a, b) | Equation(a, b) | SolveFor(_, a, b) | Differential(a, b) -> Set.union (go a) (go b)
-        | FunctionCall(_, args) | UserFunctionCall(_, args) -> Set.unionMany (List.map go args)
+        | FunctionCall(_, args) -> Set.unionMany (List.map go args)
+        | Call(target, args) -> Set.unionMany (List.map go (target :: args))
+        // trace-impl: evaluator pending
+        | Lambda _ | Expr.List _ | Trace _ | Recorded _ | Hold _ | Open _ as e -> notImplemented e
     go expr
 
 /// Evaluates a parsed line against `env`. Definitions, assignments and custom units update

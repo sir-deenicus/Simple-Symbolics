@@ -110,9 +110,12 @@ let inline adjugate l =
     |> cofactor
     |> Array.transpose
 
-let inline inverse m =
-    let cT = adjugate m
-    Array.map (Array.map ((*) (1Q / (det m)))) cT
+let inline inverse (m : _ [] []) =
+    // The sole cofactor of a 1×1 matrix needs the determinant of an empty minor, which det does not define.
+    if m.Length = 1 && m.[0].Length = 1 then [| [| 1Q / m.[0].[0] |] |]
+    else
+        let cT = adjugate m
+        Array.map (Array.map ((*) (1Q / (det m)))) cT
 
 
 type VectorFormat =

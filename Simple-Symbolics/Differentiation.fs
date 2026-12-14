@@ -25,6 +25,58 @@ let evalDerivativeExprs = Structure.recursiveMap evalDerivative >> Expression.si
 
 ///calculates (partial) derivative of given expression, compare with diff which wraps an expression in leibniz differentiation notation
 let D dx e = e |> Calculus.differentiate2 dx |> Expression.simplify
+
+let internal coordinatePartials (coordinates: Expression[]) expression =
+    coordinates |> Array.map (fun coordinate -> D coordinate expression)
+
+// Module functions take the coordinates first, so a caller can write v |> Differentiation.jacobian coordinates.
+// Differentiating with respect to coordinates appends one covariant (Down) slot, last.
+// For a scalar f the result is the row vector of components of df, which is also the 1×n Jacobian.
+// For a vector the result is the Jacobian matrix, one row per component and one column per coordinate.
+// The name is differential rather than gradient because a gradient needs the inverse metric to raise the index.
+// gradient assumes the identity metric; gradientWith raises the index with the inverse of a given metric.
+// A Matrix carries no variance, so a caller who needs variance at rank two uses a tensor.
+// The functions share one map of D over the coordinates, which a tensor partial can reuse.
+
+/// Returns the differential as a row vector in coordinate order.
+let differential (coordinates: LinearAlgebra.Vector<Expression>) (expression: Expression) : LinearAlgebra.Vector<Expression> =
+    let entries = coordinatePartials coordinates.AsArray expression
+    LinearAlgebra.Vector<Expression>(entries, InternalFormat = LinearAlgebra.VectorFormat.Row)
+
+/// Returns the Jacobian with components as rows and coordinates as columns.
+let jacobian (coordinates: LinearAlgebra.Vector<Expression>) (components: LinearAlgebra.Vector<Expression>) : LinearAlgebra.Matrix<Expression> =
+    if components.Length = 0 then
+        invalidArg (nameof components) "At least one component is required."
+
+    components.AsArray
+    |> Array.map (coordinatePartials coordinates.AsArray)
+    |> LinearAlgebra.Matrix<Expression>
+
+/// Returns the Cartesian gradient as a column vector in coordinate order.
+let gradient (coordinates: LinearAlgebra.Vector<Expression>) (expression: Expression) : LinearAlgebra.Vector<Expression> =
+    let entries = coordinatePartials coordinates.AsArray expression
+    LinearAlgebra.Vector<Expression>(entries, InternalFormat = LinearAlgebra.VectorFormat.Column)
+
+/// Returns the gradient under a metric, the inverse metric times the differential, as a column vector.
+let gradientWith (metric: LinearAlgebra.Matrix<Expression>) (coordinates: LinearAlgebra.Vector<Expression>) (expression: Expression) : LinearAlgebra.Vector<Expression> =
+    let n = coordinates.Length
+    if metric.AsArray.Length <> n || metric.AsArray |> Array.exists (fun row -> row.Length <> n) then
+        invalidArg (nameof metric) $"The metric must be {n}×{n}, one row and one column per coordinate."
+
+    let raised = LinearAlgebra.Matrix.inverse metric * differential coordinates expression
+    let entries = Array.map Expression.simplify raised.AsArray
+    LinearAlgebra.Vector<Expression>(entries, InternalFormat = LinearAlgebra.VectorFormat.Column)
+
+/// Overloads that forward to the coordinate derivative functions above.
+type CoordinateDerivative () =
+    /// Returns the differential of a scalar.
+    static member Of(coordinates, expression: Expression) = differential coordinates expression
+    /// Returns the Jacobian of a vector.
+    static member Of(coordinates, components: LinearAlgebra.Vector<Expression>) = jacobian coordinates components
+    /// Returns the Cartesian gradient.
+    static member Gradient(coordinates, expression) = gradient coordinates expression
+    /// Returns the gradient under a metric.
+    static member Gradient(metric, coordinates, expression) = gradientWith metric coordinates expression
  
 ///short-hand for evalDerivativeExprs which recursively evaluates all derivative notation expressions in expression.
 let Dx = evalDerivativeExprs

@@ -23,6 +23,7 @@
     <Compile Include="CalculatorTimeLimitTests.fs" />
     <Compile Include="TimeLimitTests.fs" />
     <Compile Include="QuarticTests.fs" />
+    <Compile Include="DifferentiationTests.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>
   <ItemGroup>

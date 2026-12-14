@@ -19,7 +19,7 @@ let private quantity n unit = Expr.UnitExpr(number n, unit)
 let private call name args = Expr.FunctionCall(name, args)
 
 // The model rounds an integer quotient and its remainder, without Rational.round or doubles.
-let private rounded (value: BigRational) places =
+let rounded (value: BigRational) places =
     let grid = BigInteger.Pow(10I, places)
     let numerator = BigInteger.Abs value.Numerator * grid
     let whole, remainder = BigInteger.DivRem(numerator, value.Denominator)

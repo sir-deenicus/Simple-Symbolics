@@ -120,6 +120,6 @@ The result stays an ordinary expression. Function values are needed only to appl
 4. **`substitute` must rename lambda parameters.** With `adder(n) = x -> x + n`, `adder(2)` is `x -> x + 2`, but `adder(x)` would substitute n := x and give `x -> x + x`. When `substitute` reaches a lambda, it should rename the lambda's parameters to fresh `_n` names before substituting into the body.
 5. **Calculus built-ins can accept either form.** Given a function value, `diff(f)` applies f to a fresh symbol, differentiates, and wraps the result back into a function: `diff(x -> x^3)` is `x -> 3*x^2`. `diff(expr, x)` keeps working on expressions, and the symbolic library underneath only ever sees expressions.
 
-## Two copies
+## One copy
 
-calc.fsx is a script copy of Types.fs, Parser.fs and Eval.fs, with tests at the bottom, from before lambdas, the pipe, lists and trace. calc.fsx has none of those features and keeps the earlier `D(expression, variable)` order. The other difference is that `parse` throws in calc.fsx and returns a `Result` in Parser.fs.
+Types.fs, Parser.fs and Eval.fs are the only copy of the calculator. Its behaviour is tested in tests/Simple-Symbolics.Tests, and a change needs no matching edit elsewhere.

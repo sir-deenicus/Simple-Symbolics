@@ -13,7 +13,7 @@ canonical basis and any compatible preference are scored before rendering;
 the final text-length tie-break uses exact infix coefficient and unit text.
 Focused selection checks cover physical reconstruction, both format modes,
 symbolic/zero/interval coefficients and policy independence
-(Lab/unit-description-selection.fsx). Phase 2 is implemented in calc.fsx:
+(Lab/unit-description-selection.fsx). Phase 2 is implemented in the compiled calculator (Eval.fs):
 parsed units map to shared display bases, compound conversions render the
 requested basis, and split conversions use shared unit labels. Explicit
 conversions display decimal coefficients while preserving exact arithmetic.
@@ -29,7 +29,7 @@ Primary files:
 
 - `Simple-Symbolics/Units.fs`: physical units, display metadata, arithmetic,
   conversion and automatic display selection.
-- `mathlang-parsers/calc.fsx`: parser-side `UnitExpr`, `unitExprToUnits`,
+- `mathlang-parsers/Types.fs` and `Eval.fs`: parser-side `UnitExpr`, `unitExprToUnits`,
   `scaledUnitLookUp`, `toCompoundUnits`, and `ExpressionChoice.PrettyPrint`.
 
 Do not port changes into other parsers or evaluators as an incidental cleanup.

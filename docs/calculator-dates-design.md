@@ -161,7 +161,6 @@ Parse errors are reported by the existing parser path, as `Error: ...`. The new 
 - Zone offsets in input, such as +01:00, are left for later.
 - A month-name date with a year, such as oct 24 2027, and a day before the month, such as 24 oct, are left out. A date in another year is written 2027-10-24. 24 oct already reads as 24 of the custom unit oct, because an unknown word after a number is a custom unit by design.
 - yesterday is not included, because the settled words are now, today and tomorrow.
-- mathlang-parsers/calc.fsx is a standalone copy of the parser for FSI and is not changed by this work.
 
 ## Tests
 

@@ -16,17 +16,17 @@ let convertSuperscripts (input: string) =
         | n -> "^" + n.ToString())
     |> String.concat ""
 
-let rec getInputWithHistory prefillmsg pos (prevMsg:string) =
+let rec getInputWithHistory (prompt: string) prefillmsg pos (prevMsg:string) =
     let mutable currentPos = pos
     let mutable currentInput = if prefillmsg then prevMsg else ""
     let mutable cursorIndex = currentInput.Length
-    let promptLen = $"In [{pos+1}]: ".Length
+    let promptLen = prompt.Length
     
     let writeInput() =
         Console.SetCursorPosition(0, Console.CursorTop)
         Console.Write(new string(' ', Console.WindowWidth - 1))
         Console.SetCursorPosition(0, Console.CursorTop)
-        Console.Write($"In [{pos+1}]: " + currentInput)
+        Console.Write(prompt + currentInput)
         Console.SetCursorPosition(cursorIndex + promptLen, Console.CursorTop)
 
     writeInput()
@@ -78,74 +78,115 @@ let rec getInputWithHistory prefillmsg pos (prevMsg:string) =
 
 let printNotes notes = for note in notes do printfn "Note: %s" note
 
-let rec generalRepl prefilloutput parseFunc evalFunc prettyPrintFunc counter prevOutput =
-    printf $"In [{counter}]: "
-    let input = getInputWithHistory prefilloutput (previousMsgs.Count - 1) prevOutput
-    previousMsgs.Add(input)
-    
-    if input.ToLower() <> "q" then 
+let printBlock block = for line in block do printfn "  %s" line
+
+let continuationPrompt = "   ...: "
+
+/// Reads one statement through `read`, prompting with `...:` while the statement is pending.
+/// None means that the user quit.
+let rec readReplStatement prefilloutput read pending prevOutput =
+    let prompt, prefill =
+        match pending with
+        | None -> $"In [{previousMsgs.Count}]: ", prefilloutput
+        | Some _ -> continuationPrompt, false
+    let line = getInputWithHistory prompt prefill (previousMsgs.Count - 1) prevOutput
+    if pending.IsNone && line.ToLower() = "q" then None
+    else
+        match read pending line with
+        | Complete statement -> Some statement.Joined
+        | Pending statement -> readReplStatement prefilloutput read (Some statement) prevOutput
+
+let rec generalRepl prefilloutput read parseFunc evalFunc prettyPrintFunc counter prevOutput =
+    match readReplStatement prefilloutput read None prevOutput with
+    | None -> printfn "Exiting REPL."
+    | Some input ->
+        previousMsgs.Add(input)
         match parseFunc input with
-        | Result.Ok parsedExpr ->  
+        | Result.Ok parsedExpr ->
             let result = evalFunc parsedExpr
-            let output, notes = prettyPrintFunc input result
-            printfn $"Out[{counter}]: {output}" 
+            let block, output, notes = prettyPrintFunc input result
+            printBlock block
+            printfn $"Out[{counter}]: {output}"
             printNotes notes
-            generalRepl prefilloutput parseFunc evalFunc prettyPrintFunc (counter + 1) (convertSuperscripts output)
-        | Result.Error msg -> 
+            generalRepl prefilloutput read parseFunc evalFunc prettyPrintFunc (counter + 1) (convertSuperscripts output)
+        | Result.Error msg ->
             printfn "Error: %s" msg
-            generalRepl prefilloutput parseFunc evalFunc prettyPrintFunc counter prevOutput
-    else 
-        printfn "Exiting REPL."
+            generalRepl prefilloutput read parseFunc evalFunc prettyPrintFunc counter prevOutput
 
 let env = Env.Create()
 
 let repl =
     generalRepl
         true
-        (parse env)
-        (evalLiveWithNotes env >> AVal.force)
-        (fun _ (exprchoice: ExpressionChoice, notes) -> exprchoice.PrettyPrint(), notes)
+        (fun pending line -> readStatement pending 0 line)
+        (parseStatement env >> Result.mapError (fun error -> error.Message))
+        (evalLine env >> AVal.force)
+        (fun _ (line: LineOutcome) -> line.Block, line.Result.PrettyPrint(), line.Notes)
 
-let dicerepl = 
-    generalRepl 
+let dicerepl =
+    generalRepl
         false
-        DiceRollerMathParser.runParser 
-        (_.Eval()) 
+        (fun _ line -> Complete { FirstLine = 0; Lines = [ line ]; Joined = line })
+        DiceRollerMathParser.runParser
+        (_.Eval())
         (fun _ result ->
             let output = match result with Result.Ok dice -> DiceRollerMathParser.DiceExpr.InfoString dice | Result.Error s -> s
-            output, [])
+            [], output, [])
 
-/// A line's printed result or error message, and the notes of its evaluation.
-let evaluateFileLine env source =
-    match parse env source with
-    | Result.Error message -> Result.Error message, []
+/// A statement's printed result, or its error message with the physical line that the error
+/// belongs to, together with the block and the notes of its evaluation.
+let evaluateFileStatement env (statement: CompleteStatement) =
+    match parseStatement env statement.Joined with
+    | Result.Error error -> Result.Error(statement.FirstLine + int error.Line - 1, error.Message), [], []
     | Result.Ok expression ->
-        match evalLiveWithNotes env expression |> AVal.force with
-        | EvaluationError message, notes -> Result.Error message, notes
-        | result, notes -> (try Result.Ok (result.PrettyPrint()) with Failure msg -> Result.Error msg), notes
+        let line = evalLine env expression |> AVal.force
+        let outcome =
+            match line.Result with
+            | EvaluationError message -> Result.Error(statement.FirstLine, message)
+            | result ->
+                try Result.Ok(result.PrettyPrint())
+                with Failure msg -> Result.Error(statement.FirstLine, msg)
+        outcome, line.Block, line.Notes
+
+/// Prints a statement's physical lines, block, result and notes. Gives true when the statement failed.
+let runFileStatement env (statement: CompleteStatement) =
+    statement.Lines
+    |> List.iteri (fun i line ->
+        if i = 0 then printfn $"In [{statement.FirstLine}]: {line}"
+        else printfn "%s%s" continuationPrompt line)
+    let outcome, block, notes = evaluateFileStatement env statement
+    printBlock block
+    let failed =
+        match outcome with
+        | Result.Ok output ->
+            printfn $"Out[{statement.FirstLine}]: {output}"
+            false
+        | Result.Error(lineNumber, message) ->
+            printfn "Error on line %d: %s" lineNumber message
+            true
+    printNotes notes
+    failed
 
 let runFile env path =
     try
-        let _, failed =
+        let pending, failed =
             IO.File.ReadLines path
-            |> Seq.fold (fun (previousLine, failed) source ->
-                let lineNumber = previousLine + 1
-                if String.IsNullOrWhiteSpace source then
-                    lineNumber, failed
-                else
-                    printfn $"In [{lineNumber}]: {source}"
-                    let outcome, notes = evaluateFileLine env source
-                    let lineFailed =
-                        match outcome with
-                        | Result.Ok output ->
-                            printfn $"Out[{lineNumber}]: {output}"
-                            false
-                        | Result.Error message ->
-                            printfn "Error on line %d: %s" lineNumber message
-                            true
-                    printNotes notes
-                    lineNumber, (failed || lineFailed)) (0, false)
-        if failed then 1 else 0
+            |> Seq.indexed
+            |> Seq.fold (fun (pending, failed) (index, source) ->
+                match pending with
+                | None when String.IsNullOrWhiteSpace source -> None, failed
+                | _ ->
+                    match readStatement pending (index + 1) source with
+                    | Pending statement -> Some statement, failed
+                    | Complete statement -> None, runFileStatement env statement || failed) (None, false)
+        let unclosed =
+            match pending with
+            | Some statement ->
+                let lineNumber, message = unclosedList statement
+                printfn "Error on line %d: %s" lineNumber message
+                true
+            | None -> false
+        if failed || unclosed then 1 else 0
     with
     | error when (error :? ArgumentException || error :? IO.IOException || error :? UnauthorizedAccessException) ->
         eprintfn "File error: %s" error.Message

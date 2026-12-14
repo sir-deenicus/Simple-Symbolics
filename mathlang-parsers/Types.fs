@@ -212,19 +212,6 @@ type Env private (
         let fresh = names |> Seq.filter (fun n -> not (units.Contains n)) |> Seq.toList
         if not fresh.IsEmpty then transact (fun () -> for n in fresh do units.Add n |> ignore)
 
-/// What the evaluator sees while computing one result. The lookups go through the adaptive
-/// token the result is being built with, which is what records its dependencies.
-type Scope =
-    { Var: string -> Expr option
-      Fun: string -> (string list * Expr) option
-      IsCustomUnit: string -> bool
-      Now: DateTimeOffset
-      Zone: TimeZoneInfo
-      /// Runs a simplify, expand or factor call, named by its command label, on its input
-      /// expressions. The first input is the expression the command transforms, and that input
-      /// is the value when the call times out or the session's lane is occupied.
-      Bounded: string -> Expression list -> (unit -> Expression) -> Expression }
-
 /// State threaded through a parse: the custom units known so far, seeded from the `Env` and
 /// extended by `defunit:` and by `2 widgets` as the parse goes, so later text can use
 /// `widget` as a unit. Call arguments reserve commas until a grouped expression begins.

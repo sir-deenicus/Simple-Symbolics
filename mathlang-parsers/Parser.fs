@@ -934,7 +934,10 @@ do
                 let items = rightSides |> List.map (fun (text, step) -> Item(text, step, None))
                 Trace(start, startText, Expr.List items)
         let listForm =
-            let steps = listAtom <|> variableParser <|> fail "trace needs a list of steps after its start"
+            // Setting the user state advances FParsec's state tag, so the error is this message
+            // alone, without the expectations of the parsers that failed at the same position.
+            let missingList = updateUserState id >>. fail "trace needs a list of steps after its start"
+            let steps = listAtom <|> variableParser <|> missingList
             pipe2 (written equationParser) steps (fun (startText, start) steps -> Trace(start, startText, steps))
         keyword "trace" >>. ws >>. (pipelineForm <|> listForm)
 
@@ -971,7 +974,8 @@ do
  
 let private lineParser = ws >>. statement .>> ws .>> eof
 
-let private subexpressions =
+/// The direct subexpressions of a node, including a call's target and a list's items.
+let subexpressions =
     function
     | Number _ | Temporal _ | CalendarMonths _ | DefineUnit _ | Variable _ | Open _ -> []
     | UnitExpr(e, _) | ForcedUnitOutput(e, _) | ForcedCompoundUnitOutput(e, _) | Simplify(_, e)

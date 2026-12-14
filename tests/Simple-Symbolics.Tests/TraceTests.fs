@@ -192,6 +192,17 @@ let tests =
             expectValue env "D(y, x*y)?" "x"
             expectError env "D(x*y, y)" "D expects the differentiation variable first: D(x, expression)"
 
+        // Defect: the library printer writes the variable last or folds a repeated derivative into an
+        // order argument, such as D(x,x*y,2), so a printed result fails to parse or names the wrong variable.
+        testCase "a printed held derivative parses back to the same derivative" <| fun _ ->
+            let parse source =
+                match parseStatement (fresh ()) source with
+                | Ok expr -> expr
+                | Error error -> failtestf "%s does not parse: %s" source error.Message
+            for source in [ "D(x, x*y)"; "D(y, x*y)"; "D(x, D(x, x*y))" ] do
+                let shown = printed (run (fresh ()) source)
+                Expect.equal (parse shown) (parse source) shown
+
         testCase "a trace never computes an input its step ignores" <| fun _ ->
             let env = session [ "keep(t) = 1" ]
             expectTrace env "trace ((1 mod 0) |> keep)" [ "1 mod 0"; "1: ⟹ 1" ] "1"

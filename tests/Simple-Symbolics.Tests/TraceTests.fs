@@ -83,6 +83,7 @@ let private stepCalls =
           "^2", sprintf "(%s)^2"
           "(e -> e*e + 1)", (fun e -> sprintf "(%s)*(%s) + 1" e e)
           "keep", sprintf "keep(%s)"
+          "g", sprintf "g(%s)"
           "(e -> e mod 0)", sprintf "(%s) mod 0" ]
 
 let private chains = gen {
@@ -96,6 +97,9 @@ let private chains = gen {
 let private pipeline start steps = String.concat " |> " (start :: steps)
 let private listForm start steps = sprintf "trace %s [%s]" start (String.concat "; " steps)
 let private chainConfig = { FsCheckConfig.defaultConfig with maxTest = 150 }
+
+/// The generated steps' functions. g is also the unit gram, so a list entry g must read as a name.
+let private stepSession () = session [ "keep(t) = 1"; "g(t) = t + 1" ]
 
 [<Tests>]
 let tests =
@@ -162,12 +166,15 @@ let tests =
             Expect.equal line.Block [ "1 mod 0" ] "block"
             Expect.equal (outcome line) (Error("trace start: " + modFailure)) "the start fails"
 
-        // Defect: the final step's completed body is computed as a value, not as a statement, so
-        // a body that solves fails with `invalid unit expression` where the plain pipeline solves.
+        // Defect: the final step's completed body, or a later read of the assigned trace, is computed
+        // as a value and not as a statement, so a body that solves fails with `invalid unit expression`.
         testCase "a final step whose body solves gives the plain pipeline's solution" <| fun _ ->
             let env = session [ "findroot(t) = solve for x in x = t" ]
+            let block = [ "2"; "1: ⟹ {solve for x in x = 2}" ]
             expectValue env "2 |> findroot" "solve for x in x = 2"
-            expectTrace env "trace (2 |> findroot)" [ "2"; "1: ⟹ {solve for x in x = 2}" ] "solve for x in x = 2"
+            expectTrace env "trace (2 |> findroot)" block "solve for x in x = 2"
+            expectTrace env "answer <- trace (2 |> findroot)" block "solve for x in x = 2"
+            expectTrace env "answer" [] "solve for x in x = 2"
 
         testCase "a timed-out expand falls back inside its step and the step still adds one" <| fun _ ->
             let line = run (sessionWithLimit TimeSpan.Zero) "trace (x + 1)^2 [e -> expand(e) + 1]"
@@ -230,7 +237,7 @@ let tests =
         // first failing step at or after m ends the line; the plain prefixes give every value.
         testPropertyWithConfig chainConfig "a trace gives its plain chain's answer and prints only computed results"
             (Prop.forAll (Arb.fromGen chains) (fun (start, steps) ->
-                let env = session [ "keep(t) = 1" ]
+                let env = stepSession ()
                 let last = steps |> List.tryFindIndexBack ((=) "keep") |> Option.map ((+) 1) |> Option.defaultValue 0
                 let failing =
                     steps |> List.indexed
@@ -252,7 +259,7 @@ let tests =
 
         testPropertyWithConfig chainConfig "a pipe means its call and a pipeline trace means its list form"
             (Prop.forAll (Arb.fromGen chains) (fun (start, steps) ->
-                let env = session [ "keep(t) = 1" ]
+                let env = stepSession ()
                 let call = steps |> List.fold (fun inner step -> stepCalls.[step] inner) start
                 Expect.equal (outcome (run env (pipeline start steps))) (outcome (run env call)) call
                 let byList = run env (listForm start steps)

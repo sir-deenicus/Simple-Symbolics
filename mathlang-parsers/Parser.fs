@@ -911,9 +911,11 @@ do
     // `[a; b, "label"; "comment"]`. Inside the list a comma ends an entry and a line break is space.
     listAtomRef.Value <-
         let label = str_ws "," >>. stringLiteral .>> ws
+        // A name that is the whole entry reads as a pipe right side reads it: a name, never a unit.
+        let bareName = attempt (variableParser .>> ws .>> followedBy (anyOf ";,]"))
         let entry =
             (stringLiteral .>> ws |>> Text)
-            <|> pipe2 (written (section <|> expr)) (opt label) (fun (text, step) label -> Item(text, step, label))
+            <|> pipe2 (written (bareName <|> section <|> expr)) (opt label) (fun (text, step) label -> Item(text, step, label))
         let inList state = { state with CommaSeparatesArguments = true; LineBreakIsSpace = true }
         pchar '[' >>. withFlags inList (ws >>. sepBy (entry .>> ws) (str_ws ";") .>> pchar ']')
         |>> Expr.List
@@ -1038,9 +1040,9 @@ let parseStatement (env: Env) (input: string) : Result<Expr, SyntaxError> =
 let parse (env: Env) (input: string) : Result<Expr, string> =
     parseStatement env input |> Result.mapError (fun error -> error.Message)
 
-/// A statement whose list is still open: its first physical line number, its lines so far and
-/// the depth of open brackets.
-type PendingStatement = { FirstLine: int; Lines: string list; Depth: int }
+/// A statement whose list is still open: its first physical line number, its lines so far with
+/// the newest first, and the depth of open brackets.
+type PendingStatement = { FirstLine: int; LinesNewestFirst: string list; Depth: int }
 
 /// A complete statement: its first physical line number, its physical lines, and the lines
 /// joined with `\n` for the parser.
@@ -1067,12 +1069,14 @@ let private depthAfter depth (line: string) =
 let readStatement (pending: PendingStatement option) (lineNumber: int) (line: string) : StatementRead =
     let first, earlier, depth =
         match pending with
-        | Some statement -> statement.FirstLine, statement.Lines, statement.Depth
+        | Some statement -> statement.FirstLine, statement.LinesNewestFirst, statement.Depth
         | None -> lineNumber, [], 0
-    let lines = earlier @ [ line ]
+    let newestFirst = line :: earlier
     match depthAfter depth line with
-    | stillOpen when stillOpen > 0 -> Pending { PendingStatement.FirstLine = first; Lines = lines; Depth = stillOpen }
-    | _ -> Complete { CompleteStatement.FirstLine = first; Lines = lines; Joined = String.concat "\n" lines }
+    | stillOpen when stillOpen > 0 -> Pending { PendingStatement.FirstLine = first; LinesNewestFirst = newestFirst; Depth = stillOpen }
+    | _ ->
+        let lines = List.rev newestFirst
+        Complete { CompleteStatement.FirstLine = first; Lines = lines; Joined = String.concat "\n" lines }
 
 /// The error for a statement still pending at the end of input: its first line and the message.
 let unclosedList (pending: PendingStatement) = pending.FirstLine, "the list is not closed"

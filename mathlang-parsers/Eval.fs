@@ -963,7 +963,7 @@ let rec private evalValue (scope: Scope) (expr: Expr) : Value option =
             None
     | Lambda(p, body) -> Some(Fn(p, body))
     | Expr.List entries -> Some(Listed entries)
-    | Trace(start, _, steps) -> evaluate (traceChain (fun _ e -> e) start (stepsOf scope steps))
+    | Trace(start, _, steps) -> evaluate (plainChain scope start steps)
     | Recorded(position, child) ->
         let value = atPosition position (fun () -> evaluate child)
         value |> Option.iter (choiceOf >> scope.Record position)
@@ -1028,6 +1028,9 @@ and private stepsOf (scope: Scope) steps =
     | Some(Listed entries) -> entries
     | _ -> failwith "trace needs a list of steps, such as [expand; simplify]"
 
+/// A trace outside a trace line: its plain chain of applications, with nothing recorded.
+and private plainChain (scope: Scope) start steps = traceChain (fun _ e -> e) start (stepsOf scope steps)
+
 /// hold descends through the arithmetic operators and equations, reading each node through
 /// `written`. It holds each number and each bound name's value, and every other form's value
 /// whole. Unbound names stay symbols.
@@ -1084,7 +1087,7 @@ and private evalUnitExpr (scope: Scope) (expr: Expr) : UnitEvaluation =
         else failwith "simplify: unit-bearing arguments are not supported"
     | FunctionCall(name, args) -> applyCallable scope (TableBuiltin(name, builtins.[name])) args |> unitApplied scope
     | Call(target, args) -> applyCall scope target args |> unitApplied scope
-    | Trace(start, _, steps) -> evaluate (traceChain (fun _ e -> e) start (stepsOf scope steps))
+    | Trace(start, _, steps) -> evaluate (plainChain scope start steps)
     | Recorded(position, child) -> atPosition position (fun () -> evaluate child)
     | Hold operand -> unitOfValue (Some(holdValue scope operand))
     | Lambda _ | Expr.List _ -> unitOfValue (evalValue scope expr)
@@ -1135,12 +1138,20 @@ let rec private statementOf (scope: Scope) (expr: Expr) : Statement =
     let ofApplied = function
         | Body body -> statementOf scope body
         | applied -> evalApplied scope applied |> ofValue (fun () -> unitChoice (unitApplied scope applied))
+    let ofExpression expr = evalValue scope expr |> ofValue (fun () -> unitOutcome scope expr)
     match expr with
     | DefineFunction(name, _, _) -> Computed(EvaluationError(sprintf "%s can only be defined at the start of a line" name))
     | Assign(name, _) -> Computed(EvaluationError(sprintf "%s can only be assigned at the start of a line" name))
     | Open _ -> Computed(EvaluationError "open can only be used at the start of a line")
     | FunctionCall(name, args) -> applyCallable scope (TableBuiltin(name, builtins.[name])) args |> ofApplied
     | Call(target, args) -> applyCall scope target args |> ofApplied
+    // A binding and a trace's plain chain are statements, so reading a variable bound to a solve,
+    // or to a trace whose final step solves, still solves.
+    | Variable(Identifier(Symbol name)) ->
+        match scope.Var name with
+        | Some bound -> statementOf scope bound
+        | None -> ofExpression expr
+    | Trace(start, _, steps) -> statementOf scope (plainChain scope start steps)
     // A trace line's item computed as a statement, such as a final step whose body solves.
     | Recorded(position, child) ->
         let failOnError = function
@@ -1188,7 +1199,7 @@ let rec private statementOf (scope: Scope) (expr: Expr) : Statement =
             | Computed equation -> Computed(solve equation)
             | NeedsUnits inUnits -> NeedsUnits(inUnits >> solve)
         | _ -> Computed(EvaluationError "Solving requires a symbolic target and an equation.")
-    | _ -> evalValue scope expr |> ofValue (fun () -> unitOutcome scope expr)
+    | _ -> ofExpression expr
 
 let evalStatement (scope: Scope) (expr: Expr) : ExpressionChoice =
     match statementOf scope expr with

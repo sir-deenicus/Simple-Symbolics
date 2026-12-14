@@ -141,6 +141,58 @@ and ListEntry =
     | Item of written: string * Expr * label: string option
     | Text of string
 
+/// The direct subexpressions of a node, including a call's target and a list's items.
+let subexpressions =
+    function
+    | Number _ | Temporal _ | CalendarMonths _ | DefineUnit _ | Variable _ | Open _ -> []
+    | UnitExpr(e, _) | ForcedUnitOutput(e, _) | ForcedCompoundUnitOutput(e, _) | Simplify(_, e)
+    | FormatFloat e | FormatToEnglish(e, _) | DefineFunction(_, _, e) | Assign(_, e)
+    | Lambda(_, e) | Recorded(_, e) | Hold e -> [ e ]
+    | Add(a, b) | Subtract(a, b) | Multiply(a, b) | Divide(a, b) | Modulo(a, b) | Power(a, b)
+    | Log(a, b) | SolveFor(_, a, b) | Differential(a, b) | Equation(a, b) | Trace(a, _, b) -> [ a; b ]
+    | FunctionCall(_, args) -> args
+    | Call(target, args) -> target :: args
+    | Expr.List entries -> entries |> List.choose (function Item(_, e, _) -> Some e | Text _ -> None)
+
+/// Rebuilds a node with f applied to each direct subexpression. A function definition's body
+/// belongs to the definition and stays as it is.
+let mapChildren (f: Expr -> Expr) expr =
+    match expr with
+    | Variable _ | Number _ | Temporal _ | CalendarMonths _ | DefineUnit _ | Open _ | DefineFunction _ -> expr
+    | UnitExpr(e, u) -> UnitExpr(f e, u)
+    | ForcedUnitOutput(e, u) -> ForcedUnitOutput(f e, u)
+    | ForcedCompoundUnitOutput(e, us) -> ForcedCompoundUnitOutput(f e, us)
+    | Add(a, b) -> Add(f a, f b)
+    | Subtract(a, b) -> Subtract(f a, f b)
+    | Multiply(a, b) -> Multiply(f a, f b)
+    | Divide(a, b) -> Divide(f a, f b)
+    | Modulo(a, b) -> Modulo(f a, f b)
+    | Power(a, b) -> Power(f a, f b)
+    | FunctionCall(name, args) -> FunctionCall(name, List.map f args)
+    | Simplify(level, body) -> Simplify(level, f body)
+    | Log(b, a) -> Log(f b, f a)
+    | FormatFloat e -> FormatFloat(f e)
+    | FormatToEnglish(e, n) -> FormatToEnglish(f e, n)
+    | Equation(l, r) -> Equation(f l, f r)
+    | SolveFor(domain, t, e) -> SolveFor(domain, f t, f e)
+    | Differential(a, b) -> Differential(f a, f b)
+    | Call(target, args) -> Call(f target, List.map f args)
+    | Assign(name, body) -> Assign(name, f body)
+    | Lambda(p, body) -> Lambda(p, f body)
+    | Expr.List entries ->
+        entries
+        |> List.map (function Item(text, e, label) -> Item(text, f e, label) | comment -> comment)
+        |> Expr.List
+    | Trace(start, startText, steps) -> Trace(f start, startText, f steps)
+    | Recorded(position, e) -> Recorded(position, f e)
+    | Hold e -> Hold(f e)
+
+/// Builtin names outside the builtin table: the evaluator implements them, and the parser
+/// reserves them, so no user function can take one of these names. Names are case-insensitive.
+let namedBuiltinNames =
+    set [ "D"; "simplify"; "hold"; "applyToLeft"; "applyToRight"; "swap"; "eqLeft"; "eqRight" ]
+    |> Set.map (fun name -> name.ToLowerInvariant())
+
 /// A built-in function: the range of argument counts it accepts, and its implementation.
 type Builtin =
     { MinArgs: int

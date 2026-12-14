@@ -82,25 +82,28 @@ let printBlock block = for line in block do printfn "  %s" line
 
 let continuationPrompt = "   ...: "
 
-/// Reads one statement through `read`, prompting with `...:` while the statement is pending.
-/// None means that the user quit.
-let rec readReplStatement prefilloutput read pending prevOutput =
+/// Reads statement number `counter` through `read`, prompting with `...:` while the statement
+/// is pending. None means that the user quit.
+let rec readReplStatement prefilloutput read counter pending prevOutput =
     let prompt, prefill =
         match pending with
-        | None -> $"In [{previousMsgs.Count}]: ", prefilloutput
+        | None -> $"In [{counter}]: ", prefilloutput
         | Some _ -> continuationPrompt, false
     let line = getInputWithHistory prompt prefill (previousMsgs.Count - 1) prevOutput
     if pending.IsNone && line.ToLower() = "q" then None
     else
         match read pending line with
-        | Complete statement -> Some statement.Joined
-        | Pending statement -> readReplStatement prefilloutput read (Some statement) prevOutput
+        | Complete statement -> Some statement
+        | Pending statement -> readReplStatement prefilloutput read counter (Some statement) prevOutput
 
 let rec generalRepl prefilloutput read parseFunc evalFunc prettyPrintFunc counter prevOutput =
-    match readReplStatement prefilloutput read None prevOutput with
+    match readReplStatement prefilloutput read counter None prevOutput with
     | None -> printfn "Exiting REPL."
-    | Some input ->
-        previousMsgs.Add(input)
+    | Some (statement: CompleteStatement) ->
+        // History recall redraws one console row, so a multi-line statement is kept on one row.
+        // Inside a list, which is the only place a statement spans lines, a line break is space.
+        previousMsgs.Add(String.concat " " statement.Lines)
+        let input = statement.Joined
         match parseFunc input with
         | Result.Ok parsedExpr ->
             let result = evalFunc parsedExpr

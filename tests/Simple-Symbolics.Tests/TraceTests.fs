@@ -147,10 +147,27 @@ let tests =
                 [ "2"; "steps with units or dates are not shown" ] "3 kg"
             expectValue env "2 |> +1 |> (e -> e * (1 kg))" "3 kg"
 
-        testCase "a failing step keeps the printed prefix and names the innermost failing item" <| fun _ ->
-            let line = run (fresh ()) "trace 3*x [+1; e -> e mod 2]"
-            Expect.equal line.Block (blockOf [ "{3*x}"; "1: ⟹ {1 + 3*x}" ]) "start and the first step"
-            Expect.equal (outcome line) (Error("trace step 2: " + modFailure)) "the second item fails"
+        // Defect: the unit evaluator's failure prints the cleared or partial scalar record, such as
+        // `1: +1` or `1: ⟹ 3`, beside the unit evaluator's error.
+        testCase "a trace failing in the unit evaluator shows no steps and fails as its plain chain" <| fun _ ->
+            let env = fresh ()
+            let line = run env "trace 2 [+1; e -> (e * 1 kg) + (1 m)]"
+            Expect.equal line.Block [ "2"; "steps with units or dates are not shown" ] "block"
+            match outcome (run env "2 |> +1 |> (e -> (e * 1 kg) + (1 m))") with
+            | Error message -> Expect.equal (outcome line) (Error("trace step 2: " + message)) "the second item fails"
+            | Ok result -> failtestf "the plain chain gave %s" result
+
+        testCase "a failing start prints the start as written and names the start" <| fun _ ->
+            let line = run (fresh ()) "trace (1 mod 0) [+1]"
+            Expect.equal line.Block [ "1 mod 0" ] "block"
+            Expect.equal (outcome line) (Error("trace start: " + modFailure)) "the start fails"
+
+        // Defect: the final step's completed body is computed as a value, not as a statement, so
+        // a body that solves fails with `invalid unit expression` where the plain pipeline solves.
+        testCase "a final step whose body solves gives the plain pipeline's solution" <| fun _ ->
+            let env = session [ "findroot(t) = solve for x in x = t" ]
+            expectValue env "2 |> findroot" "solve for x in x = 2"
+            expectTrace env "trace (2 |> findroot)" [ "2"; "1: ⟹ {solve for x in x = 2}" ] "solve for x in x = 2"
 
         testCase "a timed-out expand falls back inside its step and the step still adds one" <| fun _ ->
             let line = run (sessionWithLimit TimeSpan.Zero) "trace (x + 1)^2 [e -> expand(e) + 1]"

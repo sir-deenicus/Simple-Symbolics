@@ -607,12 +607,8 @@ let builtins =
               "factor", { MinArgs = 1; MaxArgs = 2; Apply = factorBuiltin } ],
         StringComparer.OrdinalIgnoreCase)
 
-/// Builtin names outside the builtin table. No user function can take one of these names.
-let private reservedBuiltins =
-    set [ "d"; "simplify"; "hold"; "applytoleft"; "applytoright"; "swap"; "eqleft"; "eqright" ]
-
 let isBuiltin (name: string) =
-    builtins.ContainsKey name || reservedBuiltins.Contains(name.ToLowerInvariant())
+    builtins.ContainsKey name || namedBuiltinNames.Contains(name.ToLowerInvariant())
 
 let validateBuiltinArity name n =
     let b = builtins[name]
@@ -973,19 +969,6 @@ do
             | Some (EngMod n) -> FormatToEnglish(e, n))
  
 let private lineParser = ws >>. statement .>> ws .>> eof
-
-/// The direct subexpressions of a node, including a call's target and a list's items.
-let subexpressions =
-    function
-    | Number _ | Temporal _ | CalendarMonths _ | DefineUnit _ | Variable _ | Open _ -> []
-    | UnitExpr(e, _) | ForcedUnitOutput(e, _) | ForcedCompoundUnitOutput(e, _) | Simplify(_, e)
-    | FormatFloat e | FormatToEnglish(e, _) | DefineFunction(_, _, e) | Assign(_, e)
-    | Lambda(_, e) | Recorded(_, e) | Hold e -> [ e ]
-    | Add(a, b) | Subtract(a, b) | Multiply(a, b) | Divide(a, b) | Modulo(a, b) | Power(a, b)
-    | Log(a, b) | SolveFor(_, a, b) | Differential(a, b) | Equation(a, b) | Trace(a, _, b) -> [ a; b ]
-    | FunctionCall(_, args) -> args
-    | Call(target, args) -> target :: args
-    | Expr.List entries -> entries |> List.choose (function Item(_, e, _) -> Some e | Text _ -> None)
 
 let rec private containsTrace expr =
     match expr with

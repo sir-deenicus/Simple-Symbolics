@@ -258,7 +258,6 @@ Products are written `2*x`. The calculator reads `2x` as 2 of a custom unit name
   - generalRepl (Program.fs:81) reads one line through getInputWithHistory (Program.fs:19) and parses that line at once. The calculator REPL instead feeds each line to the statement reader, prompts with `...:` while the statement is pending, and parses each complete statement. generalRepl also serves the dice REPL, which keeps one statement per line.
   - runFile (Program.fs:127) folds over IO.File.ReadLines (Program.fs:130) and passes each non-blank line to evaluateFileLine (Program.fs:119). The fold instead feeds each line, with its number, to the statement reader and evaluates each complete statement under its first line number. After the last line, a pending statement gives the end-of-input error and counts as a failed line.
   - The REPL (Program.fs:102-107) and evaluateFileLine (Program.fs:119-125) call parseStatement and evalLine in place of parse and evalLiveWithNotes, for the error position and the block. The REPL and the file runner print the block, then the `Out` line or the error, then the notes.
-- mathlang-parsers/calc.fsx, the script copy that functions-design.md:125 asks to keep in step, is not changed.
 - This design builds on the time-limit change (docs/time-limit-design.md), which is on master at 7e2f19a. That change added the per-evaluation context, `scope.Bounded`, the `simplifyIn` and `applyBuiltinIn` wrappers and evalLiveWithNotes.
 
 ## Cost
@@ -281,7 +280,7 @@ mathlang-parsers/functions-design.md records decisions that this design replaces
 - "Planned: placeholders" proposed `round(_, 2)`. The lambda `e -> round(e, 2)` covers the same use without a marker.
 The planned rule "a name is treated as a function only when it's called" stays, extended to the positions of commitment 5. The planned call whose target can be any expression, the lambda syntax and parameter renaming are adopted.
 
-docs/commits/2026-11/2026-11-16-calculator-and-symbolic-workflows.md records the calculator's `D(expression, variable)`. This design reverses that order to the library's `Differentiation.D dx e`. This design also replaces the calculator's treatment of a bound differentiation variable. The evaluator no longer hides the binding inside the derivative, and a bound variable is an error that names `open`. The D checks in mathlang-parsers/calc.fsx (calc.fsx:1646-1651) keep the old order, because calc.fsx is not changed.
+docs/commits/2026-11/2026-11-16-calculator-and-symbolic-workflows.md records the calculator's `D(expression, variable)`. This design reverses that order to the library's `Differentiation.D dx e`. This design also replaces the calculator's treatment of a bound differentiation variable. The evaluator no longer hides the binding inside the derivative, and a bound variable is an error that names `open`.
 
 ## Limits
 

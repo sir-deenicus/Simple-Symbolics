@@ -113,6 +113,13 @@ let tests =
 
         testCase "named targets and volume use their canonical labels" <| fun _ ->
             let env = Env.Create()
-            for input, expected in ["1 kWh : kWh", "1 kWh (Energy)"; "1 kcal : kcal", "1 kcal (Energy)"; "1 flops : flops", "1 flops (ComputationRate)"; "1 L : L", "1 L (Volume)"; "60 s : minute", "1 minute (Time)"; "1 min : s", "60 s (Time)"; "1 V : V", "1 V (Voltage)"; "1 V : mV", "1000 mV (Voltage)"; "1 V * 1 coulomb : J", "1 J (Energy)"; "1 kWh : kW*hr", "1 kW*hr (Energy)"; "7.5 m/s : km/hr", "27 km/hr"; "5 W : W", "5 W (Power)"; "2 km : kilometer", "2 km (Length)"; "3000 g : kilogram", "3 kg (Mass)"; "2 gigabytes : megabytes", "2000 megabytes (Information)"; "5 gigawatts : megawatt", "5000 megawatt (Power)"; "2 gigabytes/s : megabytes/s", "2000 megabytes/s"; "1 m : ft", "3.281 ft (Length)"] do
+            for input, expected in
+                ["1 kWh : kWh", "1 kWh (Energy)"; "1 kcal : kcal", "1 kcal (Energy)"; "1 flops : flops", "1 flops (ComputationRate)"
+                 "1 L : L", "1 L (Volume)"; "60 s : minute", "1 minute (Time)"; "1 min : s", "60 s (Time)"
+                 "1 V : V", "1 V (Voltage)"; "1 V : mV", "1000 mV (Voltage)"; "1 V * 1 coulomb : J", "1 J (Energy)"
+                 "1 kWh : kW*hr", "1 kW*hr (Energy)"; "7.5 m/s : km/hr", "27 km/hr"; "5 W : W", "5 W (Power)"
+                 "2 km : kilometer", "2 km (Length)"; "3000 g : kilogram", "3 kg (Mass)"
+                 "2 gigabytes : megabytes", "2000 megabytes (Information)"; "5 gigawatts : megawatt", "5000 megawatt (Power)"
+                 "2 gigabytes/s : megabytes/s", "2000 megabytes/s"; "1 m : ft", "3.281 ft (Length)"] do
                 Expect.equal ((run env input).PrettyPrint()) expected input
     ]

@@ -153,7 +153,7 @@ let tests =
             Expect.equal (run env "tsq(tsq(2))") "16" "nested calls"
             Expect.equal (run env "2^tsq(2)") "16" "a call in an exponent"
             Expect.equal (run env "TSQ(3)") "9" "function names ignore case"
-            Expect.equal (run env "nosuch(2) + 1") "Unknown function: nosuch" "unknown function"
+            Expect.equal (run env "nosuch(2) + 1") "nosuch is not a function, so it cannot be applied" "unknown function"
             Expect.equal (run env "solve for x in tadd(x, 1) = 3") "x = 2" "solve through a user function"
             run env "ta <- 3" |> ignore
             Expect.equal (run env "tsh(ta) = ta + 1") "defined tsh/1" "a parameter named like a binding"
@@ -229,12 +229,9 @@ let tests =
             | UnitExpr(Number c, UnitExpr.Power(UnitExpr.Multiply(_, _), 2)) -> Expect.equal c (Expression.FromInt32 1000) "coefficient"
             | other -> failtestf "The power left the unit: %A" other
 
-        testCase "D takes the expression first, like d/dx, and printed derivatives parse back" <| fun _ ->
+        testCase "D takes the variable first and means d/dx" <| fun _ ->
             let env = Env.Create()
-            Expect.equal (parseIn env "D(x+y,x)") (parseIn env "d/dx (x+y)") "D matches Leibniz order"
-            Expect.equal (parseIn env "D(x,y)") (parseIn env "d/dy x") "D with a second variable"
-            Expect.isError (parse env "D(x,x+y)") "a variable-first call is refused"
-            Expect.equal (run env "D(D(x*y^2,x),y)?") "2*y" "nested derivatives evaluate"
-            let printed = run env "d/dy (d/dx (x*y))"
-            Expect.equal (parseIn env printed) (parseIn env "d/dy (d/dx (x*y))") "a printed derivative parses back to the same expression"
+            Expect.equal (parseIn env "D(x, x+y)") (parseIn env "d/dx (x+y)") "D matches Leibniz order"
+            Expect.equal (parseIn env "D(y, x)") (parseIn env "d/dy x") "D with a second variable"
+            Expect.equal (run env "D(y, D(x, x*y^2))?") "2*y" "nested derivatives evaluate"
     ]

@@ -21,27 +21,35 @@ let rec getInputWithHistory (prompt: string) prefillmsg pos (prevMsg:string) =
     let mutable currentInput = if prefillmsg then prevMsg else ""
     let mutable cursorIndex = currentInput.Length
     let promptLen = prompt.Length
-    
+    // First input index shown after the prompt; the row shows a window of the input.
+    let mutable viewStart = 0
+
+    // Draws the prompt and the window of the input that fits in the buffer row,
+    // leaving the last column unwritten, and places the cursor inside the window.
     let writeInput() =
+        let avail = max 1 (Console.BufferWidth - 1 - promptLen)
+        // Show as much text as fits when the input end is in view, then scroll to the cursor.
+        viewStart <- min viewStart (max 0 (currentInput.Length + 1 - avail))
+        if cursorIndex < viewStart then viewStart <- cursorIndex
+        elif cursorIndex >= viewStart + avail then viewStart <- cursorIndex - avail + 1
+        let visible = currentInput.Substring(viewStart, min avail (currentInput.Length - viewStart))
         Console.SetCursorPosition(0, Console.CursorTop)
-        Console.Write(new string(' ', Console.WindowWidth - 1))
-        Console.SetCursorPosition(0, Console.CursorTop)
-        Console.Write(prompt + currentInput)
-        Console.SetCursorPosition(cursorIndex + promptLen, Console.CursorTop)
+        Console.Write(prompt + visible.PadRight avail)
+        Console.SetCursorPosition(promptLen + cursorIndex - viewStart, Console.CursorTop)
 
     writeInput()
     let mutable key = Console.ReadKey(true)
-    
+
     while key.Key <> ConsoleKey.Enter do
         match key.Key with
         | ConsoleKey.LeftArrow ->
             if cursorIndex > 0 then
                 cursorIndex <- cursorIndex - 1
-                Console.SetCursorPosition(cursorIndex + promptLen, Console.CursorTop)
+                writeInput()
         | ConsoleKey.RightArrow ->
             if cursorIndex < currentInput.Length then
                 cursorIndex <- cursorIndex + 1
-                Console.SetCursorPosition(cursorIndex + promptLen, Console.CursorTop)
+                writeInput()
         | ConsoleKey.UpArrow ->
             if currentPos > 0 then
                 currentPos <- currentPos - 1
@@ -61,10 +69,10 @@ let rec getInputWithHistory (prompt: string) prefillmsg pos (prevMsg:string) =
                 writeInput()
         | ConsoleKey.Home ->
             cursorIndex <- 0
-            Console.SetCursorPosition(promptLen, Console.CursorTop)
+            writeInput()
         | ConsoleKey.End ->
             cursorIndex <- currentInput.Length
-            Console.SetCursorPosition(cursorIndex + promptLen, Console.CursorTop)      
+            writeInput()
         | _ ->
             if not (Char.IsControl(key.KeyChar)) then
                 currentInput <- currentInput.Insert(cursorIndex, key.KeyChar.ToString())

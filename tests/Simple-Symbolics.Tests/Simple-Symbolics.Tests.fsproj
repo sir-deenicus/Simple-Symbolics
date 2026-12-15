@@ -27,6 +27,7 @@
     <Compile Include="QuarticTests.fs" />
     <Compile Include="DifferentiationTests.fs" />
     <Compile Include="TraceTests.fs" />
+    <Compile Include="ListFunctionTests.fs" />
     <Compile Include="CalculatorBehaviourTests.fs" />
     <Compile Include="CustomUnitCommandTests.fs" />
     <Compile Include="Program.fs" />

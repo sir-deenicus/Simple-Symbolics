@@ -35,7 +35,7 @@ User functions are stored by name and looked up when called. Redefining `f` ther
 
 Ordinary built-ins are the rows of the `builtins` table in Parser.fs: name → `{ MinArgs; MaxArgs; Apply }`. Names are case-insensitive. Adding an ordinary built-in means adding a row; the parser doesn't change. `D`, `simplify` and `hold` have dedicated syntax and typed expression cases. Their names are also reserved against function redefinition. `D(x, expression)` takes the differentiation variable first, the order of the library's `Differentiation.D dx e`, and an assigned x is an error until `open x` removes the assignment.
 
-The table also lists `sum` and `integrate`. Their names are reserved, and Eval.fs implements them outside the `builtins` table, as it implements `compose`.
+The table also lists `sum`, `integrate`, `map` and `fold`. Their names are reserved, and Eval.fs implements them outside the `builtins` table, as it implements `compose`.
 
 | Name | Arguments | Notes |
 |---|---|---|
@@ -46,6 +46,8 @@ The table also lists `sum` and `integrate`. Their names are reserved, and Eval.f
 | `factor` | 1–2 | see below |
 | `sum` | 3 | `sum(lo, hi, f)`; see below |
 | `integrate` | 2 or 3 | `integrate(x, expression)` or `integrate(a, b, f)`; see below |
+| `map` | 2 | `map(f, xs)` |
+| `fold` | 3 | `fold(f, initial, xs)` |
 
 `sum` and `integrate` read the function operand through the formula conversion that D and simplify use, and a function operand is any unary function: a lambda, a named one-parameter function or a partial with one argument left. The function's parameter is the bound variable, so `sum(1, 10, k -> k^2)` is 385 and `integrate(0, 1, x -> x^2)` is 1/3. The bounds come first and read the outer scope, so `square |> sum(1, 3)` is 14. A call to `integrate` with two arguments is the indefinite integral `integrate(x, expression)`, which takes the variable first and works as `D(x, expression)` does: an assigned x is an error, an equation has each side integrated, and a function gives a function.
 
@@ -53,7 +55,7 @@ The table also lists `sum` and `integrate`. Their names are reserved, and Eval.f
 
 `factor(n)` on an integer gives its prime factorization, as long as n is within int32 range; larger integers come back unchanged. `factor(p)` with one variable splits off a linear factor for each rational root (`Solving.Polynomial.factor`) and keeps the rest of the polynomial whole: `factor(2*x^2 - 2)` is `2*(x - 1)*(x + 1)`, and `x^2 + 1` stays as it is. `factor(p)` with several variables only pulls out the factor common to every term after expansion: `factor(x^2*y + x*y^2)` is `x*y*(x + y)`. When no factor is common to every term, `factor(p)` is an error that suggests `factor(p, x)`, which treats p as a polynomial in x.
 
-A call with the wrong number of arguments is an error, for example "gcd expects at least 2 arguments, got 1".
+A call with more arguments than the function accepts is an error. A call below the required count gives a partial.
 
 ### Simplification modes
 
@@ -78,9 +80,9 @@ The mode is a case-insensitive, complete keyword in the second argument position
 
 ## Partial calls
 
-A call with fewer arguments than its function requires is a partial. The partial keeps the supplied arguments in order and waits for the remaining ones, so `gcd(12)` waits for one more integer and `18 |> gcd(12)` is `gcd(12, 18)`. The required count of a table built-in is its MinArgs, and the required count of a user function is its parameter count. A call that supplies the required count is complete, even when it leaves out optional arguments, such as `round(3)`. docs/calculator-trace-design.md describes partial calls together with lambdas, the `|>` pipe, lists and trace.
+A call with fewer arguments than its function requires is a partial. The partial keeps the supplied arguments in order and waits for the remaining ones. Pass the remaining arguments together or one at a time. After `step(k, a, b) = a + k*b` and `twice <- step(2)`, both `twice(1, 3)` and `3 |> (1 |> twice)` give 7. The partial `gcd(12)` waits for one more integer and `18 |> gcd(12)` is `gcd(12, 18)`. The required count of a table built-in is its MinArgs, and the required count of a user function is its parameter count. A call that supplies the required count is complete, even when it leaves out optional arguments, such as `round(3)`. docs/calculator-trace-design.md describes partial calls together with lambdas, the `|>` pipe, lists and trace.
 
-- A forgotten argument prints `a function of one argument; pipe a value into it with |>`, not a number.
+- A function value reports its argument count. A unary function prints `a function of one argument; pipe a value into it with |>`.
 - Arguments are fixed from the left, as in F#. `D`, `applyToLeft` and `applyToRight` take the library's order, so a partial such as `D(x)` fixes the setting and the pipe supplies the data. `round`, `factor` and `simplify` keep the value first, so a step that sets their option is a lambda, such as `e -> round(e, 2)`.
 - `gcd` and `lcm` require two arguments, their MinArgs.
 
@@ -106,28 +108,25 @@ This needs:
 
 Naming a placeholder call, as in `g = f(2, _)`, needs an assignment operator, because `a = b` is an equation.
 
-Until something takes a function as an argument, placeholders can't do anything a definition can't. They should arrive with the first higher-order built-in.
+A separate task covers placeholder syntax.
 
-## Planned: higher-order functions
+## Lambdas and list operations
 
-One-parameter lambdas, the `|>` pipe, calls whose target is any expression, item 1 and item 4 are implemented, and docs/calculator-trace-design.md describes them. Partial calls replace item 3. A list is written with `;`, such as `[-3; +3]`, and serves only trace.
+A lambda is `x -> expression` or a parenthesized group of distinct parameters such as `(a, b) -> a-b`. A group takes its arguments in one call. After `combine <- (a, b) -> a-b`, `combine(10, 3)` and `3 |> combine(10)` both give 7. An explicitly nested lambda, such as `a -> b -> a-b`, takes one argument and returns another function. Substitution replaces the group's parameters together and renames a binder when a replacement would capture a free name.
 
-A sum and a definite integral bind their variable through a function operand, whose parameter is the bound variable. D and the indefinite integral name the variable first:
+`map(f, xs)` requires a function callable with one argument and returns a list in source order. It preserves each entry's label and copies comments without calling the function. `fold(f, initial, xs)` requires a function callable with two arguments. Each call receives the current accumulator first and the entry second. The initial value is evaluated once, and each callback result supplies the next accumulator. Comments and labels contribute no fold data. For example, `fold((a, b) -> a-b, 10, [3; 2])` gives 5. An empty list maps to an empty list and folds to the initial value.
+
+The list comes last and a pipe can supply it. This calculation gives 14.
 
 ```
-sum(1, 10, k -> k^2)
-integrate(0, 1, x -> x^2)
-D(x, x*sin(x))
-integrate(x, x^2)
+[1; 2; 3] |> map(x -> x^2) |> fold((a, b) -> a+b, 0)
 ```
 
-The result stays an ordinary expression. Function values are needed only to apply a function to many values: `map` and `fold` over lists (`[1, 2, 3]` would be the list syntax consistent with the comma rule), and user functions that take a function parameter.
+A complete call resolves the callback once and checks its count before evaluating the list or seed. A partial call waits until the remaining arguments arrive. For example, `map(gcd, [])` fails the count check and `map(gcd(12), [8; 9])` gives `[4; 3]`. The callback position uses ordinary call-target lookup. When the argument parser reads a bare name as a unit, use a lambda such as `map(t -> g(t), xs)` to call a function named g.
 
-1. **A name is treated as a function only when it's called.** Everywhere else it is a symbol. `twice(g, x) = g(g(x))` then works with nothing new: `twice(sqrt, 16)` substitutes g := sqrt, and the body `sqrt(sqrt(16))` looks up `sqrt` when it runs. `map(cos, xs)` works the same way, because `map` calls its first argument.
-2. **Lambdas** for inline functions: `x -> x^2 + 1`, `(a, b) -> a*b`. Placeholders are shorthand for lambdas. The subtraction parser must reject `-` followed by `>`, so that `->` isn't read as minus.
-3. **Still no automatic currying.** Every function value records its argument count: a user function or lambda from its parameters, a placeholder call from its placeholders, a built-in from MinArgs/MaxArgs. A higher-order built-in can then check the function it was given before starting; `fold` rejects a one-argument function immediately instead of failing partway through a list.
-4. **`substitute` must rename lambda parameters.** With `adder(n) = x -> x + n`, `adder(2)` is `x -> x + 2`, but `adder(x)` would substitute n := x and give `x -> x + x`. When `substitute` reaches a lambda, it should rename the lambda's parameters to fresh `_n` names before substituting into the body.
-5. **Calculus built-ins can accept either form.** Given a function value, `diff(f)` applies f to a fresh symbol, differentiates, and wraps the result back into a function: `diff(x -> x^3)` is `x -> 3*x^2`. `diff(expr, x)` keeps working on expressions, and the symbolic library underneath only ever sees expressions.
+The callback receives each source entry as syntax. For example, `map(x -> 7, [1 mod 0])` gives `[7]` because the callback ignores its argument. A failing entry stops the operation and reports its one-based position, counting comments, with the original error. The seed and callback results can be scalars, equations, functions, formulas or lists. A seed or result that needs unit or date evaluation gives an operation error. A terminal statement such as solve cannot supply a value.
+
+A source list prints as written. A mapped list prints its computed entries with their labels and comments. A trace can apply functions produced by map. A computed number in a mapped list remains a value, so the trace's additive shorthand applies only to numbers written as steps. An assignment containing map or fold remains live and recomputes after a binding it reads changes.
 
 ## One copy
 

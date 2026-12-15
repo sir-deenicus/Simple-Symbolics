@@ -834,7 +834,8 @@ let term =
 let stepParameter = "_1"
 
 let private overStepParameter op operand =
-    Lambda({ SymbolName = stepParameter; SourceName = None }, op (Variable(Expression.Symbol stepParameter), operand))
+    let parameter = { SymbolName = stepParameter; SourceName = None }
+    Lambda((parameter, []), op (Variable(Expression.Symbol stepParameter), operand))
 
 /// `*2`, `/2` and `^2`: an operator whose left operand is missing. The operand is what the
 /// operator takes on its right in ordinary arithmetic.
@@ -923,10 +924,24 @@ do
     // A pipeline as a lambda, or as a chain folded into calls. The parser is set below.
     let pipeline, pipelineRef = createParserForwardedToRef<Expr, ParseState> ()
 
-    // `name -> body`. The body extends as far right as an expression can.
+    let parameterList =
+        between (str_ws "(") (str_ws ")") (sepBy1 (identifierString .>> ws) (str_ws ","))
+
+    // A lambda has one bare parameter or a parenthesized group. The arrow commits the header.
     let lambda =
-        pipe2 (attempt (identifierString .>> ws .>> pstring "->" .>> ws)) pipeline (fun parameter body ->
-            Lambda({ SymbolName = parameter; SourceName = Some parameter }, body))
+        let single = identifierString .>> ws |>> fun name -> name, []
+        let grouped =
+            parameterList >>= function
+            | first :: (_ :: _ as rest) -> preturn (first, rest)
+            | _ -> fail "a grouped lambda needs at least two parameters"
+        let header = attempt ((single <|> grouped) .>> str_ws "->")
+        header >>= fun (first, rest) ->
+            let names = first :: rest
+            if Set.count (Set.ofList names) <> List.length names then
+                fail "lambda parameters must be distinct"
+            else
+                let parameter name = { SymbolName = name; SourceName = Some name }
+                pipeline |>> fun body -> Lambda((parameter first, List.map parameter rest), body)
 
     let rightSide =
         choice
@@ -987,8 +1002,7 @@ do
     let functionDefParser : Parser<Expr, ParseState> =
         let name =
             identifierString >>= fun n -> if isBuiltin n then fail "built-in function name" else preturn n
-        let parameters = between (str_ws "(") (str_ws ")") (sepBy1 (identifierString .>> ws) (str_ws ","))
-        let header = attempt ((name .>> ws) .>>. parameters .>> str_ws "=")
+        let header = attempt ((name .>> ws) .>>. parameterList .>> str_ws "=")
         pipe2 header pipeline (fun (name, ps) body ->
             DefineFunction(name, ps, body))
 

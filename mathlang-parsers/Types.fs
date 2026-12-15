@@ -101,6 +101,13 @@ type LambdaParameter =
     { SymbolName: string
       SourceName: string option }
 
+/// A symbolic function's parameter, body and written parameter name, when it has one.
+type SymbolicFormula =
+    internal
+        { ParameterName: string
+          Body: Expression
+          SourceParameter: string option }
+
 type Expr = 
     | Number of Expression
     | Temporal of TemporalLiteral
@@ -129,14 +136,16 @@ type Expr =
     /// any expression whose value is a function, such as the inner call of a pipe.
     | Call of target: Expr * args: Expr list
     | Assign of string * Expr
-    /// `name -> body`, a function of one parameter.
-    | Lambda of parameter: LambdaParameter * body: Expr
+    /// `name -> body` or `(first, second) -> body`, a function with at least one parameter.
+    | Lambda of parameters: (LambdaParameter * LambdaParameter list) * body: Expr
     /// `[a; b, "label"; "comment"]`, kept as written until a consumer reads an entry.
     | List of ListEntry list
     /// `trace start list`. The steps give a list: a List node or a name bound to one.
     | Trace of start: Expr * startText: string * steps: Expr
     /// An item of a trace line's chain, wrapped by the evaluator. The parser never builds it.
     | Recorded of position: int * Expr
+    /// A computed value passed to an ordinary call without evaluating its source again.
+    | Evaluated of Value
     | Hold of Expr
     /// `open x` removes the assignment of x.
     | Open of string
@@ -154,10 +163,18 @@ and ListEntry =
     | Item of written: string * Expr * label: string option
     | Text of string
 
+/// What the scalar evaluator computes. A list can hold written entries and computed values.
+and Value =
+    | Scalar of Expression
+    | Eqn of Equations.Equation
+    | Fn of parameters: (LambdaParameter * LambdaParameter list) * body: Expr
+    | Formula of SymbolicFormula
+    | Listed of ListEntry list
+
 /// The direct subexpressions of a node, including a call's target and a list's items.
 let subexpressions =
     function
-    | Number _ | Temporal _ | CalendarMonths _ | DefineUnit _ | Variable _ | Open _ | UnitCommand _ -> []
+    | Number _ | Temporal _ | CalendarMonths _ | DefineUnit _ | Variable _ | Open _ | UnitCommand _ | Evaluated _ -> []
     | UnitExpr(e, _) | ForcedUnitOutput(e, _) | ForcedCompoundUnitOutput(e, _) | Simplify(_, e)
     | FormatFloat e | FormatToEnglish(e, _) | DefineFunction(_, _, e) | Assign(_, e)
     | Lambda(_, e) | Recorded(_, e) | Hold e -> [ e ]
@@ -172,7 +189,7 @@ let subexpressions =
 let mapChildren (f: Expr -> Expr) expr =
     match expr with
     | Variable _ | Number _ | Temporal _ | CalendarMonths _ | DefineUnit _ | Open _ | UnitCommand _
-    | DefineFunction _ -> expr
+    | DefineFunction _ | Evaluated _ -> expr
     | UnitExpr(e, u) -> UnitExpr(f e, u)
     | ForcedUnitOutput(e, u) -> ForcedUnitOutput(f e, u)
     | ForcedCompoundUnitOutput(e, us) -> ForcedCompoundUnitOutput(f e, us)
@@ -204,7 +221,7 @@ let mapChildren (f: Expr -> Expr) expr =
 /// Builtin names outside the builtin table: the evaluator implements them, and the parser
 /// reserves them, so no user function can take one of these names. Names are case-insensitive.
 let namedBuiltinNames =
-    set [ "D"; "simplify"; "compose"; "sum"; "integrate"; "hold"; "applyToLeft"; "applyToRight"; "swap"; "eqLeft"; "eqRight" ]
+    set [ "D"; "simplify"; "compose"; "sum"; "integrate"; "map"; "fold"; "hold"; "applyToLeft"; "applyToRight"; "swap"; "eqLeft"; "eqRight" ]
     |> Set.map (fun name -> name.ToLowerInvariant())
 
 /// A built-in function: the range of argument counts it accepts, and its implementation.

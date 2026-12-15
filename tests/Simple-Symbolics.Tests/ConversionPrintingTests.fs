@@ -5,6 +5,7 @@ open FsCheck.FSharp
 open MathNet.Symbolics
 open MathNet.Symbolics.Core
 open SimpleSymbolics.MathLang.Types
+open SimpleSymbolics.MathLang.Parser
 open SimpleSymbolics.MathLang.Eval
 
 [<Tests>]
@@ -28,4 +29,17 @@ let tests =
             let source = Expr.UnitExpr(Expr.Number 2Q, metre)
             let result = eval (Env.Create()) (Expr.ForcedUnitOutput(source, metre))
             Expect.equal (result.PrettyPrint()) "2 m (Length)" "The kind suffix contains no option text"
+
+        // Two different mismatches used to print the same text. Each row names the kind of both sides
+        // when it is known, and a custom unit stands alone.
+        testCase "a failed conversion names the kind of each side" <| fun _ ->
+            let env = Env.Create()
+            for input, expected in
+                [ "1 m : kg", "Cannot convert m (length) to kg (mass)"
+                  "5 kg : bits", "Cannot convert kg (mass) to bits (information)"
+                  "1 m/s : kg*m", "Cannot convert m/s (velocity) to kg*m"
+                  "3 widgets : m", "Cannot convert widgets to m (length)"
+                  "2 m^2 : m", "Cannot convert m^2 to m (length)"
+                  "1 usd : kg", "Cannot convert usd to kg (mass)" ] do
+                Expect.equal ((parseIn env input |> eval env).PrettyPrint()) expected input
     ]

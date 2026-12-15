@@ -155,11 +155,19 @@ let private unitLiteralValue (unit: UnitExpr) =
     if Units.UnitDisplayBasis.isUsableScale basis.Scale then Units.Units.FromBasis basis
     else failwith "unit literal: the unit must have a nonzero finite numeric scale"
 
+/// A unit's label with its kind in brackets, such as "m (length)". A dimension the registered
+/// units do not name, such as a custom unit, leaves the label alone.
+let private describeUnit (label: string) (unit: Units.Units) =
+    match Units.trylookupUnit unit.Unit with
+    | "" -> label
+    | kind -> $"{label} ({kind.ToLowerInvariant()})"
+
 /// The count of target units in source. The target keeps its parsed form, so that an error names it as written.
 let conversionCount (targetExpr: UnitExpr, target: Units.Units) (source: Units.Units) =
     match Units.toUnitQuantity target source with
     | Some count -> count
-    | None -> failwithf "Cannot convert %s to %s" source.UnitLabel (unitLabel targetExpr)
+    | None ->
+        failwithf "Cannot convert %s to %s" (describeUnit source.UnitLabel source) (describeUnit (unitLabel targetExpr) target)
 
 /// Applies the internal exchange cost once before an explicit currency conversion.
 let private applyCurrencyFriction (targets: Units.Units list) (source: Units.Units) =

@@ -157,4 +157,35 @@ let tests =
             let dimensionlessPower = Units.replace [ t, Units.Units(2Q, 1Q) ] (t ** n)
             Expect.equal (dimensionlessPower.Quantity, dimensionlessPower.Unit) (2Q ** n, 1Q) "symbolic exponent on dimensionless base succeeds"
         }
+
+        test "Units.replace evaluates min and max over matching quantities and rejects mismatched units" {
+            let x = Expression.Symbol "x"
+            let y = Expression.Symbol "y"
+            let a = Expression.Symbol "a"
+
+            let minDimless = Units.replace [ x, Units.Units(5Q, 1Q); y, Units.Units(3Q, 1Q) ] (FunctionN(Min, [ x; y ]))
+            Expect.equal (minDimless.Quantity, minDimless.Unit) (3Q, 1Q) "min of dimensionless values"
+            let maxDimless = Units.replace [ x, Units.Units(5Q, 1Q); y, Units.Units(3Q, 1Q) ] (FunctionN(Max, [ x; y ]))
+            Expect.equal (maxDimless.Quantity, maxDimless.Unit) (5Q, 1Q) "max of dimensionless values"
+
+            let threeM = 3 * Units.meter
+            let minMeters = Units.replace [ x, 5 * Units.meter; y, threeM ] (FunctionN(Min, [ x; y ]))
+            Expect.equal (minMeters.Quantity, minMeters.Unit, minMeters.DisplayBasis) (3Q, Units.meter.Unit, threeM.DisplayBasis) "min(5 m, 3 m) = 3 m"
+
+            let oneKm = 1 * Units.km
+            let fiveHundredM = 500 * Units.meter
+            let minMixedScale = Units.replace [ x, oneKm; y, fiveHundredM ] (FunctionN(Min, [ x; y ]))
+            Expect.equal (minMixedScale.Quantity, minMixedScale.Unit, minMixedScale.DisplayBasis) (500Q, Units.meter.Unit, fiveHundredM.DisplayBasis) "min(1 km, 500 m) = 500 m"
+            let maxMixedScale = Units.replace [ x, oneKm; y, fiveHundredM ] (FunctionN(Max, [ x; y ]))
+            Expect.equal (maxMixedScale.Quantity, maxMixedScale.Unit, maxMixedScale.DisplayBasis) (1000Q, Units.meter.Unit, oneKm.DisplayBasis) "max(1 km, 500 m) = 1 km"
+
+            Expect.throws (fun () -> Units.replace [ x, Units.Units(5Q, 1Q); y, threeM ] (FunctionN(Min, [ x; y ])) |> ignore) "mixing dimensionless and unit-bearing min fails"
+            Expect.throws (fun () -> Units.replace [ x, 5 * Units.meter; y, 3 * Units.sec ] (FunctionN(Max, [ x; y ])) |> ignore) "mixing incompatible dimensions in max fails"
+
+            let nonReal = Units.replace [ x, Units.Units(Constant Constant.I, 1Q) ] (FunctionN(Min, [ x; 3Q ]))
+            Expect.equal (nonReal.Quantity, nonReal.Unit) (FunctionN(Min, [ Constant Constant.I; 3Q ]), 1Q) "non-real argument stays unevaluated"
+
+            let symbolic = Units.replace [ y, a * Units.meter; x, threeM ] (FunctionN(Min, [ y; x ]))
+            Expect.equal (symbolic.Quantity, symbolic.Unit) (FunctionN(Min, [ a; 3Q ]), Units.meter.Unit) "symbolic same-unit arguments stay unevaluated with shared unit"
+        }
     ]

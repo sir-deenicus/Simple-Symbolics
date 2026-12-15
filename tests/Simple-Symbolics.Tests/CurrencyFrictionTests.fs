@@ -73,4 +73,17 @@ let tests =
             let target = UnitExpr.Divide(scaled 2N, second)
             Expect.isTrue (convert (quantity 100N source) target |> evaluate |> exact 50N)
                 "a rate is converted without the pure-currency fee"
+
+        testCase "a direct currency display prints two decimals below a million and words from a million up" <| fun _ ->
+            let env = Env.Create()
+            let rows =
+                [ "1.5 usd", "$1.50 (Currency)"
+                  "-3 usd", "-$3.00 (Currency)"
+                  "1.5 usd : usd", "$1.50"
+                  "0.004 usd", "$0.00 (Currency)"
+                  "1234.5 usd", "$1,234.50 (Currency)"
+                  "1500000 usd", "$1.5 million (Currency)"
+                  "12 usd", "$12.00 (Currency)" ]
+            for source, expected in rows do
+                Expect.equal ((parseIn env source |> eval env).PrettyPrint()) expected source
     ]

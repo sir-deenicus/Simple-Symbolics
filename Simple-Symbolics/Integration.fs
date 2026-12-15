@@ -31,6 +31,11 @@ let intFuncStraight =
     | Function(Exp, x) -> Function(Exp, x)
     | _ -> failwith "function unmet"
 
+/// The functions that intFuncStraight integrates.
+let private integratesStraight = function
+    | Cos | Sin | Tan | Ln | Log | Exp -> true
+    | _ -> false
+
 let extractLinearComponentTest x ex =
     let e' = Polynomial.collectTerms x ex
     let l = Algebraic.summands e'
@@ -107,18 +112,18 @@ let integrateSimplePartial x f =
         | Power(Sum _ as e, n) when isLinearIn x e && n <> -1Q ->
             let t, e' = extractLinearComponent x e
             Succeeded(integratePolynomExpr t n e')
+        // Expansion leaves the power unchanged for a symbolic exponent or beyond its size cap,
+        // and integrating that power again would not terminate.
         | Power(e, n) as poly when Polynomial.isPolynomial x e && n <> -1Q ->
-            Succeeded(poly
-                     |> Algebraic.expand
-                     |> Algebraic.summands
-                     |> List.map (iter >> justSuccess)
-                     |> Sum)
+            match Algebraic.expand poly with
+            | expanded when expanded = poly -> Deferred(poly, false)
+            | expanded -> iter expanded
         | Function(f, (Identifier(Symbol _) as y)) when x <> y ->
             Succeeded(x * Function(f, y))
         | Function(f, (Number _ as n)) -> Succeeded(x * Function(f, n))
-        | Function(_, (Identifier(Symbol _))) as f ->
+        | Function(fn, (Identifier(Symbol _))) as f when integratesStraight fn ->
             Succeeded(intFuncStraight f)
-        | Function(_, ex) as f when isLinearIn x ex ->
+        | Function(fn, ex) as f when integratesStraight fn && isLinearIn x ex ->
             Succeeded((intFuncStraight f) / fst (extractLinearComponent x ex))
         | Sum l ->
             let calculated, deferred =
@@ -191,13 +196,53 @@ let evalIntegralC_vname varname =
 
 let evalIntegralC = evalIntegralC_vname None
 
+/// The integrand is continuous for every real x: it is built from x and constants free of x
+/// with sums, products, powers with a non-negative integer exponent, a positive number raised
+/// to a passing exponent, and sin, cos and exp of passing arguments.
+let rec private continuousEverywhere x f =
+    let passes = continuousEverywhere x
+    match f with
+    | _ when not (containsVar x f) -> true
+    | Identifier _ -> true
+    | Sum terms | Product terms -> List.forall passes terms
+    | Power(b, Number n) when n.IsInteger && n >= 0N -> passes b
+    | Power(Number r, p) when r > 0N -> passes p
+    | Function((Sin | Cos | Exp), arg) -> passes arg
+    | _ -> false
+
+/// Every divisor the integrator introduces is a nonzero number. In each summand of the expanded
+/// integrand, the factors that depend on x are built from x and rational numbers only, so a
+/// coefficient the integrator extracts from them is rational, and a zero coefficient would
+/// already have removed x from the term. Inside those factors, every subexpression free of x
+/// must be a number, so the closed coefficient sin(1) in exp(sin(1)*x) fails the check. A number
+/// raised to a power of x must not be 1, so its logarithm, the other divisor, is nonzero. The
+/// factor free of x, such as a in a*x, is multiplied back after integration and is never a divisor.
+let private rationalDivisors x f =
+    let rec rational e =
+        match e with
+        | Number _ -> true
+        | _ when not (containsVar x e) -> false
+        | Identifier _ -> true
+        | Sum terms | Product terms -> List.forall rational terms
+        | Power(Number r, p) -> r <> 1N && rational p
+        | Power(b, p) -> rational b && rational p
+        | Function(_, arg) -> rational arg
+        | _ -> false
+    Algebraic.expand f
+    |> Algebraic.summands
+    |> List.forall (Algebraic.separateFactors x >> snd >> rational)
+
+/// The antiderivative's difference at the bounds when the fundamental theorem applies: finite
+/// bounds, an integrand continuous everywhere and divisors that are nonzero numbers. Any other
+/// definite integral stays held.
 let evalDefiniteIntegral =
     function
-    | IsDefiniteIntegral(f, dx,a,b) as fn -> 
+    | IsDefiniteIntegral(f, dx, a, b) as fn
+        when not (isInfinity a || isInfinity b) && continuousEverywhere dx f && rationalDivisors dx f ->
         match integratePartialRes dx f with
         | (_, false) -> fn
         | (e, true) -> Expression.replaceWith (konst b) dx e - Expression.replaceWith (konst a) dx e
-    | f -> f 
+    | f -> f
  
 let evalDefiniteIntegralUsing integrator = function
     | IsDefiniteIntegral(f, dx,a,b) as fn ->

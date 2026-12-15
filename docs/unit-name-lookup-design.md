@@ -22,9 +22,25 @@ The existing unit declarations supply literal aliases and their prefixed forms t
 
 The complete-name parser resolves both built-in and custom units, so the separate `customUnitParser` alternative is unnecessary. Unit atoms, powers, symbolic quantities, standalone units and conversion targets carry the selected `UnitExpr`. The numeric fallback uses the same resolver before registering an unknown name.
 
-The evaluator constructs a custom unit with `Units.Units(key, key)`. The evaluator never inflects the key. The existing `customUnitsIn` traversal and `Env.AddCustomUnits` carry the selected keys across statements. No AST case, environment field or mutable registry is added.
+The evaluator constructs a custom unit with `Units.Units(key, key)`. The evaluator never inflects the key. The existing `customUnitsIn` traversal and `Env.AddCustomUnits` carry the selected keys across statements. The lookup itself adds no AST case, environment field or mutable registry.
 
 The alias list retains its declaration order. Display labels remain the formatter's responsibility. The lookup change removes derived aliases such as `inche`; the declared `inches` alias remains available. The implementation review records the calculator comparisons and the separate existing custom-unit printing boundary.
+
+## Removing and listing custom units
+
+Three statements manage the registry. `undef unit widgets` removes one custom unit, `undef units` removes every custom unit, and `list units` prints them. Each statement is recognised only alone on a line, as `open x` is. `undef` and `list` are reserved words, as `open` and `trace` already are, so neither can name a unit or a variable.
+
+| Statement | Reply when units exist | Reply otherwise |
+| --- | --- | --- |
+| `undef unit widgets` | `removed widgets` | `widgets is not a custom unit` |
+| `undef units` | `removed 2 custom units` | `no custom units to remove` |
+| `list units` | `gizmos, widgets` | `no custom units` |
+
+The listing is sorted, so its text does not depend on set order. The name after `undef unit` is the registered key as typed. `2 widgets` registers `widgets`, so `undef unit widgets` removes it and `undef unit widget` reports that `widget` is not a custom unit. No inflection search runs, because the name comes from `list units`.
+
+`Env.RemoveCustomUnit` returns whether the key was registered, and `Env.ClearCustomUnits` returns the number of keys removed. Each changes the set in one transaction, so `Env.IsCustomUnit` and the parse seed see the change, and an adaptive result that read `IsCustomUnit` earlier re-runs once.
+
+Removal changes name lookup and leaves stored expressions alone. After `a <- 2 widgets` and `undef unit widgets`, `a` still prints `2 widgets` because the stored expression keeps its parsed unit. Text parsed afterwards sees the change: a bare `widgets` is an ordinary variable, and `3 widgets` registers the unit again.
 
 ## Library and cost
 

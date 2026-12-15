@@ -35,6 +35,8 @@ User functions are stored by name and looked up when called. Redefining `f` ther
 
 Ordinary built-ins are the rows of the `builtins` table in Parser.fs: name → `{ MinArgs; MaxArgs; Apply }`. Names are case-insensitive. Adding an ordinary built-in means adding a row; the parser doesn't change. `D`, `simplify` and `hold` have dedicated syntax and typed expression cases. Their names are also reserved against function redefinition. `D(x, expression)` takes the differentiation variable first, the order of the library's `Differentiation.D dx e`, and an assigned x is an error until `open x` removes the assignment.
 
+The table also lists `sum` and `integrate`. Their names are reserved, and Eval.fs implements them outside the `builtins` table, as it implements `compose`.
+
 | Name | Arguments | Notes |
 |---|---|---|
 | `cos` `sin` `tan` `ln` `exp` `sqrt` `expand` `floor` `ceil` | 1 | |
@@ -42,6 +44,12 @@ Ordinary built-ins are the rows of the `builtins` table in Parser.fs: name → `
 | `round` | 1–2 | `round(x)`, `round(x, digits)`; digits must be an integer |
 | `gcd`, `lcm` | 2 or more | integers only; `Undefined` otherwise |
 | `factor` | 1–2 | see below |
+| `sum` | 3 | `sum(lo, hi, f)`; see below |
+| `integrate` | 2 or 3 | `integrate(x, expression)` or `integrate(a, b, f)`; see below |
+
+`sum` and `integrate` read the function operand through the formula conversion that D and simplify use, and a function operand is any unary function: a lambda, a named one-parameter function or a partial with one argument left. The function's parameter is the bound variable, so `sum(1, 10, k -> k^2)` is 385 and `integrate(0, 1, x -> x^2)` is 1/3. The bounds come first and read the outer scope, so `square |> sum(1, 3)` is 14. A call to `integrate` with two arguments is the indefinite integral `integrate(x, expression)`, which takes the variable first and works as `D(x, expression)` does: an assigned x is an error, an equation has each side integrated, and a function gives a function.
+
+`sum` returns a closed form when every summand of the expanded body has one, such as `n*(n + 1)*(2*n + 1)/6` for `sum(1, n, k -> k^2)`. Otherwise integer bounds at most 10,000 terms apart give the written-out sum, more terms give an error, and symbolic or infinite bounds keep the sum held. The limit is Core's `Expression.unrollTermLimit`, and `Expression.simplify` also keeps a sum or a product over more terms held. A numeric bound must be an integer. A definite integral is the antiderivative's difference at the bounds only when the integrand is continuous for every real value and every divisor the integrator introduces is a nonzero number. Any other definite integral stays held, such as `integrate(-1, 1, x -> 1/x^2)`. Sums and integrals run under the session's time limit and return the held form when the limit expires.
 
 `factor(n)` on an integer gives its prime factorization, as long as n is within int32 range; larger integers come back unchanged. `factor(p)` with one variable splits off a linear factor for each rational root (`Solving.Polynomial.factor`) and keeps the rest of the polynomial whole: `factor(2*x^2 - 2)` is `2*(x - 1)*(x + 1)`, and `x^2 + 1` stays as it is. `factor(p)` with several variables only pulls out the factor common to every term after expansion: `factor(x^2*y + x*y^2)` is `x*y*(x + y)`. When no factor is common to every term, `factor(p)` is an error that suggests `factor(p, x)`, which treats p as a polynomial in x.
 
@@ -66,7 +74,7 @@ The mode is a case-insensitive, complete keyword in the second argument position
 
 ## Errors
 
-`eval` returns errors raised with `failwith` as a `String` result instead of throwing, so the commandline-calc REPL keeps running after an argument-count error or an unknown function. `parse` returns parse errors as before.
+`eval` returns errors raised with `failwith` as an `EvaluationError` result instead of throwing, so the commandline-calc REPL keeps running after an argument-count error or an unknown function. `parse` returns parse errors. The file runner reports parse errors, `EvaluationError` results and `failwith` errors raised while formatting as line errors.
 
 ## Partial calls
 
@@ -104,12 +112,13 @@ Until something takes a function as an argument, placeholders can't do anything 
 
 One-parameter lambdas, the `|>` pipe, calls whose target is any expression, item 1 and item 4 are implemented, and docs/calculator-trace-design.md describes them. Partial calls replace item 3. A list is written with `;`, such as `[-3; +3]`, and serves only trace.
 
-Most higher-order operations in a computer algebra system take an expression and the variable it binds, as `solve for x in` already does, and need no function values:
+A sum and a definite integral bind their variable through a function operand, whose parameter is the bound variable. D and the indefinite integral name the variable first:
 
 ```
-sum(k^2, k, 1, 10)
-diff(x*sin(x), x)
-integrate(x^2, x, 0, 1)
+sum(1, 10, k -> k^2)
+integrate(0, 1, x -> x^2)
+D(x, x*sin(x))
+integrate(x, x^2)
 ```
 
 The result stays an ordinary expression. Function values are needed only to apply a function to many values: `map` and `fold` over lists (`[1, 2, 3]` would be the list syntax consistent with the comma rule), and user functions that take a function parameter.

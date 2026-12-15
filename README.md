@@ -8,6 +8,18 @@ Simple Symbolics is a library built atop MathNet Symbolics. It is not meant to b
 - **Broad Mathematical Surface**: Includes exact solvers for cubics/quartics, Tropical algebra, symbolic linear algebra, and complex/quaternion logic.
 - **Note-Taking & Augmentation**: Intended to be used as a "working memory" enhancer when reading mathematical papers or verifying symbolic claims.
 
+## Logarithms and floating-point values
+
+In the F# library, `Expression.Log` is base 10 and `Expression.Ln` is the
+natural logarithm. For example, `Expression.Exp (Expression.Log (Expression.FromInt32 2))` is approximately `1.351249873`.
+The separate `MathNet.Symbolics.NumberProperties.BigRational.log` function
+computes a natural logarithm.
+
+`BigRational.fromFloat64` converts the stored binary floating-point value to an
+exact rational. For example, `BigRational.fromFloat64 0.1` gives
+`3602879701896397/36028797018963968`, not the exact decimal fraction `1/10`.
+An interval made from that rational encloses the stored float.
+
 ## Learn more
 
 See **[Philosophy & Guide](PHILOSOPHY_AND_GUIDE.md)** for the project's philosophy,

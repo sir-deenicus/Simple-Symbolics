@@ -140,6 +140,14 @@ type Expr =
     | Hold of Expr
     /// `open x` removes the assignment of x.
     | Open of string
+    /// `undef unit w`, `undef units` and `list units` act on the custom units.
+    | UnitCommand of UnitCommand
+
+/// An operation on the registry of custom units.
+and UnitCommand =
+    | RemoveUnit of string
+    | ClearUnits
+    | ListUnits
 
 /// A list entry: an expression or section with its written text and optional label, or a comment.
 and ListEntry =
@@ -149,7 +157,7 @@ and ListEntry =
 /// The direct subexpressions of a node, including a call's target and a list's items.
 let subexpressions =
     function
-    | Number _ | Temporal _ | CalendarMonths _ | DefineUnit _ | Variable _ | Open _ -> []
+    | Number _ | Temporal _ | CalendarMonths _ | DefineUnit _ | Variable _ | Open _ | UnitCommand _ -> []
     | UnitExpr(e, _) | ForcedUnitOutput(e, _) | ForcedCompoundUnitOutput(e, _) | Simplify(_, e)
     | FormatFloat e | FormatToEnglish(e, _) | DefineFunction(_, _, e) | Assign(_, e)
     | Lambda(_, e) | Recorded(_, e) | Hold e -> [ e ]
@@ -163,7 +171,8 @@ let subexpressions =
 /// belongs to the definition and stays as it is.
 let mapChildren (f: Expr -> Expr) expr =
     match expr with
-    | Variable _ | Number _ | Temporal _ | CalendarMonths _ | DefineUnit _ | Open _ | DefineFunction _ -> expr
+    | Variable _ | Number _ | Temporal _ | CalendarMonths _ | DefineUnit _ | Open _ | UnitCommand _
+    | DefineFunction _ -> expr
     | UnitExpr(e, u) -> UnitExpr(f e, u)
     | ForcedUnitOutput(e, u) -> ForcedUnitOutput(f e, u)
     | ForcedCompoundUnitOutput(e, us) -> ForcedCompoundUnitOutput(f e, us)
@@ -195,7 +204,7 @@ let mapChildren (f: Expr -> Expr) expr =
 /// Builtin names outside the builtin table: the evaluator implements them, and the parser
 /// reserves them, so no user function can take one of these names. Names are case-insensitive.
 let namedBuiltinNames =
-    set [ "D"; "simplify"; "compose"; "hold"; "applyToLeft"; "applyToRight"; "swap"; "eqLeft"; "eqRight" ]
+    set [ "D"; "simplify"; "compose"; "sum"; "integrate"; "hold"; "applyToLeft"; "applyToRight"; "swap"; "eqLeft"; "eqRight" ]
     |> Set.map (fun name -> name.ToLowerInvariant())
 
 /// A built-in function: the range of argument counts it accepts, and its implementation.
@@ -265,7 +274,14 @@ type Env private (
     member _.Unassign(name: string) = transact (fun () -> vars.Remove name)
     member _.Define(name: string, ps: string list, body: Expr) =
         transact (fun () -> funs.[name.ToLowerInvariant()] <- (ps, body))
-    //TODO: Env needs operations to clear all custom units, remove a specific custom unit, and list the custom units.
+    /// Removes a custom unit from name lookup. Gives false when the name was not registered.
+    member _.RemoveCustomUnit(name: string) = transact (fun () -> units.Remove name)
+    /// Removes every custom unit and gives the number removed.
+    member _.ClearCustomUnits() =
+        transact (fun () ->
+            let count = units.Count
+            units.Clear()
+            count)
     member _.AddCustomUnits(names: seq<string>) =
         let fresh = names |> Seq.filter (fun n -> not (units.Contains n)) |> Seq.toList
         if not fresh.IsEmpty then transact (fun () -> for n in fresh do units.Add n |> ignore)

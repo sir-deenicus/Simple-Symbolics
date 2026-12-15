@@ -303,7 +303,7 @@ let private keyword word =
     attempt (skipString word .>> notFollowedBy (satisfy isIdentifierChar))
 
 let private unreserved : Parser<unit, ParseState> =
-    notFollowedByL (choice (List.map keyword ["now"; "today"; "tomorrow"; "mod"; "trace"; "open"])) "reserved word"
+    notFollowedByL (choice (List.map keyword ["now"; "today"; "tomorrow"; "mod"; "trace"; "open"; "undef"; "list"])) "reserved word"
 
 let private unitName =
     unreserved >>. many1SatisfyL isLetter "unit name"
@@ -587,15 +587,56 @@ let private factorBuiltin =
     | [ p; x ] -> factorPolynomial x (Algebraic.expand p)
     | _ -> failwith "factor expects 1 or 2 arguments"
 
+let private binary (f: Expression -> Expression -> Expression) =
+    { MinArgs = 2; MaxArgs = 2; Apply = function [ a; b ] -> f a b | args -> failwithf "expected 2 arguments, got %d" args.Length }
+
+let private nary (fn: Function) =
+    { MinArgs = 2; MaxArgs = Int32.MaxValue; Apply = fun args -> FunctionN(fn, args) }
+
+let private rawFunction (fn: Function) = unary (fun x -> Function(fn, x))
+
+let private factorialBuiltin =
+    function
+    | Expression.Number n when n.IsInteger && n.Numerator.Sign >= 0 -> NumberProperties.factorial n.Numerator |> Expression.FromInteger
+    | Expression.Number _ | Approximation _ -> failwith "factorial needs a non-negative integer"
+    | x -> Function(Fac, x)
+
 let builtins =
     Dictionary<string, Builtin>(
         dict
             [ "cos", unary Expression.Cos
               "sin", unary Expression.Sin
               "tan", unary Expression.Tan
+              "sec", unary Expression.Sec
+              "csc", unary Expression.Csc
+              "cot", unary Expression.Cot
+              "asin", unary Expression.ArcSin
+              "acos", unary Expression.ArcCos
+              "atan", unary Expression.ArcTan
+              "atan2", binary Operators.arctan2
+              "asec", unary Expression.ArcSec
+              "acsc", unary Expression.ArcCsc
+              "acot", unary Expression.ArcCot
+              "sinh", unary Expression.Sinh
+              "cosh", unary Expression.Cosh
+              "tanh", unary Expression.Tanh
+              "sech", unary Expression.Sech
+              "csch", unary Expression.Csch
+              "coth", unary Expression.Coth
+              "asinh", unary Expression.ArcSinh
+              "acosh", unary Expression.ArcCosh
+              "atanh", unary Expression.ArcTanh
+              "acsch", unary Expression.ArcCsch
+              "acoth", unary Expression.ArcCoth
               "ln", unary Expression.Ln
+              "log10", unary Expression.Log
               "exp", unary Expression.Exp
               "sqrt", unary Expression.Sqrt
+              "abs", unary Expression.Abs
+              "factorial", unary factorialBuiltin
+              "gamma", rawFunction Gamma
+              "lngamma", unary (fun x -> Expression.Ln(Function(Gamma, x)))
+              "erf", rawFunction Erf
               "eval", unary Differentiation.Dx
               "expand", unary Algebraic.expand
               "floor", unary floor
@@ -604,6 +645,9 @@ let builtins =
               // integers only; Undefined otherwise
               "gcd", { MinArgs = 2; MaxArgs = Int32.MaxValue; Apply = Numbers.gcd }
               "lcm", { MinArgs = 2; MaxArgs = Int32.MaxValue; Apply = Numbers.lcm }
+              "min", nary Min
+              "max", nary Max
+              "choose", binary (fun n k -> FunctionN(Choose, [ n; k ]))
               "factor", { MinArgs = 1; MaxArgs = 2; Apply = factorBuiltin } ],
         StringComparer.OrdinalIgnoreCase)
 
@@ -957,9 +1001,17 @@ do
     // open x. A statement written alone on a line, as an assignment is.
     let openParser : Parser<Expr, ParseState> = keyword "open" >>. ws1 >>. identifierString |>> Open
 
+    // undef unit widgets, undef units, list units. Statements written alone on a line, as open is.
+    let unitCommandParser : Parser<Expr, ParseState> =
+        let undef =
+            keyword "undef" >>. ws1 >>.
+                (keyword "units" >>% ClearUnits <|> (keyword "unit" >>. ws1 >>. unitName |>> RemoveUnit))
+        let list = keyword "list" >>. ws1 >>. keyword "units" >>% ListUnits
+        (undef <|> list) |>> UnitCommand
+
     // Definitions are recognised only at the start of a line, so `f(x) = 3` inside an
     // expression (e.g. after `solve for x in`) is an equation.
-    statementRef.Value <- assignParser <|> openParser <|> functionDefParser <|> expr
+    statementRef.Value <- assignParser <|> openParser <|> unitCommandParser <|> functionDefParser <|> expr
 
     exprRef.Value <-
         pipe2 pipeline (opt outputModifierParser) (fun e modifierOpt ->

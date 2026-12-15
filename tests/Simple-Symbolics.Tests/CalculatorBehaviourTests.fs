@@ -234,4 +234,68 @@ let tests =
             Expect.equal (parseIn env "D(x, x+y)") (parseIn env "d/dx (x+y)") "D matches Leibniz order"
             Expect.equal (parseIn env "D(y, x)") (parseIn env "d/dy x") "D with a second variable"
             Expect.equal (run env "D(y, D(x, x*y^2))?") "2*y" "nested derivatives evaluate"
+
+        testCase "added scalar builtins match independent numeric references" <| fun _ ->
+            let env = Env.Create()
+            let cases =
+                [ "sec(0.5)", 1.0 / System.Math.Cos 0.5
+                  "csc(0.5)", 1.0 / System.Math.Sin 0.5
+                  "cot(0.5)", 1.0 / System.Math.Tan 0.5
+                  "asin(0.5)", System.Math.Asin 0.5
+                  "acos(0.5)", System.Math.Acos 0.5
+                  "atan(0.5)", System.Math.Atan 0.5
+                  "atan2(1, 2)", System.Math.Atan2(1.0, 2.0)
+                  "asec(2)", System.Math.PI / 3.0
+                  "acsc(2)", System.Math.PI / 6.0
+                  "acot(2)", System.Math.Atan 0.5
+                  "sinh(0.5)", System.Math.Sinh 0.5
+                  "cosh(0.5)", System.Math.Cosh 0.5
+                  "tanh(0.5)", System.Math.Tanh 0.5
+                  "sech(0.5)", 1.0 / System.Math.Cosh 0.5
+                  "csch(0.5)", 1.0 / System.Math.Sinh 0.5
+                  "coth(0.5)", 1.0 / System.Math.Tanh 0.5
+                  "asinh(0.5)", System.Math.Asinh 0.5
+                  "acosh(2)", System.Math.Acosh 2.0
+                  "atanh(0.5)", System.Math.Atanh 0.5
+                  "acsch(0.5)", System.Math.Asinh 2.0
+                  "acoth(2)", System.Math.Atanh 0.5
+                  "abs(-7/2)", 3.5
+                  "factorial(6)", 720.0
+                  "gamma(5)", 24.0
+                  "lngamma(5)", System.Math.Log 24.0
+                  "erf(1)", 0.8427007929497149
+                  "log10(2)", System.Math.Log10 2.0
+                  "min(7, -3, 2)", -3.0
+                  "max(7, -3, 2)", 7.0
+                  "choose(6, 2)", 15.0 ]
+            for input, expected in cases do
+                match parseIn env input |> eval env with
+                | PureExpression value ->
+                    match Expression.toFloat value with
+                    | Some actual ->
+                        Expect.isTrue (abs (actual - expected) <= 1e-9 * max 1.0 (abs expected)) $"{input}: expected {expected}, got {actual}"
+                    | None -> failtestf "Expected numeric value for %s, got %s" input ((PureExpression value).PrettyPrint())
+                | other -> failtestf "Expected pure expression for %s, got %A" input (other.PrettyPrint())
+
+        testCase "defining a reserved scalar builtin name is refused" <| fun _ ->
+            let env = Env.Create()
+            Expect.equal (run env "sec(x) = 99", run env "sec(0)") ("sec(x) = 99", "1") "sec(x) = 99 stays an equation and sec remains builtin"
+
+        testCase "sec(0) evaluates as a call while 5 sec stays a quantity" <| fun _ ->
+            let env = Env.Create()
+            Expect.equal (run env "sec(0)") "1" "sec(0) is a function call"
+            Expect.equal (run env "5 sec") "5 sec (Time)" "5 sec stays a quantity"
+            Expect.equal (run env "0 |> sec") "1" "bare pipe step resolves to sec"
+            Expect.stringContains (runOrFail env "min(3 m, 2 m)") "unit-bearing arguments are not supported" "min rejects units"
+
+        testCase "factorial evaluates non-negative integers, rejects invalid numbers and preserves symbols" <| fun _ ->
+            let env = Env.Create()
+            Expect.equal (run env "factorial(5)") "120" "factorial(5)"
+            Expect.equal (run env "factorial(0)") "1" "factorial(0)"
+            Expect.equal (runOrFail env "factorial(-1)") "factorial needs a non-negative integer" "negative integer rejected"
+            Expect.equal (runOrFail env "factorial(1/2)") "factorial needs a non-negative integer" "fractional number rejected"
+            Expect.equal (run env "factorial(n)") "n!" "symbolic argument keeps Fac"
+            let timedEnv = Env.Create((fun () -> System.DateTimeOffset.UtcNow), System.TimeZoneInfo.Utc, System.TimeSpan.Zero)
+            Expect.equal (run timedEnv "factorial(1000000)") "(1000000)!" "timed-out factorial returns held Fac"
+            Expect.equal (runOrFail timedEnv "factorial(-1)") "factorial needs a non-negative integer" "invalid factorial still fails under zero limit"
     ]

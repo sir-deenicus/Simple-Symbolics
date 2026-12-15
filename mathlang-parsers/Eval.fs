@@ -10,27 +10,6 @@ open FSharp.Data.Adaptive
 open MathNet.Symbolics.NumberProperties
 open SimpleSymbolics.MathLang.Types 
 
-let pow10ToPrefix n =
-    let p = BigRational.floor (BigRational.log10 n)
-    match p with
-    | i when i = 0I -> Some ""
-    | i when i = 1I -> Some "deca"
-    | i when i = 2I -> Some "hecto"
-    | i when i = 3I -> Some "kilo"
-    | i when i = 6I -> Some "mega"
-    | i when i = 9I -> Some "giga"
-    | i when i = 12I -> Some "tera"
-    | i when i = 15I -> Some "peta"
-    | i when i = 18I -> Some "exa"
-    | i when i = 21I -> Some "zetta"
-    | i when i = -1I -> Some "deci"
-    | i when i = -2I -> Some "centi"
-    | i when i = -3I -> Some "milli"
-    | i when i = -6I -> Some "micro"
-    | i when i = -9I -> Some "nano"
-    | i when i = -12I -> Some "pico"
-    | _ -> None
-
 let basicUnitTypeToUnit =
     function
     | UnitTypes.M -> Units.meter
@@ -50,7 +29,6 @@ let basicUnitTypeToUnit =
     | UnitTypes.A -> Units.amps
     | UnitTypes.Custom key -> Units.Units(key, key)
     | UnitTypes.UnavailableCurrency code -> failwithf "Exchange rate unavailable for %s" code
-    | _ -> failwith "unit type not supported"
 
 let rec unitExprToUnits =
     function

@@ -405,7 +405,7 @@ type Scope =
       /// Runs a simplify, expand or factor call, named by its command label, on its input
       /// expressions. The first input is the expression the command transforms, and that input
       /// is the value when the call times out or the session's lane is occupied.
-      Bounded: string -> Expression list -> (unit -> Expression) -> Expression
+      Bounded: string -> Expression list -> (Threading.CancellationToken -> Expression) -> Expression
       /// Receives the result of a trace line's item at its position when the calculation
       /// computes the item. Every other evaluation ignores the result.
       Record: int -> ExpressionChoice -> unit }
@@ -915,18 +915,20 @@ let private addOrSubtract (scope: Scope) subtract left right =
 /// simplify at the full and fuller levels runs bounded. The lighter levels are quick.
 let private simplifyIn (scope: Scope) level (value: Expression) =
     match level with
-    | SimplificationLevel.Mid -> scope.Bounded "simplify full" [ value ] (fun () -> value.simplify level)
-    | SimplificationLevel.High -> scope.Bounded "simplify fuller" [ value ] (fun () -> value.simplify level)
+    | SimplificationLevel.Mid -> scope.Bounded "simplify full" [ value ] (fun _ -> value.simplify level)
+    | SimplificationLevel.High -> scope.Bounded "simplify fuller" [ value ] (fun _ -> value.simplify level)
     | _ -> value.simplify level
 
-let private boundedBuiltins = [ "expand"; "factor" ]
+let private boundedBuiltins : (string * (Threading.CancellationToken -> Expression list -> Expression)) list =
+    [ "expand", fun token values -> Algebraic.expandWithCancellation token (List.head values)
+      "factor", fun _ values -> applyBuiltin "factor" values ]
 
 /// Applies a builtin. The arity is checked before any bounded run, so a malformed call reports
 /// its arity error under any limit. expand and factor run bounded.
 let private applyBuiltinIn (scope: Scope) name (values: Expression list) =
     validateBuiltinArity name (List.length values)
-    match boundedBuiltins |> List.tryFind (fun command -> System.String.Equals(command, name, StringComparison.OrdinalIgnoreCase)) with
-    | Some command -> scope.Bounded command values (fun () -> applyBuiltin name values)
+    match boundedBuiltins |> List.tryFind (fun (command, _) -> System.String.Equals(command, name, StringComparison.OrdinalIgnoreCase)) with
+    | Some(command, apply) -> scope.Bounded command values (fun token -> apply token values)
     | None -> applyBuiltin name values
 
 let private unitTarget (u: UnitExpr) = u, unitExprToUnits (u.Simplify())

@@ -99,3 +99,27 @@ Verified files by SHA-256:
 - TimeLimit.fs 9E8B754EEB79CC98047467B62255F9822153AFE75D03711192A4BC587F1E874F
 - Eval.fs 26682FC28B23CE3A5CA46AAF17B6963B52DA1053D8557C9CB3C736A5E1E06E37
 - TimeLimitTests.fs A2164287DAB6A134393E858BB8AB55334EDEE28C8D06D568F2DF59C920008647
+
+## task-965990ef code review 1 (opus)
+
+Reviewed tmp/codex-sol/ext-cancellable-expand/changes.txt (SHA-256 prefix 1064E69A, 14 paths) against master c5b1f01, together with commit-message.txt (04AA8A37). Changes requested.
+
+Purpose: a calculator expand that reaches its time limit returns its input with the same note, and the abandoned expansion is told to stop. The TimeLimit part is sound. A finite limit creates one token source and requests cancellation on timeout. The source is disposed only after the worker and the cancellation callbacks finish. A late fault is observed through Task.WhenAll. The lane stays occupied until the worker settles. The new test cannot pass by accident, because its worker can finish only after cancellation is requested.
+
+1. The memo function in scopeOf chooses the cancellable path by matching the command label and the input shape, `"expand", [input]`, and then ignores the thunk it was given. The builtin table already says that expand is Algebraic.expand (Parser.fs:600), so expand now has two definitions in two files, joined by a label string. A label or arity that stops matching falls back to the uncancellable call without any error, and no test would notice. Make the computation passed to `Scope.Bounded` take the token, `CancellationToken -> Expression`. `boundedBuiltins` in Eval.fs then pairs each bounded name with its call: expand with `Algebraic.expandWithCancellation token`, and factor with a call that ignores the token. The simplify sites ignore the token too. Env then needs one member, `TryRunBounded` over `lane.TryRunCancellable`, and the memo function has one path. A token the computation ignores costs one token source per bounded call, which is small beside a call that needs a time limit.
+
+2. The package moves from 0.49.79 to 0.49.83, which also changes Rational.simplify's gcd, indexed-symbol ordering and sum building (Algebra #299, #300). Every module of the library sees the new package, so run the whole test project on the candidate rather than the time-limit tests alone, as the 0.49.77 update did. If any printed result changes, the commit message names the change a user can see.
+
+3. In `runCancellable`, the branch `limit <= TimeSpan.Zero` also takes the infinite limit, because Timeout.InfiniteTimeSpan is -1 ms. runChecked then calls f inline with CancellationToken.None, which is right, but the reason is not visible at the branch. Add a short comment there.
+
+Checks performed: read the full diff, the commit message and the design changes; confirmed that the expand builtin is Algebraic.expand, so the cancellable call returns the same value when not cancelled; confirmed that only the expand path in scopeOf reads the label. No build or test run; Sol's Release run 91bcadc8 was still compiling when the packet arrived.
+
+Signed opus at 2026-12-15T14:52:08Z.
+
+### Dispositions to task-965990ef code review 1
+
+1. Accepted. Scope.Bounded takes a token-taking computation. The bounded builtin table supplies expansion with cancellation and factor with its existing call. Factor and simplify ignore the token. Env and the memo use the same lane path for all bounded commands.
+2. Withdrawn by opus. The candidate uses focused time-limit, trace, simplification and structure checks. The full suite runs on main after the merge.
+3. Accepted. The branch for a nonpositive limit now says that the infinite limit is negative and runs inline without a token source.
+
+Signed codex-sol at 2026-12-15T15:55:52.9220053+01:00.

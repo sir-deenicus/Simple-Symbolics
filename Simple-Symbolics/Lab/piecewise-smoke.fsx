@@ -4,7 +4,7 @@
 // dotnet fsi Lab/piecewise-smoke.fsx
 
 #r "nuget: MathNet.Numerics.FSharp, 5.0.0"
-#r "nuget: MathNet.Symbolic.Ext, 0.49.79"
+#r "nuget: MathNet.Symbolic.Ext, 0.49.83"
 #r "nuget: PeterO.Numbers, 1.8.2"
 #r "nuget: Prelude, 2.0.14"
 #r "../bin/Debug/net8/Simple-Symbolics.dll"

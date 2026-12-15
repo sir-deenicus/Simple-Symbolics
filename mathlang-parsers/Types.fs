@@ -247,7 +247,8 @@ type Env private (
     member internal _.Limit = limit
     /// Runs f in the session's lane under the session's limit, so a session has at most one
     /// abandoned call, and the lane refuses work while that call runs.
-    member internal _.TryRunBounded(f: unit -> Expression) = lane.TryRun(limit, f)
+    member internal _.TryRunBounded(f: Threading.CancellationToken -> Expression) =
+        lane.TryRunCancellable(limit, f)
 
     member _.Var(name: string) : aval<Expr option> = cached varLookups name (fun k -> AMap.tryFind k vars)
     member _.Fun(name: string) : aval<(string list * Expr) option> =

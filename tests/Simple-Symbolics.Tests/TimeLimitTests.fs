@@ -2,6 +2,7 @@ module SimpleSymbolics.Tests.TimeLimitTests
 
 open System
 open System.Threading
+open System.Threading.Tasks
 open Expecto
 open MathNet.Symbolics
 
@@ -31,5 +32,19 @@ let tests =
             Expect.throwsT<InvalidOperationException>
                 (fun () -> TimeLimit.run (TimeSpan.FromMinutes 1.) (fun () -> raise (InvalidOperationException()) : int) |> ignore)
                 "not wrapped in an AggregateException"
+        }
+
+        test "a timed-out cancellable call signals the worker's token" {
+            let lane = TimeLimit.Lane()
+            let guard = TimeSpan.FromSeconds 10.
+            let cancelled = TaskCompletionSource<bool>()
+            let waitForCancellation (token: CancellationToken) =
+                cancelled.SetResult(token.WaitHandle.WaitOne guard)
+            Expect.equal
+                (lane.TryRunCancellable(TimeSpan.FromMilliseconds 1., waitForCancellation))
+                (Some TimedOut)
+                "the worker cannot finish before cancellation is requested"
+            Expect.isTrue (cancelled.Task.Wait guard) "the worker reported its cancellation state"
+            Expect.isTrue cancelled.Task.Result "the worker's token was signalled"
         }
     ]

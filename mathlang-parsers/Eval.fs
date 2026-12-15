@@ -232,26 +232,39 @@ type TemporalValue =
     | Time of TimeOnly
     | DateTime of DateTimeOffset
 
-let private functionMessage = "a function of one argument; pipe a value into it with |>"
+let private functionMessage count =
+    if count = 1 then "a function of one argument; pipe a value into it with |>"
+    else sprintf "a function of %d arguments. Apply it with a call." count
 
-let private listOnlyTrace = "a list can only be read by trace so far"
+let private listConsumers = "a list can be used with trace, map or fold"
 
 /// Written text with each run of whitespace that holds a line break collapsed to one space.
 let private onOneLine (text: string) = System.Text.RegularExpressions.Regex.Replace(text, @"\s*\n\s*", " ")
 
-/// A list as written: each entry's text with its label, joined by `; ` inside brackets.
-let private listText (entries: ListEntry list) =
+let rec private printValue = function
+    | Scalar e -> fmt e
+    | Eqn q -> string q
+    | Fn((_, parameters), _) -> functionMessage (1 + List.length parameters)
+    | Formula _ -> functionMessage 1
+    | Listed entries -> listText entries
+
+and private listItemText text = function
+    | Evaluated value -> printValue value
+    | _ -> onOneLine text
+
+/// A list displays source text for written entries and the value for computed entries.
+and private listText (entries: ListEntry list) =
     entries
     |> List.map (function
-        | Item(text, _, None) -> onOneLine text
-        | Item(text, _, Some label) -> sprintf "%s, \"%s\"" (onOneLine text) label
+        | Item(text, entry, None) -> listItemText text entry
+        | Item(text, entry, Some label) -> sprintf "%s, \"%s\"" (listItemText text entry) label
         | Text comment -> sprintf "\"%s\"" comment)
     |> String.concat "; "
     |> sprintf "[%s]"
 
 type ExpressionChoice =
     | NoExpression
-    | FunctionValue
+    | FunctionValue of argumentCount: int
     | ListValue of ListEntry list
     | UnitExpression of Units.Units
     | ForcedUnitExpression of Expression * UnitExpr * Units.Units
@@ -277,7 +290,7 @@ type ExpressionChoice =
 
         match this with
         | NoExpression -> ""
-        | FunctionValue -> functionMessage
+        | FunctionValue count -> functionMessage count
         | ListValue entries -> listText entries
         | UnitExpression u -> Units.simplifyUnitDesc u
         | EquationListExpression [eq]
@@ -351,20 +364,8 @@ type ExpressionChoice =
 
     static member PrettyPrint(e: ExpressionChoice) = e.PrettyPrint()
 
-/// A symbolic function's parameter, body and written parameter name, when it has one.
-type SymbolicFormula =
-    private
-        { ParameterName: string
-          Body: Expression
-          SourceParameter: string option }
-
-/// What the scalar evaluator computes. A list holds its entries unevaluated.
-type Value =
-    | Scalar of Expression
-    | Eqn of Equations.Equation
-    | Fn of parameter: LambdaParameter * body: Expr
-    | Formula of SymbolicFormula
-    | Listed of ListEntry list
+type SymbolicFormula = SimpleSymbolics.MathLang.Types.SymbolicFormula
+type Value = SimpleSymbolics.MathLang.Types.Value
 
 /// One evaluated line: a trace line's rendered block, empty for any other line, the result and
 /// the time-limit notes.
@@ -388,16 +389,11 @@ type Scope =
       /// computes the item. Every other evaluation ignores the result.
       Record: int -> ExpressionChoice -> unit }
 
-let private printValue = function
-    | Scalar e -> fmt e
-    | Eqn q -> string q
-    | Fn _ | Formula _ -> functionMessage
-    | Listed entries -> listText entries
-
 let private choiceOf = function
     | Scalar e -> PureExpression e
     | Eqn q -> EquationExpression q
-    | Fn _ | Formula _ -> FunctionValue
+    | Fn((_, parameters), _) -> FunctionValue(1 + List.length parameters)
+    | Formula _ -> FunctionValue 1
     | Listed entries -> ListValue entries
 
 /// The expression that an operation needs, or the failure that names what it received instead.
@@ -405,7 +401,7 @@ let private scalarOf operation = function
     | Scalar e -> e
     | Eqn _ -> failwithf "%s cannot use an equation here" operation
     | Fn _ | Formula _ -> failwithf "%s needs a value, not a function" operation
-    | Listed _ -> failwith listOnlyTrace
+    | Listed _ -> failwith listConsumers
 
 /// A list or a function fails at once, even beside a value that needs the unit evaluator, so
 /// the unit evaluator never retries such a line.
@@ -478,12 +474,15 @@ let rec private mapLeaves replace expr =
     | Variable _ | Number _ | Temporal _ | CalendarMonths _ | DefineUnit _ -> replace expr
     | _ -> mapChildren (mapLeaves replace) expr
 
+let private parameterNames ((head, tail): LambdaParameter * LambdaParameter list) =
+    head.SymbolName :: List.map (fun p -> p.SymbolName) tail
+
 /// Every name that occurs in an expression, bound or free.
 let rec private namesIn expr =
     let own =
         match expr with
         | Variable(Identifier(Symbol s)) -> Set.singleton s
-        | Lambda(parameter, _) -> Set.singleton parameter.SymbolName
+        | Lambda(parameters, _) -> Set.ofList (parameterNames parameters)
         | DefineFunction(_, ps, _) -> Set.ofList ps
         | _ -> Set.empty
     subexpressions expr |> List.fold (fun names e -> Set.union names (namesIn e)) own
@@ -498,21 +497,32 @@ let private freshNames count (used: Set<string>) =
 
 let private variable name = Variable(Expression.Symbol name)
 
-/// Replaces free names, in a call's target as in any other position. A lambda's parameter
-/// shadows a replacement of the same name, and a parameter that a replacement mentions is
-/// renamed to a fresh name, so the lambda never captures the replacement.
+/// Replaces free names in both a call target and its arguments. The lambda's parameter group
+/// shadows replacements of the same names. Each parameter that a replacement mentions gets
+/// its own fresh name, so the lambda cannot capture that replacement.
 let rec substitute (env: Map<string, Expr>) expr =
     match expr with
     | Variable(Identifier(Symbol s)) -> env.TryFind s |> Option.defaultValue expr
-    | Lambda(parameter, body) ->
-        let name = parameter.SymbolName
-        let env = env.Remove name
-        let replacementNames = env |> Seq.map (fun binding -> namesIn binding.Value) |> Set.unionMany
+    | Lambda(((head, tail) as parameters), body) ->
+        let names = parameterNames parameters
+        let env = List.fold (fun (bindings: Map<string, Expr>) name -> bindings.Remove name) env names
         if env.IsEmpty then expr
-        elif replacementNames.Contains name then
-            let fresh = freshNames 1 (Set.union replacementNames (namesIn body)) |> List.head
-            Lambda({ parameter with SymbolName = fresh }, substitute (env.Add(name, variable fresh)) body)
-        else Lambda(parameter, substitute env body)
+        else
+            let replacementNames = env |> Seq.map (fun binding -> namesIn binding.Value) |> Set.unionMany
+            let conflicts = List.filter (fun name -> replacementNames.Contains name) names
+            match conflicts with
+            | [] -> Lambda(parameters, substitute env body)
+            | _ ->
+                let keys = env |> Seq.map (fun binding -> binding.Key) |> Set.ofSeq
+                let used = Set.unionMany [ Set.ofList names; replacementNames; keys; namesIn body ]
+                let renamings = List.zip conflicts (freshNames conflicts.Length used) |> Map.ofList
+                let rename p =
+                    match Map.tryFind p.SymbolName renamings with
+                    | Some name -> { p with SymbolName = name }
+                    | None -> p
+                let env = Map.fold (fun (bindings: Map<string, Expr>) oldName newName ->
+                    bindings.Add(oldName, variable newName)) env renamings
+                Lambda((rename head, List.map rename tail), substitute env body)
     | _ -> mapChildren (substitute env) expr
 
 /// Fails when D's variable has a binding. The check never evaluates the binding.
@@ -534,47 +544,55 @@ type private EquationRow =
     { Count: int
       Run: (Expression -> Expression) list -> Equations.Equation -> Value }
 
-/// A builtin that reads function operands through the formula conversion.
+/// A named builtin with function operands.
 [<RequireQualifiedAccess>]
-type private FormulaOperation =
+type private NamedOperation =
     | Compose
     | Sum
     | Integrate
+    | Map
+    | Fold
 
 let private operationName = function
-    | FormulaOperation.Compose -> "compose"
-    | FormulaOperation.Sum -> "sum"
-    | FormulaOperation.Integrate -> "integrate"
+    | NamedOperation.Compose -> "compose"
+    | NamedOperation.Sum -> "sum"
+    | NamedOperation.Integrate -> "integrate"
+    | NamedOperation.Map -> "map"
+    | NamedOperation.Fold -> "fold"
 
-/// The argument counts an operation accepts, in increasing order.
-let private acceptedCounts = function
-    | FormulaOperation.Compose -> [ 2 ]
-    | FormulaOperation.Sum -> [ 3 ]
-    | FormulaOperation.Integrate -> [ 2; 3 ]
-
-/// The count a call with `supplied` arguments needs: the smallest accepted count not below
-/// `supplied`, or the largest accepted count, which a longer call exceeds.
-let private neededCount operation supplied =
-    let accepted = acceptedCounts operation
-    accepted |> List.tryFind (fun count -> count >= supplied) |> Option.defaultWith (fun () -> List.last accepted)
-
-/// The positions of an operation's function operands in a call with `supplied` arguments. A
-/// bound is never a function operand.
-let private formulaSlots operation supplied =
-    match operation, neededCount operation supplied with
-    | FormulaOperation.Compose, _ -> [ 0; 1 ]
-    | FormulaOperation.Sum, _ -> [ 2 ]
-    | FormulaOperation.Integrate, 2 -> [ 1 ]
-    | FormulaOperation.Integrate, _ -> [ 2 ]
+let private operationCountRange = function
+    | NamedOperation.Compose | NamedOperation.Map -> 2, 2
+    | NamedOperation.Sum | NamedOperation.Fold -> 3, 3
+    | NamedOperation.Integrate -> 2, 3
 
 type private Callable =
     | TableBuiltin of name: string * Builtin
     | EquationBuiltin of name: string * EquationRow
     | SyntaxBuiltin of SyntaxRow
-    | FormulaBuiltin of FormulaOperation
-    /// A user function, a lambda or a function value: parameters and a body to substitute into.
-    | Function of name: string * parameters: string list * body: Expr
+    | NamedBuiltin of NamedOperation
+    /// Full calls substitute into the body. A partial keeps the target for its later call.
+    | Function of name: string * target: Expr * parameters: string list * body: Expr
     | FormulaFunction of name: string * SymbolicFormula
+
+/// The smallest accepted count at or above the supplied count. A greater count calls for a
+/// partial, and None means that the call has too many arguments.
+let private nextAcceptedCount callable supplied =
+    let minCount, maxCount =
+        match callable with
+        | TableBuiltin(_, builtin) -> builtin.MinArgs, builtin.MaxArgs
+        | EquationBuiltin(_, row) -> row.Count, row.Count
+        | SyntaxBuiltin row -> row.Required, row.Required
+        | NamedBuiltin operation -> operationCountRange operation
+        | Function(_, _, parameters, _) ->
+            let count = List.length parameters
+            count, count
+        | FormulaFunction _ -> 1, 1
+    if supplied > maxCount then None
+    else Some(max supplied minCount)
+
+/// A callback must complete at the supplied count, without becoming a partial.
+let private acceptsCount callable count =
+    nextAcceptedCount callable count = Some count
 
 let private differentiation =
     { Name = "D"
@@ -599,11 +617,13 @@ let private namedBuiltins =
           { Name = "simplify"; Required = 1; Receive = noCheck
             Build = List.exactlyOne >> fun body -> Simplify(SimplificationLevel.Default, body) }
           { Name = "hold"; Required = 1; Receive = noCheck; Build = List.exactlyOne >> Hold } ]
+    let operations =
+        [ NamedOperation.Compose; NamedOperation.Sum; NamedOperation.Integrate
+          NamedOperation.Map; NamedOperation.Fold ]
     let rows =
         [ for name, row in equationRows -> name, EquationBuiltin(name, row)
           for row in syntaxRows -> row.Name, SyntaxBuiltin row
-          for operation in [ FormulaOperation.Compose; FormulaOperation.Sum; FormulaOperation.Integrate ] ->
-              operationName operation, FormulaBuiltin operation ]
+          for operation in operations -> operationName operation, NamedBuiltin operation ]
     let implemented = rows |> List.map (fun (name, _) -> name.ToLowerInvariant()) |> set
     if implemented <> namedBuiltinNames then
         failwithf "Named builtins %A differ from the names the parser reserves %A" implemented namedBuiltinNames
@@ -617,18 +637,24 @@ let private lookupName (funs: string -> (string list * Expr) option) (name: stri
     | _ ->
         match namedBuiltins.TryGetValue name with
         | true, callable -> Some callable
-        | _ -> funs name |> Option.map (fun (ps, body) -> Function(name, ps, body))
+        | _ -> funs name |> Option.map (fun (ps, body) -> Function(name, variable name, ps, body))
 
 /// The roles of the arguments of a call to `callable` with `supplied` arguments. A table builtin
-/// reads values. D and a formula operation read their algebra operands and treat every other
-/// argument, such as a variable or a bound, as a value.
+/// reads values. Algebra operations distinguish function operands from bounds. Map and fold
+/// apply the first argument as a callback and read the other arguments as values.
 let private calleeRoles callable supplied : int -> ArgumentRole =
     let algebraAt slots otherwise position = if List.contains position slots then AlgebraOperand else otherwise
     match callable with
     | TableBuiltin _ -> fun _ -> ValueOperand
     | SyntaxBuiltin row when row.Name = differentiation.Name -> algebraAt [ 1 ] ValueOperand
     | SyntaxBuiltin row when row.Name = "simplify" -> algebraAt [ 0 ] ApplicableOperand
-    | FormulaBuiltin operation -> algebraAt (formulaSlots operation supplied) ValueOperand
+    | NamedBuiltin NamedOperation.Compose -> algebraAt [ 0; 1 ] ValueOperand
+    | NamedBuiltin NamedOperation.Sum -> algebraAt [ 2 ] ValueOperand
+    | NamedBuiltin NamedOperation.Integrate ->
+        let formulaSlot = if nextAcceptedCount callable supplied = Some 2 then 1 else 2
+        algebraAt [ formulaSlot ] ValueOperand
+    | NamedBuiltin (NamedOperation.Map | NamedOperation.Fold) ->
+        fun position -> if position = 0 then ApplicableOperand else ValueOperand
     | _ -> fun _ -> ApplicableOperand
 
 /// The result of applying a callable to unevaluated arguments.
@@ -637,7 +663,7 @@ type private Applied =
     | Body of Expr
     | TableCall of name: string * Expr list
     | EquationCall of name: string * EquationRow * Expr list
-    | FormulaOperationCall of FormulaOperation * Expr list
+    | NamedOperationCall of NamedOperation * Expr list
     | FormulaCall of SymbolicFormula * argument: Expr
     | Partial of Value
 
@@ -647,51 +673,46 @@ let private arityError callable count =
     | TableBuiltin(name, _) -> validateBuiltinArity name count
     | EquationBuiltin(name, row) -> expects name row.Count
     | SyntaxBuiltin row -> expects row.Name row.Required
-    | FormulaBuiltin operation ->
-        let counts = acceptedCounts operation |> List.map string |> String.concat " or "
-        failwithf "%s expects %s arguments, got %d" (operationName operation) counts count
+    | NamedBuiltin operation ->
+        let name = operationName operation
+        let minCount, maxCount = operationCountRange operation
+        if minCount = maxCount then expects name minCount
+        else failwithf "%s expects %d or %d arguments, got %d" name minCount maxCount count
     | FormulaFunction(name, _) -> expects name 1
-    | Function(name, ps, _) -> failwithf "Arity mismatch: %s expects %d args, got %d" name ps.Length count
+    | Function(name, _, ps, _) -> failwithf "Arity mismatch: %s expects %d args, got %d" name ps.Length count
 
 /// Applies a callable to arguments in the written order. Fewer arguments than required give a
-/// partial: a lambda over a generated parameter for each missing argument, wrapping the full call.
-/// More arguments than the callable accepts give the arity error. A formula operation requires
-/// the count the call needs by `neededCount`.
+/// partial: one generated parameter group wrapping the full call. More arguments than the
+/// callable accepts give the arity error.
 let private applyCallable (scope: Scope) (callable: Callable) (args: Expr list) : Applied =
     let count = List.length args
-    let required, full =
-        match callable with
-        | TableBuiltin(name, builtin) -> builtin.MinArgs, fun args -> FunctionCall(name, args)
-        | EquationBuiltin(name, row) -> row.Count, fun args -> Call(variable name, args)
-        | SyntaxBuiltin row -> row.Required, row.Build
-        | FormulaBuiltin operation ->
-            neededCount operation count, fun args -> Call(variable (operationName operation), args)
-        | Function(name, ps, _) -> ps.Length, fun args -> Call(variable name, args)
-        | FormulaFunction(name, _) -> 1, fun args -> Call(variable name, args)
     match callable with
     | SyntaxBuiltin row -> row.Receive scope args
     | _ -> ()
-    if count < required then
-        match callable with
-        | FormulaFunction(_, formula) -> Partial(Formula formula)
-        | _ ->
-            let parameters = freshNames (required - count) (args |> List.map namesIn |> Set.unionMany)
-            let call = full (args @ List.map variable parameters)
+    let accepted = nextAcceptedCount callable count
+    match accepted with
+    | Some required when required > count ->
+        let partial targetNames complete =
+            let argumentNames = args |> List.map namesIn |> Set.unionMany
+            let names = freshNames (required - count) (Set.union argumentNames targetNames)
+            let full = complete (args @ List.map variable names)
             let generated name = { SymbolName = name; SourceName = None }
-            let body = List.foldBack (fun p body -> Lambda(generated p, body)) (List.tail parameters) call
-            Partial(Fn(generated (List.head parameters), body))
-    else
-        let maximum =
-            match callable with
-            | TableBuiltin(_, builtin) -> builtin.MaxArgs
-            | _ -> required
-        if count > maximum then arityError callable count
+            Partial(Fn((generated (List.head names), List.map generated (List.tail names)), full))
+        match callable with
+        | TableBuiltin(name, _) -> partial Set.empty (fun full -> FunctionCall(name, full))
+        | EquationBuiltin(name, _) -> partial Set.empty (fun full -> Call(variable name, full))
+        | SyntaxBuiltin row -> partial Set.empty row.Build
+        | NamedBuiltin operation -> partial Set.empty (fun full -> Call(variable (operationName operation), full))
+        | Function(_, target, _, _) -> partial (namesIn target) (fun full -> Call(target, full))
+        | FormulaFunction(_, formula) -> Partial(Formula formula)
+    | _ ->
+        if Option.isNone accepted then arityError callable count
         match callable with
         | TableBuiltin(name, _) -> TableCall(name, args)
         | EquationBuiltin(name, row) -> EquationCall(name, row, args)
         | SyntaxBuiltin row -> Body(row.Build args)
-        | FormulaBuiltin operation -> FormulaOperationCall(operation, args)
-        | Function(_, ps, body) -> Body(substitute (List.zip ps args |> Map.ofList) body)
+        | NamedBuiltin operation -> NamedOperationCall(operation, args)
+        | Function(_, _, ps, body) -> Body(substitute (List.zip ps args |> Map.ofList) body)
         | FormulaFunction(_, formula) -> FormulaCall(formula, List.exactlyOne args)
 
 /// The names an expression's value can depend on. The walk substitutes no arguments. It reads
@@ -720,7 +741,7 @@ let private dependencies (lookup: string -> Callable option) findBinding (expr: 
         let go' = go bound
         let visit name =
             match lookup name with
-            | Some(Function(_, ps, body)) when visitedFuns.Add name -> go (Set.ofList ps) body
+            | Some(Function(_, _, ps, body)) when visitedFuns.Add name -> go (Set.ofList ps) body
             | _ -> Set.empty
         let applicable e =
             match e with
@@ -752,7 +773,7 @@ let private dependencies (lookup: string -> Callable option) findBinding (expr: 
                 | ValueOperand -> go' argument
                 | ApplicableOperand -> goApplicable argument
             Set.unionMany (fromTarget :: List.mapi read args)
-        | Lambda(parameter, body) -> go (Set.add parameter.SymbolName bound) body
+        | Lambda(parameters, body) -> go (Set.union bound (Set.ofList (parameterNames parameters))) body
         | Expr.List entries ->
             entries
             |> List.map (function Item(_, e, _) -> goApplicable e | Text _ -> Set.empty)
@@ -1136,6 +1157,7 @@ let rec private evalValue (scope: Scope) (expr: Expr) : Value option =
             None
     match expr with
     | Number n -> Some(Scalar n)
+    | Evaluated value -> Some value
     | UnitExpr _ | Temporal _ | CalendarMonths _ -> None
     | Add(a, b) -> binary addition a b
     | Subtract(a, b) -> binary subtraction a b
@@ -1185,7 +1207,7 @@ and private algebraOperand (scope: Scope) operand =
             | None ->
                 match scope.Fun name with
                 | Some([ parameter ], body) ->
-                    let value = Fn({ SymbolName = parameter; SourceName = Some parameter }, body)
+                    let value = Fn(({ SymbolName = parameter; SourceName = Some parameter }, []), body)
                     scope.ConvertNamedFormula name (fun () -> formulaOf scope value)
                     |> Option.map Formula
                 | Some(parameters, _) -> failwithf "%s has %d parameters; symbolic algebra needs a unary function" name parameters.Length
@@ -1194,7 +1216,7 @@ and private algebraOperand (scope: Scope) operand =
 
 and private formulaOf (scope: Scope) = function
     | Formula formula -> Some formula
-    | Fn(parameter, body) ->
+    | Fn((parameter, []), body) ->
         let parameterName = scope.FreshFormulaParameter ()
         let body = substitute (Map.ofList [ parameter.SymbolName, variable parameterName ]) body
         let invalidBody () = failwith "a symbolic function needs a dimensionless scalar expression as its body"
@@ -1211,6 +1233,8 @@ and private formulaOf (scope: Scope) = function
             { ParameterName = parameterName
               Body = scalar
               SourceParameter = parameter.SourceName }
+    | Fn((_, remaining), _) ->
+        failwithf "the function has %d parameters; symbolic algebra needs a unary function" (remaining.Length + 1)
     | _ -> None
 
 and private algebraIn (scope: Scope) operation transformFormula transformExpression operand =
@@ -1279,7 +1303,8 @@ and private resolve (scope: Scope) (target: Expr) : Callable =
     | None ->
         let notAFunction shown = failwithf "%s is not a function, so it cannot be applied" shown
         match evalValue scope target with
-        | Some(Fn(parameter, body)) -> Function(defaultArg name "the function", [ parameter.SymbolName ], body)
+        | Some(Fn(parameters, body)) ->
+            Function(defaultArg name "the function", Lambda(parameters, body), parameterNames parameters, body)
         | Some(Formula formula) -> FormulaFunction(defaultArg name "the function", formula)
         | Some value -> notAFunction (printValue value)
         | None -> notAFunction ((unitChoice (evalUnitExpr scope target)).PrettyPrint())
@@ -1290,7 +1315,7 @@ and private evalApplied (scope: Scope) = function
     | Body body -> evalValue scope body
     | TableCall(name, args) -> invokeTable scope name args
     | EquationCall(name, row, args) -> invokeEquation scope name row args
-    | FormulaOperationCall(FormulaOperation.Compose, [ outer; inner ]) ->
+    | NamedOperationCall(NamedOperation.Compose, [ outer; inner ]) ->
         let read = functionOperand scope "compose needs two unary functions"
         let outer = read outer
         let inner = read inner
@@ -1298,22 +1323,62 @@ and private evalApplied (scope: Scope) = function
         | IsFunctionExpr(Identifier(Symbol _), Identifier(Symbol parameterName), body) ->
             Some(Formula { inner with ParameterName = parameterName; Body = body })
         | _ -> failwith "compose returned a function without one symbolic parameter"
-    | FormulaOperationCall(FormulaOperation.Sum, [ lo; hi; operand ]) ->
+    | NamedOperationCall(NamedOperation.Sum, [ lo; hi; operand ]) ->
         boundsIn scope "sum" lo hi |> Option.map (fun (lo, hi) -> Scalar(sumIn scope lo hi operand))
-    | FormulaOperationCall(FormulaOperation.Integrate, [ variableSlot; operand ]) ->
+    | NamedOperationCall(NamedOperation.Integrate, [ variableSlot; operand ]) ->
         match written variableSlot with
         | Variable(Identifier(Symbol name)) ->
             let integrate variable = indefiniteIntegralIn scope variable
             inVariable scope "integrate" name integrate integrate operand
         | _ -> failwith "integrate expects the integration variable first: integrate(x, expression)"
-    | FormulaOperationCall(FormulaOperation.Integrate, [ a; b; operand ]) ->
+    | NamedOperationCall(NamedOperation.Integrate, [ a; b; operand ]) ->
         boundsIn scope "integrate" a b |> Option.map (fun (a, b) -> Scalar(definiteIntegralIn scope a b operand))
-    | FormulaOperationCall(operation, args) ->
+    | NamedOperationCall(NamedOperation.Map, [ target; list ]) ->
+        let callback, entries = listOperands scope "map" 1 target list
+        entries
+        |> List.mapi (fun position entry ->
+            match entry with
+            | Item(_, expr, label) ->
+                let result = applyListItem scope "map" (position + 1) callback [ expr ]
+                Item("", Evaluated result, label)
+            | Text _ -> entry)
+        |> Listed
+        |> Some
+    | NamedOperationCall(NamedOperation.Fold, [ target; seed; list ]) ->
+        let callback, entries = listOperands scope "fold" 2 target list
+        let initial = listResult "fold seed" (evalValue scope seed)
+        let rec combine position accumulator = function
+            | Item(_, expr, _) :: rest ->
+                let result = applyListItem scope "fold" position callback [ Evaluated accumulator; expr ]
+                combine (position + 1) result rest
+            | Text _ :: rest -> combine (position + 1) accumulator rest
+            | [] -> accumulator
+        Some(combine 1 initial entries)
+    | NamedOperationCall(operation, args) ->
         failwithf "%s received %d arguments, which applyCallable rules out" (operationName operation) args.Length
     | FormulaCall(formula, argument) ->
         let evaluate () = evalValue scope argument |> Option.map (scalarOf "a symbolic function")
         applyFormula formula evaluate |> Option.map Scalar
     | Partial value -> Some value
+
+/// Resolve and check the callback before computing the list or seed.
+and private listOperands (scope: Scope) name count target list =
+    let callback = resolve scope target
+    if not (acceptsCount callback count) then
+        let arguments = if count = 1 then "argument" else "arguments"
+        failwithf "%s needs a function callable with %d %s" name count arguments
+    match evalValue scope list with
+    | Some(Listed entries) -> callback, entries
+    | _ -> failwithf "%s needs a list as its last argument" name
+
+and private listResult context = function
+    | Some value -> value
+    | None -> failwithf "%s cannot return a unit-bearing, date or statement result" context
+
+and private applyListItem (scope: Scope) name position callback args =
+    try applyCallable scope callback args |> evalApplied scope |> listResult "the callback"
+    with Microsoft.FSharp.Core.Operators.Failure message ->
+        failwithf "%s entry %d: %s" name position message
 
 /// A table builtin computes its arguments, then applies. An equation as the first argument
 /// applies the builtin to each side.
@@ -1341,7 +1406,7 @@ and private invokeEquation (scope: Scope) name (row: EquationRow) args =
         | None -> failwithf "%s: unit-bearing results are not supported" name
     match evalValue scope (List.last args) with
     | Some(Eqn q) -> Some(row.Run (List.truncate (row.Count - 1) args |> List.map applyTo) q)
-    | Some(Listed _) -> failwith listOnlyTrace
+    | Some(Listed _) -> failwith listConsumers
     | _ when row.Count = 1 -> failwithf "%s requires an equation argument" name
     | _ -> failwithf "%s requires an equation as its last argument" name
 
@@ -1380,6 +1445,7 @@ and private evalUnitExpr (scope: Scope) (expr: Expr) : UnitEvaluation =
     let inUnits operation e = evaluate e |> asUnitExpr operation
     match expr with
     | Number n -> UnitValue(Units.UnitsExpr.Const n)
+    | Evaluated value -> unitOfValue (Some value)
     | Temporal literal -> TemporalValue(temporalLiteral scope literal)
     | CalendarMonths(months, coefficient, unit) -> CalendarSpan(months, coefficient * unitLiteralValue unit)
     | UnitExpr(e, unit) ->
@@ -1429,14 +1495,14 @@ and private unitApplied (scope: Scope) = function
         applyFormula formula evaluate |> Option.map Scalar |> unitOfValue
     // A sum or integral takes dimensionless bounds and expressions only. Each one becomes its
     // amount, and the scalar evaluator computes the call.
-    | FormulaOperationCall((FormulaOperation.Sum | FormulaOperation.Integrate) as operation, args) ->
+    | NamedOperationCall((NamedOperation.Sum | NamedOperation.Integrate) as operation, args) ->
         let amount arg =
             match evalUnitExpr scope arg |> dimensionlessAmount with
             | Some value -> Number value
             | None -> failwithf "%s: unit-bearing arguments are not supported" (operationName operation)
         let scalarSlots = match args with [ _; _ ] -> [ 1 ] | _ -> [ 0; 1 ]
         let args = args |> List.mapi (fun i arg -> if List.contains i scalarSlots then amount arg else arg)
-        unitOfValue (evalApplied scope (FormulaOperationCall(operation, args)))
+        unitOfValue (evalApplied scope (NamedOperationCall(operation, args)))
     | applied -> unitOfValue (evalApplied scope applied)
 
 and private unitBuiltin (scope: Scope) name args =
@@ -1634,8 +1700,8 @@ let private renderBlock startText (entries: ListEntry list) (record: Collections
         | Text comment, _ -> [ sprintf "%d: %s" position comment ]
         | Item(_, _, Some label), Some value -> [ sprintf "%d: %s:" position label; sprintf "⟹ %s" value ]
         | Item(_, _, None), Some value -> [ sprintf "%d: ⟹ %s" position value ]
-        | Item(text, _, Some label), None -> [ sprintf "%d: %s: %s" position label (onOneLine text) ]
-        | Item(text, _, None), None -> [ sprintf "%d: %s" position (onOneLine text) ]
+        | Item(text, expr, Some label), None -> [ sprintf "%d: %s: %s" position label (listItemText text expr) ]
+        | Item(text, expr, None), None -> [ sprintf "%d: %s" position (listItemText text expr) ]
     let start = recorded 0 |> Option.defaultWith (fun () -> startAsWritten startText)
     let items =
         entries

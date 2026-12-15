@@ -624,6 +624,28 @@ Then run an FSI harness like:
 #load @"C:\Users\cybernetic\source\repos\Simple-Symbolics\Simple-Symbolics\MathNotes\Control\control-as-inference.fsx"
 ```
 
+A Release build of `commandline-calc` also contains the library and its
+runtime dependencies. From the repository root, start `dotnet fsi` and load
+the assemblies in this order:
+
+```fsharp
+#r "commandline-calc/bin/Release/net8.0/IntSharpCore.dll"
+#r "commandline-calc/bin/Release/net8.0/Prelude.dll"
+#r "commandline-calc/bin/Release/net8.0/MathNet.Numerics.dll"
+#r "commandline-calc/bin/Release/net8.0/MathNet.Numerics.FSharp.dll"
+#r "commandline-calc/bin/Release/net8.0/MathNet.Symbolic.Ext.dll"
+#r "commandline-calc/bin/Release/net8.0/Simple-Symbolics.dll"
+```
+
+The symbolic library does not require a separate reference to `FSharp.Data.dll`.
+The runtime copy of that DLL does not contain its type provider's design-time
+assembly, so referencing it directly in FSI raises FS3031. A script that uses
+`JsonProvider` can load the NuGet package before the local references instead:
+
+```fsharp
+#r "nuget: FSharp.Data, 6.4.0"
+```
+
 For the final rendered document, prefer the renderer's expected package/reference
 setup and disable checks. For local authoring, prefer the local DLL plus harness
 when you need new library changes.

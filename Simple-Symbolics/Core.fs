@@ -2260,29 +2260,37 @@ module Rational =
     open Prelude.Common
 
     /// <summary>
+    /// Converts a finite numeric expression or interval to an English-language description,
+    /// returning <c>None</c> for non-numeric or non-finite values.
+    /// </summary>
+    /// <param name="n">Rounding precision.</param>
+    /// <param name="x">Expression to convert.</param>
+    /// <returns>English string representation of the numeric value, or <c>None</c>.</returns>
+    let tryToEnglish n x =
+        let finiteFloat e =
+            match Expression.toFloat e with
+            | Some f when Double.IsFinite f -> Some f
+            | _ -> None
+        match x with
+        | IntervalF i ->
+            let struct(a, b) = i.Pair
+            if Double.IsFinite a && Double.IsFinite b then
+                Some $"{numberToEnglish n a} to {numberToEnglish n b}"
+            else None
+        | Interval(l, r) ->
+            match finiteFloat l, finiteFloat r with
+            | Some a, Some b -> Some $"{numberToEnglish n a} to {numberToEnglish n b}"
+            | _ -> None
+        | _ ->
+            finiteFloat x |> Option.map (numberToEnglish n)
+
+    /// <summary>
     /// Converts a numeric expression to an English-language description.
     /// </summary>
     /// <param name="n">Rounding precision.</param>
     /// <param name="x">Expression to convert.</param>
     /// <returns>English string representation of the numeric value.</returns>
-    let toEnglish n x =
-        match x with
-        | IntervalF i ->
-            let (a,b) = i.Pair.ToTuple()
-            let l = numberToEnglish n a
-            let r = numberToEnglish n b
-            $"{l} to {r}"
-        | Interval(l,r) -> 
-            match(Expression.toFloat l, Expression.toFloat r) with
-            | Some a, Some b -> 
-                let l = numberToEnglish n a
-                let r = numberToEnglish n b
-                $"{l} to {r}"
-            | _ -> ""
-        | _ ->
-            match Expression.toFloat x with
-            | None -> ""
-            | Some f -> numberToEnglish n f
+    let toEnglish n x = tryToEnglish n x |> Option.defaultValue ""
 
     /// floor(log10 |f|) for a nonzero rational, counted from the digits of its numerator and
     /// denominator, so it is exact where a float logarithm overflows or loses the last place.

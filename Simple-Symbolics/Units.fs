@@ -822,14 +822,13 @@ let simplifyUnitDescAux suppressDesc numsimplify (u : Units) =
             + space() + fmt u.Unit
     
     // An amount of money shows its cents below a million and reads in words from a million up.
-    // Rational.toEnglish keeps only three significant digits below a million, so it serves the words.
+    // Rational.tryToEnglish keeps only three significant digits below a million, so it serves the words.
     let fmtAmount (e : Expression) =
         let e' = Expression.simplify e
         match Expression.toFloat e' with
         | Some f when abs f < 1e6 -> f.ToString("N2", System.Globalization.CultureInfo.InvariantCulture)
         | _ ->
-            let s = Rational.toEnglish 2 e'
-            if s = "" then fmt (numsimplify e') else s
+            Rational.tryToEnglish 2 e' |> Option.defaultWith (fun () -> fmt (numsimplify e'))
         
     if u.Unit = usd.Unit then 
         let amount = tounits usd u   
@@ -929,6 +928,37 @@ let simplifyUnitDescAux suppressDesc numsimplify (u : Units) =
 /// Describes a quantity in the best-fitting registered unit, its number to 4 significant digits.
 let simplifyUnitDesc (u : Units) =
     simplifyUnitDescAux false (fun c -> Rational.round(c, sigDigits = 4)) u
+
+/// Returns the retained display basis for formatting `u`, if any.
+/// A dimensionless value keeps a named dimensionless basis (such as `deg`),
+/// while dropping `UnitDisplay.One` and cancelled quotients (such as `m/m` or `cm/m`).
+let retainedDisplayBasis (u : Units) =
+    let rec hasQuotient = function
+        | UnitDisplay.Quotient _ -> true
+        | UnitDisplay.Product(a, b) -> hasQuotient a || hasQuotient b
+        | UnitDisplay.Power(a, _) | UnitDisplay.Scaled(_, a) -> hasQuotient a
+        | UnitDisplay.One | UnitDisplay.Named _ -> false
+    u.DisplayBasis
+    |> Option.filter (fun b ->
+        b.Dimension = u.Unit
+        && b.Notation <> UnitDisplay.One
+        && (u.Unit <> 1Q || not (hasQuotient b.Notation)))
+
+/// Formats `u` using `policy` for its coefficient in its retained display basis,
+/// falling back to the canonical dimension basis without rescaling or adding a kind suffix.
+/// A retained named dimensionless basis is kept even when `u.Unit = 1Q`.
+let formatQuantityWith (policy : Expression -> Expression * string) (u : Units) =
+    let basis =
+        retainedDisplayBasis u
+        |> Option.orElseWith (fun () ->
+            if u.Unit = 1Q then None else UnitDisplayBasis.canonical u.Unit)
+    match basis with
+    | Some b ->
+        UnitDisplay.formatQuantity policy (UnitDisplayBasis.coefficient b u.Quantity) b.Notation
+    | None when u.Unit = 1Q ->
+        snd (policy u.Quantity)
+    | None ->
+        UnitDisplay.formatQuantity policy u.Quantity UnitDisplay.One + space() + fmt u.Unit
 
 let replace (defs : seq<Expression * Units>) e =
     let env =

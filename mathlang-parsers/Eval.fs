@@ -1295,6 +1295,28 @@ let evalExpr (scope: Scope) e =
 
 let private unitOutcome (scope: Scope) e = unitChoice (evalUnitExpr scope e)
 
+let private engPrecision precisionOpt =
+    let p = defaultArg precisionOpt 0
+    if p < 0 || p > 15 then failwith "eng: the precision must be an integer from 0 to 15"
+    p
+
+let private formatEnglish precision (value: Expression) =
+    match Rational.tryToEnglish precision value with
+    | Some text -> text
+    | None -> failwith "eng requires a finite numeric value"
+
+let private floatPolicy coefficient =
+    let shown = Rational.round(coefficient, sigDigits = 6)
+    shown, fmt shown
+
+let private engPolicy precision coefficient =
+    let text = (formatEnglish precision coefficient).Replace(" ", space())
+    let shown =
+        match Expression.toFloat coefficient with
+        | Some f -> ofFloat f
+        | None -> coefficient
+    shown, text
+
 /// A statement's result from the scalar evaluator, or, for a statement that needs the unit
 /// evaluator, the unit evaluator's computation of the statement. A trace line shows its steps
 /// only for a Computed result, because the unit evaluator records no items.
@@ -1304,6 +1326,27 @@ type private Statement =
 
 let rec private statementOf (scope: Scope) (expr: Expr) : Statement =
     let inUnits operation e = evalUnitExpr scope e |> asUnitExpr operation
+    let convertToUnit e targetExpr =
+        let _, target = unitTarget targetExpr
+        let value = inUnits "unit conversion" e |> evalUnitValue |> applyCurrencyFriction [target]
+        conversionCount (targetExpr, target) value, target
+    let formatUnit modifier isFloat policy e =
+        match written e with
+        | ForcedUnitOutput(inner, targetExpr) ->
+            let count, target = convertToUnit inner targetExpr
+            let basis = unitExprToBasis (targetExpr.Simplify())
+            if isFloat && target.Unit = 1Q && basis.Notation = Units.UnitDisplay.One then
+                PureExpression(Rational.round(count, sigDigits = 6))
+            else
+                String(Units.UnitDisplay.formatQuantity policy count basis.Notation)
+        | ForcedCompoundUnitOutput _ ->
+            failwithf "%s cannot format a compound unit conversion" modifier
+        | _ ->
+            let value = inUnits modifier e |> evalUnitValue
+            if isFloat && value.Unit = 1Q && (Units.retainedDisplayBasis value).IsNone then
+                PureExpression(Rational.round(value.Quantity, sigDigits = 6))
+            else
+                String(Units.formatQuantityWith policy value)
     let ofValue needsUnits = function
         | Some value -> Computed(choiceOf value)
         | None -> NeedsUnits needsUnits
@@ -1339,24 +1382,22 @@ let rec private statementOf (scope: Scope) (expr: Expr) : Statement =
     | DefineUnit _ -> Computed NoExpression
     | ForcedUnitOutput(e, u) ->
         NeedsUnits(fun () ->
-            let _, target = unitTarget u
-            let value = inUnits "unit conversion" e |> evalUnitValue |> applyCurrencyFriction [target]
-            ForcedUnitExpression(conversionCount (u, target) value, u, target))
+            let count, target = convertToUnit e u
+            ForcedUnitExpression(count, u, target))
     | ForcedCompoundUnitOutput(e, us) ->
         NeedsUnits(fun () ->
             let targets = us |> List.map unitTarget
             let value = inUnits "unit conversion" e |> evalUnitValue |> applyCurrencyFriction (targets |> List.map snd)
             ForcedUnitCompoundExpr(toCompoundUnits targets value))
-    | FormatFloat _ ->
-        match evalExpr scope expr with
-        | Some v -> Computed(PureExpression v)
-        | None -> Computed(PureExpression (Expression.Symbol "Could not format as float."))
+    | FormatFloat e ->
+        match evalValue scope e with
+        | Some v -> Computed(PureExpression(Rational.round(scalarOf "float" v, sigDigits = 6)))
+        | None -> NeedsUnits(fun () -> formatUnit "float" true floatPolicy e)
     | FormatToEnglish(e, precisionOpt) ->
-        match evalExpr scope e with
-        | Some value ->
-            let p = defaultArg precisionOpt 0
-            Computed(String(Rational.toEnglish p value))
-        | None -> Computed(String "Could not format to English.")
+        let precision = engPrecision precisionOpt
+        match evalValue scope e with
+        | Some v -> Computed(String(formatEnglish precision (scalarOf "eng" v)))
+        | None -> NeedsUnits(fun () -> formatUnit "eng" false (engPolicy precision) e)
     | SolveFor(domain, target, equation) ->
         match written target, written equation with
         | Variable(Identifier(Symbol name) as t), Equation(eql, eqr) ->

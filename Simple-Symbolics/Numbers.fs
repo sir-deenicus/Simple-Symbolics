@@ -43,10 +43,13 @@ let pow10ToSIPrefix = function
 
 /// <summary>Formats a float as an English-readable number with large-number magnitude suffixes.</summary>
 let numberToEnglish n (x:float) =
+    let culture = System.Globalization.CultureInfo.InvariantCulture
     if x = 0. then "zero"
-    elif x < 1_000_000. then 
-        if n > 6 then string (log10bucket n x)
-        else (log10bucket n x).ToString("N" + string n)
+    elif absf x < 1_000_000. then
+        let magnitude = log10bucket n (absf x)
+        let bucketed = if x < 0. && magnitude <> 0. then -magnitude else magnitude
+        if n > 6 then bucketed.ToString(culture)
+        else bucketed.ToString("N" + string n, culture)
     else
         let p = floorf(log10f (absf x))
         let r = bucketRange 0 3. p

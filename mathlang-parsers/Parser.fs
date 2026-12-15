@@ -303,7 +303,7 @@ let private keyword word =
     attempt (skipString word .>> notFollowedBy (satisfy isIdentifierChar))
 
 let private unreserved : Parser<unit, ParseState> =
-    notFollowedByL (choice (List.map keyword ["now"; "today"; "tomorrow"; "mod"; "trace"; "open"])) "reserved word"
+    notFollowedByL (choice (List.map keyword ["now"; "today"; "tomorrow"; "mod"; "trace"; "open"; "undef"; "list"])) "reserved word"
 
 let private unitName =
     unreserved >>. many1SatisfyL isLetter "unit name"
@@ -957,9 +957,17 @@ do
     // open x. A statement written alone on a line, as an assignment is.
     let openParser : Parser<Expr, ParseState> = keyword "open" >>. ws1 >>. identifierString |>> Open
 
+    // undef unit widgets, undef units, list units. Statements written alone on a line, as open is.
+    let unitCommandParser : Parser<Expr, ParseState> =
+        let undef =
+            keyword "undef" >>. ws1 >>.
+                (keyword "units" >>% ClearUnits <|> (keyword "unit" >>. ws1 >>. unitName |>> RemoveUnit))
+        let list = keyword "list" >>. ws1 >>. keyword "units" >>% ListUnits
+        (undef <|> list) |>> UnitCommand
+
     // Definitions are recognised only at the start of a line, so `f(x) = 3` inside an
     // expression (e.g. after `solve for x in`) is an equation.
-    statementRef.Value <- assignParser <|> openParser <|> functionDefParser <|> expr
+    statementRef.Value <- assignParser <|> openParser <|> unitCommandParser <|> functionDefParser <|> expr
 
     exprRef.Value <-
         pipe2 pipeline (opt outputModifierParser) (fun e modifierOpt ->

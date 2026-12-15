@@ -1146,7 +1146,7 @@ let rec private evalValue (scope: Scope) (expr: Expr) : Value option =
     | Recorded(position, child) -> recordedValue scope evaluate position child
     | Hold operand -> Some(holdValue scope operand)
     | ForcedUnitOutput _ | ForcedCompoundUnitOutput _ | DefineUnit _ | FormatToEnglish _ | SolveFor _
-    | DefineFunction _ | Assign _ | Open _ -> None
+    | DefineFunction _ | Assign _ | Open _ | UnitCommand _ -> None
 
 /// A bare algebra operand can name a user function when it has no variable binding.
 and private algebraOperand (scope: Scope) operand =
@@ -1456,6 +1456,7 @@ let rec private statementOf (scope: Scope) (expr: Expr) : Statement =
     | DefineFunction(name, _, _) -> Computed(EvaluationError(sprintf "%s can only be defined at the start of a line" name))
     | Assign(name, _) -> Computed(EvaluationError(sprintf "%s can only be assigned at the start of a line" name))
     | Open _ -> Computed(EvaluationError "open can only be used at the start of a line")
+    | UnitCommand _ -> Computed(EvaluationError "undef and list can only be used at the start of a line")
     | FunctionCall(name, args) -> applyCallable scope (TableBuiltin(name, builtins.[name])) args |> ofApplied
     | Call(target, args) -> applyCall scope target args |> ofApplied
     // A binding and a trace's plain chain are statements, so reading a variable bound to a solve,
@@ -1678,6 +1679,14 @@ let evalLine (env: Env) (e: Expr) : aval<LineOutcome> =
         | Open name ->
             if env.Unassign name then constant (String(sprintf "opened %s" name))
             else constant (String(sprintf "%s has no value to remove" name))
+        | UnitCommand(RemoveUnit name) ->
+            constant (String(if env.RemoveCustomUnit name then sprintf "removed %s" name else sprintf "%s is not a custom unit" name))
+        | UnitCommand ClearUnits ->
+            let removed = env.ClearCustomUnits()
+            constant (String(if removed = 0 then "no custom units to remove" else sprintf "removed %d custom units" removed))
+        | UnitCommand ListUnits ->
+            let names = env.CurrentCustomUnits |> Seq.sort |> Seq.toList
+            constant (String(if names.IsEmpty then "no custom units" else String.concat ", " names))
         | Trace(start, startText, steps) -> live (fun scope -> traceLine scope start startText steps)
         | e -> live (fun scope -> [], evalStatement scope e)
     with Microsoft.FSharp.Core.Operators.Failure msg -> constant (EvaluationError msg)

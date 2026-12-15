@@ -955,16 +955,41 @@ let private simplifyIn (scope: Scope) level (value: Expression) =
     | SimplificationLevel.High -> scope.Bounded "simplify fuller" [ value ] value (fun _ -> value.simplify level)
     | _ -> value.simplify level
 
-let private boundedBuiltins : (string * (Threading.CancellationToken -> Expression list -> Expression)) list =
-    [ "expand", fun token values -> Algebraic.expandWithCancellation token (List.head values)
-      "factor", fun _ values -> applyBuiltin "factor" values ]
+type private BoundedBuiltin =
+    { Command: string
+      ShouldBound: Expression list -> bool
+      Fallback: Expression list -> Expression
+      Run: Threading.CancellationToken -> Expression list -> Expression }
+
+let private isNonNegativeIntegerArg = function
+    | [ Expression.Number n ] -> n.IsInteger && n.Numerator.Sign >= 0
+    | _ -> false
+
+let private evalFactorialWithCancellation token = function
+    | [ Expression.Number n ] when n.IsInteger && n.Numerator.Sign >= 0 ->
+        NumberProperties.factorialWithCancellation token n.Numerator |> Expression.FromInteger
+    | values -> applyBuiltin "factorial" values
+
+let private boundedBuiltins =
+    [ { Command = "expand"
+        ShouldBound = fun _ -> true
+        Fallback = List.head
+        Run = fun token values -> Algebraic.expandWithCancellation token (List.head values) }
+      { Command = "factor"
+        ShouldBound = fun _ -> true
+        Fallback = List.head
+        Run = fun _ values -> applyBuiltin "factor" values }
+      { Command = "factorial"
+        ShouldBound = isNonNegativeIntegerArg
+        Fallback = List.head >> fun x -> Expression.Function(Fac, x)
+        Run = evalFactorialWithCancellation } ]
 
 /// Applies a builtin. The arity is checked before any bounded run, so a malformed call reports
-/// its arity error under any limit. expand and factor run bounded.
+/// its arity error under any limit. expand, factor and non-negative integer factorial run bounded.
 let private applyBuiltinIn (scope: Scope) name (values: Expression list) =
     validateBuiltinArity name (List.length values)
-    match boundedBuiltins |> List.tryFind (fun (command, _) -> System.String.Equals(command, name, StringComparison.OrdinalIgnoreCase)) with
-    | Some(command, apply) -> scope.Bounded command values (List.head values) (fun token -> apply token values)
+    match boundedBuiltins |> List.tryFind (fun row -> System.String.Equals(row.Command, name, StringComparison.OrdinalIgnoreCase) && row.ShouldBound values) with
+    | Some row -> scope.Bounded row.Command values (row.Fallback values) (fun token -> row.Run token values)
     | None -> applyBuiltin name values
 
 /// A sum's closed form: the body expanded and split over its summands, the factors free of the

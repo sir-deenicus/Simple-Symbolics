@@ -605,8 +605,17 @@ let primeSeive n =
             gen prime
     gen 2
 
+/// <summary>Computes the factorial of a BigInteger, checking the cancellation token periodically during long products.</summary>
+let factorialWithCancellation (token: System.Threading.CancellationToken) (n: BigInteger) =
+    let rec loop (i: BigInteger) (acc: BigInteger) (step: int) =
+        if i > n then acc
+        else
+            if step &&& 255 = 0 then token.ThrowIfCancellationRequested()
+            loop (i + 1I) (acc * i) (step + 1)
+    loop 2I 1I 0
+
 /// <summary>Computes the factorial of a BigInteger.</summary>
-let factorial (n : BigInteger) = List.fold (*) 1I [ 2I..n ]
+let factorial (n : BigInteger) = factorialWithCancellation System.Threading.CancellationToken.None n
 
 /// <summary>Recursively factorizes a value by peeling off the largest factor at each step.
 /// The `factor` function should return the full decomposition as a list (e.g. [x; a; b] where x = a*b).

@@ -992,12 +992,6 @@ let private unitOfValue = function
     | Some value -> UnitValue(Units.UnitsExpr.Const(scalarOf "a calculation with units" value))
     | None -> failwith "invalid unit expression"
 
-let private dimensionlessAmount = function
-    | UnitValue units ->
-        let value = evalUnitValue units
-        if value.Unit = 1Q then Some value.Quantity else None
-    | _ -> None
-
 let private libraryFunction formula =
     MathNet.Symbolics.Utils.Fn.fxn "f" (Expression.Symbol formula.ParameterName) formula.Body
 
@@ -1272,11 +1266,12 @@ and private unitApplied (scope: Scope) = function
     | Body body -> evalUnitExpr scope body
     | TableCall(name, args) -> unitBuiltin scope name args
     | FormulaCall(formula, argument) ->
-        let evaluate () =
-            match evalUnitExpr scope argument |> dimensionlessAmount with
-            | Some amount -> Some amount
-            | None -> failwith "a symbolic function needs a dimensionless argument"
-        applyFormula formula evaluate |> Option.map Scalar |> unitOfValue
+        let parameter = Expression.Symbol formula.ParameterName
+        if containsVar parameter formula.Body then
+            let value = evalUnitExpr scope argument |> asUnitExpr "a symbolic function" |> evalUnitValue
+            UnitValue(Units.UnitsExpr.Val(Units.replace [ parameter, value ] formula.Body))
+        else
+            UnitValue(Units.UnitsExpr.Const formula.Body)
     | applied -> unitOfValue (evalApplied scope applied)
 
 and private unitBuiltin (scope: Scope) name args =

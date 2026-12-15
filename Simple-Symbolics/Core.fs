@@ -1347,7 +1347,8 @@ module Expression =
     /// </summary>
     /// <remarks>
     /// Simplifies single-element sums/products, evaluates integer powers of numbers,
-    /// removes multiplicative identity factors, and flattens nested sums/products.
+    /// folds numeric floor and ceiling applications, removes multiplicative identity
+    /// factors, and flattens nested sums/products.
     /// Does not perform trigonometric simplification or square root extraction.
     /// </remarks>
     /// <param name="x">Expression to simplify.</param>
@@ -1377,6 +1378,16 @@ module Expression =
                 (List.map simplifyLite
                      (collectNestedSumOrProduct isMinOrMax l)))
         | FunctionN(fn, l) -> FunctionN(fn, List.map simplifyLite l)
+        | Function(Floor, f) ->
+            match simplifyLite f with
+            | Number n -> ofBigInteger (BigRational.floor n)
+            | Approximation (Real r) -> ofFloat (floorf r)
+            | f' -> Operators.apply Floor f'
+        | Function(Ceil, f) ->
+            match simplifyLite f with
+            | Number n -> ofBigInteger (BigRational.ceil n)
+            | Approximation (Real r) -> ofFloat (ceilf r)
+            | f' -> Operators.apply Ceil f'
         | Function(fn, f) -> Operators.apply fn (simplifyLite f)
         | x -> x
 

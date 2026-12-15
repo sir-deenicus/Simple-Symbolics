@@ -109,4 +109,52 @@ let tests =
             Expect.equal (feetOnly (rational -1 1)) "-1 ft" "a whole negative foot"
             Expect.equal (feetOnly (rational -1 2)) "-6 in" "the zero feet are dropped and the inches take the sign"
         }
+
+        test "Units.replace preserves dimension and display basis through abs" {
+            let t = Expression.Symbol "t"
+            let input = -3 * Units.km
+            let actual = Units.replace [ t, input ] (Function(Abs, t))
+            Expect.equal actual.Quantity 3000Q "magnitude in base unit"
+            Expect.equal actual.Unit Units.meter.Unit "dimension preserved"
+            Expect.equal actual.DisplayBasis input.DisplayBasis "display basis preserved"
+        }
+
+        test "Units.replace delegates power 1/2 to Units.Sqrt" {
+            let t = Expression.Symbol "t"
+            let scaledSquare = Units.replace [ t, 4 * Units.cm ** 2 ] (t ** (1Q / 2Q))
+            Expect.equal (scaledSquare.Quantity, scaledSquare.Unit) ((2 * Units.cm).Quantity, Units.meter.Unit) "sqrt(4 cm^2) = 2 cm"
+            let nonSquare = Units.replace [ t, 3 * Units.meter ] (t ** (1Q / 2Q))
+            let expected = Units.Units.Sqrt (3 * Units.meter)
+            Expect.equal (nonSquare.Quantity, nonSquare.Unit) (expected.Quantity, expected.Unit) "sqrt(3 m) = sqrt(3) m^(1/2)"
+        }
+
+        test "Units.replace evaluates a substituted dimensionless exponent" {
+            let t = Expression.Symbol "t"
+            let n = Expression.Symbol "n"
+            let ratio = (5 * Units.meter) / (2 * Units.meter)
+            let actual = Units.replace [ t, 3 * Units.meter; n, ratio ] (t ** Function(Floor, n))
+            Expect.equal (actual.Quantity, actual.Unit) (9Q, Units.meter.Unit ** 2) "(3 m)^floor(5/2) = 9 m^2"
+        }
+
+        test "Units.replace respects bound variables while substituting free parameters in binding heads" {
+            let x = Expression.Symbol "x"
+            let t = Expression.Symbol "t"
+            let three = (3 * Units.meter) / Units.meter
+            let shadowed = Units.replace [ x, three ] (Utils.diff x (x ** 2Q))
+            Expect.equal (shadowed.Quantity, shadowed.Unit) (Expression.simplify (Utils.diff x (x ** 2Q)), 1Q) "bound variable and shadowed body stay unchanged"
+            let withFree = Units.replace [ t, three ] (Utils.diff x (t * x))
+            Expect.equal (withFree.Quantity, withFree.Unit) (Expression.simplify (Utils.diff x (3Q * x)), 1Q) "free parameter substitutes inside derivative body"
+        }
+
+        test "Units.replace rejects invalid unit-bearing arguments and non-numeric unit exponents" {
+            let t = Expression.Symbol "t"
+            let n = Expression.Symbol "n"
+            let length = 3 * Units.meter
+            Expect.throws (fun () -> Units.replace [ t, length ] (Function(Sin, t)) |> ignore) "unit-bearing function argument fails"
+            Expect.throws (fun () -> Units.replace [ t, length ] (2Q ** t) |> ignore) "unit-bearing exponent fails"
+            Expect.throws (fun () -> Units.replace [ t, length ] (FunctionN(Function.Log, [ t; 4Q ])) |> ignore) "unit-bearing log slot fails"
+            Expect.throws (fun () -> Units.replace [ t, length ] (t ** n) |> ignore) "symbolic exponent on unit-bearing base fails"
+            let dimensionlessPower = Units.replace [ t, Units.Units(2Q, 1Q) ] (t ** n)
+            Expect.equal (dimensionlessPower.Quantity, dimensionlessPower.Unit) (2Q ** n, 1Q) "symbolic exponent on dimensionless base succeeds"
+        }
     ]

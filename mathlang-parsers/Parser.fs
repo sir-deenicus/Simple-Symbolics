@@ -790,7 +790,7 @@ let term =
 let stepParameter = "_1"
 
 let private overStepParameter op operand =
-    Lambda(stepParameter, op (Variable(Expression.Symbol stepParameter), operand))
+    Lambda({ SymbolName = stepParameter; SourceName = None }, op (Variable(Expression.Symbol stepParameter), operand))
 
 /// `*2`, `/2` and `^2`: an operator whose left operand is missing. The operand is what the
 /// operator takes on its right in ordinary arithmetic.
@@ -882,7 +882,7 @@ do
     // `name -> body`. The body extends as far right as an expression can.
     let lambda =
         pipe2 (attempt (identifierString .>> ws .>> pstring "->" .>> ws)) pipeline (fun parameter body ->
-            Lambda(parameter, body))
+            Lambda({ SymbolName = parameter; SourceName = Some parameter }, body))
 
     let rightSide =
         choice

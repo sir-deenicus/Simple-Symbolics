@@ -96,6 +96,11 @@ type TemporalLiteral =
     | Now
     | Instant of DateTimeOffset
 
+/// The current binding symbol and the parameter name as written by the user.
+type LambdaParameter =
+    { SymbolName: string
+      SourceName: string option }
+
 type Expr = 
     | Number of Expression
     | Temporal of TemporalLiteral
@@ -125,7 +130,7 @@ type Expr =
     | Call of target: Expr * args: Expr list
     | Assign of string * Expr
     /// `name -> body`, a function of one parameter.
-    | Lambda of string * Expr
+    | Lambda of parameter: LambdaParameter * body: Expr
     /// `[a; b, "label"; "comment"]`, kept as written until a consumer reads an entry.
     | List of ListEntry list
     /// `trace start list`. The steps give a list: a List node or a name bound to one.
@@ -190,7 +195,7 @@ let mapChildren (f: Expr -> Expr) expr =
 /// Builtin names outside the builtin table: the evaluator implements them, and the parser
 /// reserves them, so no user function can take one of these names. Names are case-insensitive.
 let namedBuiltinNames =
-    set [ "D"; "simplify"; "hold"; "applyToLeft"; "applyToRight"; "swap"; "eqLeft"; "eqRight" ]
+    set [ "D"; "simplify"; "compose"; "hold"; "applyToLeft"; "applyToRight"; "swap"; "eqLeft"; "eqRight" ]
     |> Set.map (fun name -> name.ToLowerInvariant())
 
 /// A built-in function: the range of argument counts it accepts, and its implementation.

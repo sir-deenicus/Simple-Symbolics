@@ -187,5 +187,12 @@ let tests =
 
             let symbolic = Units.replace [ y, a * Units.meter; x, threeM ] (FunctionN(Min, [ y; x ]))
             Expect.equal (symbolic.Quantity, symbolic.Unit) (FunctionN(Min, [ a; 3Q ]), Units.meter.Unit) "symbolic same-unit arguments stay unevaluated with shared unit"
+
+            let bigLo = Expression.FromInteger 9007199254740992I * Units.meter
+            let bigHi = Expression.FromInteger 9007199254740993I * Units.meter
+            let exactMax = Units.replace [ x, bigLo; y, bigHi ] (FunctionN(Max, [ x; y ]))
+            Expect.equal exactMax.Quantity bigHi.Quantity "exact rational max distinguishes adjacent 2^53 integers"
+            let exactMin = Units.replace [ x, bigHi; y, bigLo ] (FunctionN(Min, [ x; y ]))
+            Expect.equal exactMin.Quantity bigLo.Quantity "exact rational min distinguishes adjacent 2^53 integers"
         }
     ]

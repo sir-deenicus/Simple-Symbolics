@@ -978,22 +978,34 @@ let replace (defs : seq<Expression * Units>) e =
         if isDimensionless u then u.Quantity
         else failwith $"{fnName} requires a dimensionless argument, got {u.UnitLabel}"
 
-    let chooseMinMax mf pick (args : Units list) =
+    let chooseMinMax mf (args : Units list) =
+        let pick key list =
+            match mf with
+            | Min -> List.minBy key list
+            | _ -> List.maxBy key list
         match args with
         | [] -> Units(FunctionN(mf, []), 1Q)
         | first :: rest ->
             match rest |> List.tryFind (fun u -> u.Unit <> first.Unit) with
             | Some mismatch -> failwith $"Units don't match {first.UnitLabel}, {mismatch.UnitLabel}"
             | None ->
+                let exactRational (u : Units) =
+                    match u.Quantity with
+                    | Number q -> Some(u, q)
+                    | _ -> None
                 let finiteReal (u : Units) =
                     match Expression.toFloat u.Quantity with
                     | Some r when System.Double.IsFinite r -> Some(u, r)
                     | _ -> None
-                let evaluated = args |> List.choose finiteReal
-                if evaluated.Length = args.Length then
-                    evaluated |> pick snd |> fst
+                let rationals = args |> List.choose exactRational
+                if rationals.Length = args.Length then
+                    rationals |> pick snd |> fst
                 else
-                    Units(FunctionN(mf, args |> List.map (fun u -> u.Quantity)), first.Unit)
+                    let reals = args |> List.choose finiteReal
+                    if reals.Length = args.Length then
+                        reals |> pick snd |> fst
+                    else
+                        Units(FunctionN(mf, args |> List.map (fun u -> u.Quantity)), first.Unit)
 
     let rec replaceLoop env =
         function
@@ -1030,8 +1042,7 @@ let replace (defs : seq<Expression * Units>) e =
         | Function(fn, arg) ->
             let q = replaceLoop env arg |> requireDimensionless ((string fn).ToLowerInvariant())
             Units(Operators.apply fn q, 1Q)
-        | FunctionN(Min, l) -> l |> List.map (replaceLoop env) |> chooseMinMax Min List.minBy
-        | FunctionN(Max, l) -> l |> List.map (replaceLoop env) |> chooseMinMax Max List.maxBy
+        | FunctionN((Min | Max) as mf, l) -> l |> List.map (replaceLoop env) |> chooseMinMax mf
         | FunctionN((Derivative | PartialDerivative | Integral | SumOver | ProductOver) as fn, body :: boundVar :: rest) ->
             let fnName = (string fn).ToLowerInvariant()
             let body' = replaceLoop (removeBound env boundVar) body |> requireDimensionless fnName

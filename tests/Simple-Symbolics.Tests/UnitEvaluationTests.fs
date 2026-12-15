@@ -195,4 +195,26 @@ let tests =
             let exactMin = Units.replace [ x, bigHi; y, bigLo ] (FunctionN(Min, [ x; y ]))
             Expect.equal exactMin.Quantity bigLo.Quantity "exact rational min distinguishes adjacent 2^53 integers"
         }
+
+        test "Units.Pow keeps symbolic powers unexpanded and collapses fractional unit monomials" {
+            let x = Expression.Symbol "x"
+
+            let scaledPos = Units.Units.Pow((x + 1Q) * Units.cm, 40Q)
+            Expect.equal scaledPos.Quantity (((x + 1Q) / 100Q) ** 40Q) "positive scaled symbolic power stays unexpanded"
+            Expect.equal scaledPos.Unit (Units.meter.Unit ** 40) "positive scaled symbolic power dimension"
+            Expect.isSome scaledPos.DisplayBasis "positive integer power retains display basis"
+
+            let neg = Units.Units.Pow((x + 1Q) * Units.meter, -40Q)
+            Expect.equal (neg.Quantity, neg.Unit) ((x + 1Q) ** (-40Q), Units.meter.Unit ** (-40)) "negative symbolic power stays unexpanded"
+
+            let cubeRoot = Units.Units.Pow(8 * (Units.meter ** 3), 1Q / 3Q)
+            Expect.equal (cubeRoot.Unit, cubeRoot.DisplayBasis) (Units.meter.Unit, None) "(8 m^3)^(1/3) collapses unit to meter without basis"
+
+            let speedSq = (Units.meter / Units.sec) ** 2
+            let speedRoot = Units.Units.Pow(speedSq, 1Q / 2Q)
+            Expect.equal speedRoot.Unit (Units.meter / Units.sec).Unit "((m/s)^2)^(1/2) collapses compound unit to m/s"
+
+            let zeroPow = Units.Units.Pow(Units.meter / Units.sec, 0Q)
+            Expect.equal (zeroPow.Quantity, zeroPow.Unit) (1Q, 1Q) "(m/s)^0 is dimensionless 1"
+        }
     ]

@@ -473,14 +473,20 @@ type Units(q : Expression, u : Expression, ?altUnit, ?dispAltUnit) =
         Units.Create(a.Quantity ** b, a.Unit ** b, a.DisplayBasis |> Option.map (fun p -> UnitDisplayBasis.pow p b))
 
     static member Pow(a : Units, b : Expression) =
+        let b' = Expression.simplifyLite b
         let displayBasis =
-            match b with
+            match b' with
             | AsBigInteger n when abs n <= 1000I ->
                 a.DisplayBasis |> Option.map (fun p -> UnitDisplayBasis.pow p (int n))
             | _ -> None
-        Units.Create
-            (Expression.simplify (a.Quantity ** b),
-                Expression.simplify (a.Unit ** b), displayBasis)
+        let rec powUnit u exp =
+            match u with
+            | Product factors ->
+                factors |> List.fold (fun acc f -> acc * powUnit f exp) 1Q
+            | Power(baseUnit, inner) ->
+                powUnit baseUnit (Expression.simplifyLite (inner * exp))
+            | _ -> Expression.simplifyLite (u ** exp)
+        Units.Create(Expression.simplifyLite (a.Quantity ** b'), powUnit a.Unit b', displayBasis)
     static member (/) (a : Units, b : Expression) =
         Units.Create(a.Quantity / b, a.Unit, a.DisplayBasis)
     static member (/) (a : Units, b : Units) =

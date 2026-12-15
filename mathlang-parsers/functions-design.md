@@ -74,7 +74,7 @@ The mode is a case-insensitive, complete keyword in the second argument position
 
 ## Errors
 
-`eval` returns errors raised with `failwith` as a `String` result instead of throwing, so the commandline-calc REPL keeps running after an argument-count error or an unknown function. `parse` returns parse errors as before.
+`eval` returns errors raised with `failwith` as an `EvaluationError` result instead of throwing, so the commandline-calc REPL keeps running after an argument-count error or an unknown function. `parse` returns parse errors. The file runner reports parse errors, `EvaluationError` results and `failwith` errors raised while formatting as line errors.
 
 ## Partial calls
 

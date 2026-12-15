@@ -1279,6 +1279,14 @@ module Expression =
 
     let private integerPowerLimit = 100_000N
 
+    /// The most terms that simplify writes out for a sum or product over a range.
+    let unrollTermLimit = 10_000I
+
+    /// Simplify writes out a sum or product over lo..hi when both bounds are integers and the
+    /// inclusive count hi - lo + 1 is at most unrollTermLimit. Any other range stays held.
+    let unrollsRange (lo: BigRational) (hi: BigRational) =
+        lo.IsInteger && hi.IsInteger && hi - lo + 1N <= BigRational.FromBigInt unrollTermLimit
+
     let private simplifyIntegerPower (baseValue : BigRational) (exponent : BigRational) =
         if exponent.IsZero || baseValue = 1N then 1Q
         elif baseValue.IsZero then
@@ -1392,7 +1400,7 @@ module Expression =
     /// <item><description>Inverse function cancellation (e.g. cos(acos(x)) → x)</description></item>
     /// <item><description>Logarithmic simplifications (ln(e^x) → x, log_a(a^x) → x, etc.)</description></item>
     /// <item><description>Floor/ceiling evaluation for numbers</description></item>
-    /// <item><description>Summation and product evaluation when bounds are numeric</description></item>
+    /// <item><description>Summation and product evaluation when <see cref="unrollsRange"/> accepts the bounds</description></item>
     /// <item><description>Trigonometric simplification via lookup table</description></item>
     /// </list>
     /// </remarks>
@@ -1461,7 +1469,7 @@ module Expression =
                 Operators.applyN f (List.map simplifyLoop l)
             | FunctionN((SumOver | ProductOver) as f, [ fx; var; a; b ]) as expr ->
                 match simplifyLoop a, simplifyLoop b with
-                | Number n, Number m ->
+                | Number n, Number m when unrollsRange n m ->
                     match f with
                     | SumOver ->
                         List.sum [ for i in n .. m -> replaceSymbolWith (Number i) var fx ] |> simplifyLoop

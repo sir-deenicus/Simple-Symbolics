@@ -65,21 +65,23 @@ let simplifySums =
         else expr
     | Summation(Product [d;k], var, start, n)
     | Summation(Product [k;d], var, start, n)
-        when (start = 0Q || start = 1Q) && k = var && not(isInfinity n) ->
+        when (start = 0Q || start = 1Q) && k = var && not (containsVar var d) && not(isInfinity n) ->
         (n+1) * (n * d)/2
     | Summation(Sum [a; Product [d;k]], var, start, n)
     | Summation(Sum [a; Product [k;d]], var, start, n)
-        when start = 1Q && k = var && not(isInfinity n) ->
+        when start = 1Q && k = var && not (containsVar var a) && not (containsVar var d) && not(isInfinity n) ->
         n * (2 * a + (n+1) * d)/2
     | Summation(Sum [a; Product [d;k]], var, start, n)
     | Summation(Sum [a; Product [k;d]], var, start, n)
-        when start = 0Q && k = var && not(isInfinity n) ->
+        when start = 0Q && k = var && not (containsVar var a) && not (containsVar var d) && not(isInfinity n) ->
         (n+1) * (2 * a + n * d)/2
-    | Summation(Power(r,k), var, start, n)
-        when start = 0Q && k = var && not(isInfinity n) -> ((1-r**(n+1))/(1-r))
-    | Summation(Product [Power(r,k); a], var, start, n)
-    | Summation(Product [a; Power(r,k)], var, start, n)
-        when start = 0Q && k = var && not(isInfinity n) ->
+    // The quotient divides by 1 - r, so the ratio must be a number other than 1. A symbolic
+    // ratio may be 1.
+    | Summation(Power(Number ratio as r,k), var, start, n)
+        when start = 0Q && k = var && ratio <> 1N && not(isInfinity n) -> ((1-r**(n+1))/(1-r))
+    | Summation(Product [Power(Number ratio as r,k); a], var, start, n)
+    | Summation(Product [a; Power(Number ratio as r,k)], var, start, n)
+        when start = 0Q && k = var && ratio <> 1N && not (containsVar var a) && not(isInfinity n) ->
         a * ((1-r**(n+1))/(1-r))
     | Summation(f, var, start, stop)
         when start = 1Q && not(containsVar var f) ->

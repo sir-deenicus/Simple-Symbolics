@@ -195,7 +195,7 @@ let mapChildren (f: Expr -> Expr) expr =
 /// Builtin names outside the builtin table: the evaluator implements them, and the parser
 /// reserves them, so no user function can take one of these names. Names are case-insensitive.
 let namedBuiltinNames =
-    set [ "D"; "simplify"; "compose"; "hold"; "applyToLeft"; "applyToRight"; "swap"; "eqLeft"; "eqRight" ]
+    set [ "D"; "simplify"; "compose"; "sum"; "integrate"; "hold"; "applyToLeft"; "applyToRight"; "swap"; "eqLeft"; "eqRight" ]
     |> Set.map (fun name -> name.ToLowerInvariant())
 
 /// A built-in function: the range of argument counts it accepts, and its implementation.

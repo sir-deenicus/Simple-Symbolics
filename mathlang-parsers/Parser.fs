@@ -669,9 +669,42 @@ let applyBuiltin name (args: Expression list) =
     validateBuiltinArity name (List.length args)
     builtins[name].Apply args
 
-// Every call, built-in or user-defined, is name(arg, ...). Arguments are full expressions.
-let argList : Parser<Expr list, ParseState> =
-    let args = sepBy1 (expr .>> ws) (str_ws ",")
+type private CallArg =
+    | ArgExpr of Expr
+    | Placeholder
+
+let private placeholderError =
+    "_ can only be a whole argument of a call, such as round(_, 2); write a lambda for anything else, such as e -> e + 1"
+
+let private failPlaceholder : Parser<Expr, ParseState> =
+    updateUserState id >>. fail placeholderError
+
+let private misplacedPlaceholder : Parser<Expr, ParseState> =
+    pchar '_' >>. failPlaceholder
+
+let private placeholderArg : Parser<CallArg, ParseState> =
+    (attempt (pchar '_' >>. ws >>. followedBy (anyOf ",)")) >>% Placeholder)
+    <|> (expr |>> ArgExpr)
+
+let private wrapPlaceholders parameters body =
+    match parameters with
+    | [] -> body
+    | first :: rest -> Lambda((first, rest), body)
+
+let private expandPlaceholders (args: CallArg list) =
+    let step (nextIndex, parameters) =
+        function
+        | ArgExpr arg -> arg, (nextIndex, parameters)
+        | Placeholder ->
+            let name = sprintf "_%d" nextIndex
+            let parameter = { SymbolName = name; SourceName = None }
+            Variable(Expression.Symbol name), (nextIndex + 1, parameter :: parameters)
+    let exprs, (_, revParameters) = List.mapFold step (1, []) args
+    List.rev revParameters, exprs
+
+// Every call, built-in or user-defined, is name(arg, ...). Arguments are full expressions or `_`.
+let private argList : Parser<CallArg list, ParseState> =
+    let args = sepBy1 (placeholderArg .>> ws) (str_ws ",")
     between (str_ws "(") (pstring ")") (withCommaSeparator true args)
 
 // A mode is a complete keyword, independent of variable bindings and custom units.
@@ -686,11 +719,14 @@ let private simplifyMode : Parser<SimplificationLevel, ParseState> =
 let private simplifyArgs : Parser<Expr, ParseState> =
     let arity = "simplify expects 1 or 2 arguments: simplify(expression[, light|full|fuller])"
     let args =
-        notFollowedByL (pchar ')') arity >>. expr .>> ws
-        >>= fun body ->
-            (pchar ')' >>% Simplify(SimplificationLevel.Default, body))
+        notFollowedByL (pchar ')') arity >>. placeholderArg .>> ws
+        >>= fun first ->
+            let parameters, exprs = expandPlaceholders [ first ]
+            let body = List.exactlyOne exprs
+            let make level = wrapPlaceholders parameters (Simplify(level, body))
+            (pchar ')' >>% make SimplificationLevel.Default)
             <|> (str_ws "," >>. (simplifyMode <?> "simplify mode: light, full, or fuller") .>> ws
-                 .>> (pchar ')' <?> arity) |>> fun level -> Simplify(level, body))
+                 .>> (pchar ')' <?> arity) |>> make)
             <?> arity
     str_ws "(" >>. withCommaSeparator true args
 
@@ -703,18 +739,27 @@ let private differentiationCall name =
     | [ Variable(Identifier _) ] as args -> preturn (Call(Variable(Expression.Symbol name), args))
     | _ -> fail "D expects the differentiation variable first: D(x, expression)"
 
+let private logBase : Parser<Expr, ParseState> =
+    pstring "log" >>. str_ws "_" >>. (variableParser <|> simpleNumber) .>> str_ws "("
+
 let callParser : Parser<Expr, ParseState> =
     let named target name = String.Equals(name, target, StringComparison.OrdinalIgnoreCase)
-    attempt (identifierString .>> ws .>> lookAhead (pchar '(')) >>= fun name ->
-        if named "simplify" name then simplifyArgs
-        else
-            argList >>= fun args ->
-                match args with
-                | _ when named "D" name -> differentiationCall name args
-                | [ operand ] when named "hold" name -> preturn (Hold operand)
-                | _ when named "hold" name -> fail "hold expects one expression: hold(expression)"
-                | _ when builtins.ContainsKey name -> preturn (FunctionCall(name, args))
-                | _ -> preturn (Call(Variable(Expression.Symbol name), args))
+    let logPlaceholder = attempt (logBase >>. pchar '_' >>. ws >>. pchar ')') >>. failPlaceholder
+    let namedCall =
+        attempt (identifierString .>> ws .>> lookAhead (pchar '(')) >>= fun name ->
+            if named "simplify" name then simplifyArgs
+            else
+                argList >>= fun args ->
+                    let parameters, exprs = expandPlaceholders args
+                    let built =
+                        match exprs with
+                        | _ when named "D" name -> differentiationCall name exprs
+                        | [ operand ] when named "hold" name -> preturn (Hold operand)
+                        | _ when named "hold" name -> fail "hold expects one expression: hold(expression)"
+                        | _ when builtins.ContainsKey name -> preturn (FunctionCall(name, exprs))
+                        | _ -> preturn (Call(Variable(Expression.Symbol name), exprs))
+                    built |>> wrapPlaceholders parameters
+    logPlaceholder <|> namedCall
 
 // Leibniz notation takes the arithmetic expression to its right; parentheses delimit it.
 let derivativeBody, derivativeBodyRef = createParserForwardedToRef<Expr, ParseState> ()
@@ -740,8 +785,7 @@ let solveForAltParser: Parser<Expr, ParseState> =
     >>. pipe2 variableParser (ws1 >>. expr) (fun v e -> SolveFor(Solving.ScalarDomain.Complex, v, e))
 
 let logParser =
-    pstring "log" >>. str_ws "_" >>. (variableParser <|> simpleNumber)
-    .>> str_ws "("
+    logBase
     .>>. expr
     .>> str_ws ")"
     |>> fun (base_, arg) -> Log(base_, arg)
@@ -773,7 +817,8 @@ let private atomChoices : Parser<Expr, ParseState> =
           attempt (numberWithCustomUnit .>> ws)
           attempt (variableWithUnit .>> ws)
           attempt (scaledNumber .>> ws)
-          simpleNumber .>> ws ]
+          simpleNumber .>> ws
+          misplacedPlaceholder ]
 
 let choices: Parser<Expr, ParseState> =
     choice
@@ -792,7 +837,8 @@ let powchoices: Parser<Expr, ParseState> =
           attempt (parens .>> ws)
           attempt (variableParser .>> ws)
           attempt (scaledNumber .>> ws)
-          simpleNumber .>> ws ]
+          simpleNumber .>> ws
+          misplacedPlaceholder ]
 
 let addOp: Parser<_, ParseState> = ws >>. str_ws "+" >>% Add
 // `->` belongs to a lambda and is never a minus.

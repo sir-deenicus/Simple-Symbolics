@@ -83,32 +83,30 @@ The mode is a case-insensitive, complete keyword in the second argument position
 A call with fewer arguments than its function requires is a partial. The partial keeps the supplied arguments in order and waits for the remaining ones. Pass the remaining arguments together or one at a time. After `step(k, a, b) = a + k*b` and `twice <- step(2)`, both `twice(1, 3)` and `3 |> (1 |> twice)` give 7. The partial `gcd(12)` waits for one more integer and `18 |> gcd(12)` is `gcd(12, 18)`. The required count of a table built-in is its MinArgs, and the required count of a user function is its parameter count. A call that supplies the required count is complete, even when it leaves out optional arguments, such as `round(3)`. docs/calculator-trace-design.md describes partial calls together with lambdas, the `|>` pipe, lists and trace.
 
 - A function value reports its argument count. A unary function prints `a function of one argument; pipe a value into it with |>`.
-- Arguments are fixed from the left, as in F#. `D`, `applyToLeft` and `applyToRight` take the library's order, so a partial such as `D(x)` fixes the setting and the pipe supplies the data. `round`, `factor` and `simplify` keep the value first, so a step that sets their option is a lambda, such as `e -> round(e, 2)`.
+- Arguments are fixed from the left, as in F#. `D`, `applyToLeft` and `applyToRight` take the library's order, so a partial such as `D(x)` fixes the setting and the pipe supplies the data. `round`, `factor` and `simplify` keep the value first, so a step that sets their option can use a placeholder, such as `round(_, 2)` or `simplify(_, full)`, or a lambda.
 - `gcd` and `lcm` require two arguments, their MinArgs.
 
-## Planned: placeholders
+## Call placeholders
 
-A partial call fixes only leading arguments. A placeholder would leave any argument open: `_` marks an argument left open, and the call becomes a function of the open arguments, in order:
+A partial call fixes only leading arguments. A placeholder leaves any argument of a call open: `_` marks a whole argument left open in `name(...)`, and the call becomes a function of its open arguments from left to right:
 
 ```
-round(_, 2)      one argument: rounds to 2 places
-f(2, _)          fixes x
-f(_, 3)          fixes y
-gcd(12, _)       one argument, though gcd takes any number
+round(_, 2)                        one argument: rounds to 2 places
+f(2, _)                            fixes the first argument
+f(_, 3)                            fixes the second argument
+f(_, 2, _)                         two arguments, bound left to right
+gcd(12, _)                         one argument, though gcd takes any number
+simplify(_, full)                  one argument: simplifies in full mode
+[1.234; 5.678] |> map(round(_, 2)) placeholder belongs to round
 ```
 
-`_` is allowed only as a whole argument of a call, so it is always clear which call it belongs to. `f(_ + 1, 2)` is an error and should be written as a lambda. `_` is free to use as a token because identifiers start with a letter, and `1_000` is still read as a number.
+`_` is allowed only as a whole argument of a call written `name(...)` (user functions, table built-ins, named built-ins such as `map`, `fold`, `compose`, `D`, `sum` and `integrate`, and the first argument of `simplify`). The placeholder belongs to the call whose argument list holds it. `1_000` still reads as a number.
 
-A call with placeholders becomes a function value that wraps the call: `f(y, _)` becomes `_1 -> f(y, _1)`. It must not substitute the given arguments into f's body straight away, because in a symbolic language that captures variables. With `f(x, y) = x + y`, early substitution turns `f(y, _)` into `y -> y + y`. Wrapping the call defers substitution to the full call `f(y, 3)`, where `substitute` replaces x and y in a single pass and gives `y + 3`. The generated names `_1`, `_2`, … can't be typed, so they can't clash with user names.
+The parser rewrites a call with placeholders into the existing `Lambda`, using generated names `_1`, `_2`, … (`SourceName = None`). `Expr` gains no placeholder case, and `Types.fs` and `Eval.fs` do not change. Wrapping the call defers substitution to application and avoids variable capture: with `f(x, y) = x + y`, `h <- f(y, _)` stores `_1 -> f(y, _1)`, and `h(3)` replaces `x` and `y` in one pass to give `y + 3`.
 
-This needs:
-- a placeholder case in `Expr`;
-- a call whose target can be any expression, so `f(2, _)(3)` works;
-- a function-value case in `ExpressionChoice`.
+The placeholder function's argument count equals its number of placeholders. Missing trailing arguments stay governed by the partial-call rule inside the wrapped call: for a three-parameter `f`, `g <- f(_, 2)` takes one argument, `g(1)` returns the partial `f(1, 2)`, and `3 |> g(1)` gives `f(1, 2, 3)`. Forming a placeholder function evaluates nothing; given arguments follow the callee's ordinary evaluation timing at each application. `<-` names a placeholder call, and `3 |> f(2, _)` or `g <- f(2, _)` then `g(3)` applies it. Postfix calls such as `f(2, _)(3)` are not supported because calls follow a name.
 
-Naming a placeholder call, as in `g = f(2, _)`, needs an assignment operator, because `a = b` is an equation.
-
-A separate task covers placeholder syntax.
+`_` outside a whole call argument (such as bare `_`, `_ + 1`, `f(_ + 1, 2)`, `2^_`, `[_; 1]`, generated names such as `f(_1)`, and the subscript logarithm `log_2(_)`) fails at parse time with `_ can only be a whole argument of a call, such as round(_, 2); write a lambda for anything else, such as e -> e + 1`. Two positions keep their own diagnostics as exceptions to that message: a bare pipe step such as `3 |> _` reports FParsec's generic parse error, and `simplify(x, _)` reports `Expecting: simplify mode: light, full, or fuller` because the mode is a keyword outside the placeholder grammar. `log_2(2, 3)` keeps its named-call fallback, and `log_2(_, 3)` is the placeholder form of that named call. `D` and `hold` keep their parse-time checks on the rewritten argument list, so `D(2, _)` and `hold(_, 2)` fail at parse time.
 
 ## Lambdas and list operations
 

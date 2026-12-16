@@ -1549,10 +1549,8 @@ module Expression =
                 let representative = List.minBy Structure.width (expansion :: spellings)
                 [ for s in spellings do if s <> representative then s, representative ])
             |> dict
-        // Structure.map rebuilds FunctionN through Operators.applyN, which throws for functions
-        // without a smart constructor, such as max, so FunctionN nodes are rebuilt directly.
-        // The direct rebuild also keeps a FunctionN node as the simplifier left the node, so
-        // (x = x) stays x = x; that reason holds after applyN is corrected in MathNet.Symbolic.Ext.
+        // Rebuild FunctionN directly so this pass only rewrites its arguments.
+        // Structure.map uses smart constructors that could turn (x = x) into 1.
         let rec unify x =
             match representatives.TryGetValue x with
             | true, representative -> descend representative

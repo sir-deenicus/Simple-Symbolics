@@ -63,7 +63,7 @@
   <ItemGroup>
     <PackageReference Include="FSharp.Data" Version="6.4.0" />
     <PackageReference Include="MathNet.Numerics.FSharp" Version="5.0.0" />
-    <PackageReference Include="MathNet.Symbolic.Ext" Version="0.49.83" />
+    <PackageReference Include="MathNet.Symbolic.Ext" Version="0.49.88" />
     <PackageReference Include="PeterO.Numbers" Version="1.8.2" />
     <PackageReference Include="Prelude" Version="2.0.14" />
   </ItemGroup>

@@ -93,15 +93,31 @@ let tests =
             expectScalar env "held(3)" (diff x (3Q*x))
             expectScalar env "ready(3)" 3Q
 
-        testCase "a formula accepts the scalar amount only of dimensionless quantities" <| fun _ ->
+        testCase "a formula substitutes quantity arguments through Units.replace" <| fun _ ->
             let env = session [
                 "path(t) = t^2"
                 "slope <- D(t, path)"
             ]
             match run env "slope(3 m/m)" with
-            | UnitExpression value -> Expect.equal (value.Unit, value.Quantity) (1Q, 6Q) "dimensionless amount"
+            | UnitExpression value -> Expect.equal (value.Unit, value.Quantity) (1Q, 6Q) "dimensionless ratio"
             | result -> failtestf "expected a quantity of 6 with unit 1, got %s" (result.PrettyPrint())
-            Expect.equal (run env "slope(3 m)")
-                (EvaluationError "a symbolic function needs a dimensionless argument")
-                "a unit-bearing argument cannot be passed to a formula"
+            match run env "slope(3 m)" with
+            | UnitExpression value -> Expect.equal (value.Unit, value.Quantity) (Units.meter.Unit, 6Q) "unit-bearing argument"
+            | result -> failtestf "expected 6 m, got %s" (result.PrettyPrint())
+
+        testCase "a constant formula stays lazy in unit expressions" <| fun _ ->
+            let env = session [ "keep <- simplify(t -> 1)" ]
+            match run env "keep(1 mod 0) * (2 kg)" with
+            | UnitExpression value ->
+                Expect.equal (value.Unit, value.Quantity) (Units.kg.Unit, 2000Q) "constant formula skips argument and preserves 2 kg"
+            | result -> failtestf "expected 2 kg, got %s" (result.PrettyPrint())
+
+        testCase "a dimensionless-only formula rejects unit-bearing arguments and accepts dimensionless ratios" <| fun _ ->
+            let env = session [ "g <- simplify(t -> exp(t))" ]
+            match run env "g(3 m)" with
+            | EvaluationError _ -> ()
+            | result -> failtestf "expected evaluation error for exp(3 m), got %s" (result.PrettyPrint())
+            match run env "g(0 m/m)" with
+            | UnitExpression value -> Expect.equal (value.Unit, value.Quantity) (1Q, 1Q) "exp(0 m/m) = 1"
+            | result -> failtestf "expected dimensionless 1, got %s" (result.PrettyPrint())
     ]

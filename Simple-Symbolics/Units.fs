@@ -473,14 +473,20 @@ type Units(q : Expression, u : Expression, ?altUnit, ?dispAltUnit) =
         Units.Create(a.Quantity ** b, a.Unit ** b, a.DisplayBasis |> Option.map (fun p -> UnitDisplayBasis.pow p b))
 
     static member Pow(a : Units, b : Expression) =
+        let b' = Expression.simplifyLite b
         let displayBasis =
-            match b with
+            match b' with
             | AsBigInteger n when abs n <= 1000I ->
                 a.DisplayBasis |> Option.map (fun p -> UnitDisplayBasis.pow p (int n))
             | _ -> None
-        Units.Create
-            (Expression.simplify (a.Quantity ** b),
-                Expression.simplify (a.Unit ** b), displayBasis)
+        let rec powUnit u exp =
+            match u with
+            | Product factors ->
+                factors |> List.fold (fun acc f -> acc * powUnit f exp) 1Q
+            | Power(baseUnit, inner) ->
+                powUnit baseUnit (Expression.simplifyLite (inner * exp))
+            | _ -> Expression.simplifyLite (u ** exp)
+        Units.Create(Expression.simplifyLite (a.Quantity ** b'), powUnit a.Unit b', displayBasis)
     static member (/) (a : Units, b : Expression) =
         Units.Create(a.Quantity / b, a.Unit, a.DisplayBasis)
     static member (/) (a : Units, b : Units) =
@@ -822,14 +828,13 @@ let simplifyUnitDescAux suppressDesc numsimplify (u : Units) =
             + space() + fmt u.Unit
     
     // An amount of money shows its cents below a million and reads in words from a million up.
-    // Rational.toEnglish keeps only three significant digits below a million, so it serves the words.
+    // Rational.tryToEnglish keeps only three significant digits below a million, so it serves the words.
     let fmtAmount (e : Expression) =
         let e' = Expression.simplify e
         match Expression.toFloat e' with
         | Some f when abs f < 1e6 -> f.ToString("N2", System.Globalization.CultureInfo.InvariantCulture)
         | _ ->
-            let s = Rational.toEnglish 2 e'
-            if s = "" then fmt (numsimplify e') else s
+            Rational.tryToEnglish 2 e' |> Option.defaultWith (fun () -> fmt (numsimplify e'))
         
     if u.Unit = usd.Unit then 
         let amount = tounits usd u   
@@ -930,37 +935,168 @@ let simplifyUnitDescAux suppressDesc numsimplify (u : Units) =
 let simplifyUnitDesc (u : Units) =
     simplifyUnitDescAux false (fun c -> Rational.round(c, sigDigits = 4)) u
 
-let rec replace (defs : seq<Expression * Units>) e =
-    let map = dict defs
+/// Returns the retained display basis for formatting `u`, if any.
+/// A dimensionless value keeps a named dimensionless basis (such as `deg`),
+/// while dropping `UnitDisplay.One` and cancelled quotients (such as `m/m` or `cm/m`).
+let retainedDisplayBasis (u : Units) =
+    let rec hasQuotient = function
+        | UnitDisplay.Quotient _ -> true
+        | UnitDisplay.Product(a, b) -> hasQuotient a || hasQuotient b
+        | UnitDisplay.Power(a, _) | UnitDisplay.Scaled(_, a) -> hasQuotient a
+        | UnitDisplay.One | UnitDisplay.Named _ -> false
+    u.DisplayBasis
+    |> Option.filter (fun b ->
+        b.Dimension = u.Unit
+        && b.Notation <> UnitDisplay.One
+        && (u.Unit <> 1Q || not (hasQuotient b.Notation)))
 
-    let unitstest l =
-        let hs = Hashset(l |> List.map (fun (u : Units) -> u.Unit))
-        hs.Count = 1 || (hs.Count = 2 && hs.Contains 1Q)
+/// Formats `u` using `policy` for its coefficient in its retained display basis,
+/// falling back to the canonical dimension basis without rescaling or adding a kind suffix.
+/// A retained named dimensionless basis is kept even when `u.Unit = 1Q`.
+let formatQuantityWith (policy : Expression -> Expression * string) (u : Units) =
+    let basis =
+        retainedDisplayBasis u
+        |> Option.orElseWith (fun () ->
+            if u.Unit = 1Q then None else UnitDisplayBasis.canonical u.Unit)
+    match basis with
+    | Some b ->
+        UnitDisplay.formatQuantity policy (UnitDisplayBasis.coefficient b u.Quantity) b.Notation
+    | None when u.Unit = 1Q ->
+        snd (policy u.Quantity)
+    | None ->
+        UnitDisplay.formatQuantity policy u.Quantity UnitDisplay.One + space() + fmt u.Unit
 
-    let rec replaceLoop =
+let replace (defs : seq<Expression * Units>) e =
+    let env =
+        defs
+        |> Seq.choose (function
+            | Identifier(Symbol name), u -> Some(name, u)
+            | _ -> None)
+        |> Map.ofSeq
+
+    let removeBound env = function
+        | Identifier(Symbol name) -> Map.remove name env
+        | _ -> env
+
+    let isDimensionless (u : Units) = u.Unit = 1Q
+
+    let requireDimensionless fnName (u : Units) =
+        if isDimensionless u then u.Quantity
+        else failwith $"{fnName} requires a dimensionless argument, got {u.UnitLabel}"
+
+    let chooseMinMax mf (args : Units list) =
+        let pick key list =
+            match mf with
+            | Min -> List.minBy key list
+            | _ -> List.maxBy key list
+        match args with
+        | [] -> Units(FunctionN(mf, []), 1Q)
+        | first :: rest ->
+            match rest |> List.tryFind (fun u -> u.Unit <> first.Unit) with
+            | Some mismatch -> failwith $"Units don't match {first.UnitLabel}, {mismatch.UnitLabel}"
+            | None ->
+                let exactRational (u : Units) =
+                    match u.Quantity with
+                    | Number q -> Some(u, q)
+                    | _ -> None
+                let finiteReal (u : Units) =
+                    match Expression.toFloat u.Quantity with
+                    | Some r when System.Double.IsFinite r -> Some(u, r)
+                    | _ -> None
+                let rationals = args |> List.choose exactRational
+                if rationals.Length = args.Length then
+                    rationals |> pick snd |> fst
+                else
+                    let reals = args |> List.choose finiteReal
+                    if reals.Length = args.Length then
+                        reals |> pick snd |> fst
+                    else
+                        Units(FunctionN(mf, args |> List.map (fun u -> u.Quantity)), first.Unit)
+
+    let rec replaceLoop env =
         function
-        | Identifier _ as v when map.ContainsKey v -> map.[v]
-        | Power(x, p) -> (replaceLoop x) ** p
-        | Sum l -> List.sumBy replaceLoop l
-        | Product l ->
-            l |> List.fold (fun p x -> p * (replaceLoop x)) (Units(1Q, 1Q))
-        | FunctionN(Min as mf, l)
-        | FunctionN(Max as mf, l) as f ->
-            match List.map replaceLoop l with
-            | l' when (l'
-                        |> List.forall (fun u -> Expression.isNumber u.Quantity)
-                        && unitstest l') ->
-                let minormax =
-                    match mf with
-                    | Min -> List.minBy
-                    | Max -> List.maxBy
-                    | _ -> failwith "unknown function"
-                let largestorSmallest = l' |> minormax (fun u -> u.Quantity.ToFloat())
-                let units = l' |> List.find (fun u -> u.Unit <> 1Q)
-                Units(largestorSmallest.Quantity, units.Unit)
-            | _ -> Units(f, 1Q)
-        | f -> Units(f, 1Q)
-    replaceLoop e
+        | Identifier(Symbol name) as v ->
+            match Map.tryFind name env with
+            | Some u -> u
+            | None -> Units(v, 1Q)
+        | Number _
+        | Approximation _
+        | Constant _
+        | Undefined
+        | ComplexInfinity
+        | PositiveInfinity
+        | NegativeInfinity
+        | IntervalF _
+        | Parameter _ as atom -> Units(atom, 1Q)
+        | Sum [] -> Units(0Q, 1Q)
+        | Sum l -> l |> List.map (replaceLoop env) |> List.reduce (+)
+        | Product [] -> Units(1Q, 1Q)
+        | Product l -> l |> List.map (replaceLoop env) |> List.reduce (*)
+        | Power(x, p) ->
+            let x' = replaceLoop env x
+            let p' = replaceLoop env p
+            if not (isDimensionless p') then
+                failwith $"Exponent must be dimensionless, got {p'.UnitLabel}"
+            let pExpr = Expression.simplifyLite p'.Quantity
+            if not (isDimensionless x') then
+                match pExpr with
+                | Number _ -> ()
+                | Approximation(Real r) when System.Double.IsFinite r -> ()
+                | _ -> failwith $"Exponent of {x'.UnitLabel} must be numeric, got {Infix.format pExpr}"
+            if pExpr = 1Q/2Q then Units.Sqrt x' else Units.Pow(x', pExpr)
+        | Function(Abs, arg) -> Units.Abs (replaceLoop env arg)
+        | Function(fn, arg) ->
+            let q = replaceLoop env arg |> requireDimensionless ((string fn).ToLowerInvariant())
+            Units(Operators.apply fn q, 1Q)
+        | FunctionN((Min | Max) as mf, l) -> l |> List.map (replaceLoop env) |> chooseMinMax mf
+        | FunctionN((Derivative | PartialDerivative | Integral | SumOver | ProductOver) as fn, body :: boundVar :: rest) ->
+            let fnName = (string fn).ToLowerInvariant()
+            let body' = replaceLoop (removeBound env boundVar) body |> requireDimensionless fnName
+            let rest' = rest |> List.map (replaceLoop env >> requireDimensionless fnName)
+            Units(FunctionN(fn, body' :: boundVar :: rest'), 1Q)
+        | FunctionN(Limit, [var; lim; body]) ->
+            let lim' = replaceLoop env lim |> requireDimensionless "limit"
+            let body' = replaceLoop (removeBound env var) body |> requireDimensionless "limit"
+            Units(FunctionN(Limit, [var; lim'; body']), 1Q)
+        | FunctionN(Func, [name; arg]) ->
+            let arg' = replaceLoop env arg |> requireDimensionless "func"
+            Units(FunctionN(Func, [name; arg']), 1Q)
+        | FunctionN(Func, [name; param; body]) ->
+            let boundVars = match param with Tupled ps -> ps | p -> [p]
+            let bodyEnv = boundVars |> List.fold removeBound env
+            let body' = replaceLoop bodyEnv body |> requireDimensionless "func"
+            Units(FunctionN(Func, [name; param; body']), 1Q)
+        | FunctionN(Log, [b; a]) ->
+            let b' = replaceLoop env b |> requireDimensionless "log"
+            let a' = replaceLoop env a |> requireDimensionless "log"
+            Units(Expression.Log(b', a'), 1Q)
+        | FunctionN(fn, args) ->
+            let fnName = (string fn).ToLowerInvariant()
+            let qs = args |> List.map (replaceLoop env >> requireDimensionless fnName)
+            Units(FunctionN(fn, qs), 1Q)
+        | Id(x, tag) ->
+            let x' = replaceLoop env x
+            Units.Create(Id(x'.Quantity, tag), x'.Unit, x'.DisplayBasis)
+        | Generic(x, ty) ->
+            let x' = replaceLoop env x
+            Units.Create(Generic(x'.Quantity, ty), x'.Unit, x'.DisplayBasis)
+        | Interval(a, b) ->
+            let a' = replaceLoop env a
+            let b' = replaceLoop env b
+            if a'.Unit <> b'.Unit then failwith $"Units don't match {a'.UnitLabel}, {b'.UnitLabel}"
+            Units.Create(Interval(a'.Quantity, b'.Quantity), a'.Unit, a'.DisplayBasis)
+        | Tupled l ->
+            let qs = l |> List.map (replaceLoop env >> requireDimensionless "tuple")
+            Units(Tupled qs, 1Q)
+        | Definition(a, b, s) ->
+            let a' = replaceLoop env a |> requireDimensionless "definition"
+            let b' = replaceLoop env b |> requireDimensionless "definition"
+            Units(Definition(a', b', s), 1Q)
+
+    let result = replaceLoop env e
+    match result.Quantity with
+    | Id _ -> result
+    | _ -> Units.Create(Expression.simplifyLite result.Quantity, result.Unit, result.DisplayBasis)
 
 let tryreplace vars e = 
     let u = replace vars e

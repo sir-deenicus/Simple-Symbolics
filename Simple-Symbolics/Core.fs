@@ -1355,7 +1355,8 @@ module Expression =
     /// </summary>
     /// <remarks>
     /// Simplifies single-element sums/products, evaluates integer powers of numbers,
-    /// removes multiplicative identity factors, and flattens nested sums/products.
+    /// folds numeric floor and ceiling applications, removes multiplicative identity
+    /// factors, and flattens nested sums/products.
     /// Does not perform trigonometric simplification or square root extraction.
     /// </remarks>
     /// <param name="x">Expression to simplify.</param>
@@ -1385,6 +1386,16 @@ module Expression =
                 (List.map simplifyLite
                      (collectNestedSumOrProduct isMinOrMax l)))
         | FunctionN(fn, l) -> FunctionN(fn, List.map simplifyLite l)
+        | Function(Floor, f) ->
+            match simplifyLite f with
+            | Number n -> ofBigInteger (BigRational.floor n)
+            | Approximation (Real r) -> ofFloat (floorf r)
+            | f' -> Operators.apply Floor f'
+        | Function(Ceil, f) ->
+            match simplifyLite f with
+            | Number n -> ofBigInteger (BigRational.ceil n)
+            | Approximation (Real r) -> ofFloat (ceilf r)
+            | f' -> Operators.apply Ceil f'
         | Function(fn, f) -> Operators.apply fn (simplifyLite f)
         | x -> x
 
@@ -1538,10 +1549,8 @@ module Expression =
                 let representative = List.minBy Structure.width (expansion :: spellings)
                 [ for s in spellings do if s <> representative then s, representative ])
             |> dict
-        // Structure.map rebuilds FunctionN through Operators.applyN, which throws for functions
-        // without a smart constructor, such as max, so FunctionN nodes are rebuilt directly.
-        // The direct rebuild also keeps a FunctionN node as the simplifier left the node, so
-        // (x = x) stays x = x; that reason holds after applyN is corrected in MathNet.Symbolic.Ext.
+        // Rebuild FunctionN directly so this pass only rewrites its arguments.
+        // Structure.map uses smart constructors that could turn (x = x) into 1.
         let rec unify x =
             match representatives.TryGetValue x with
             | true, representative -> descend representative
@@ -2257,29 +2266,37 @@ module Rational =
     open Prelude.Common
 
     /// <summary>
+    /// Converts a finite numeric expression or interval to an English-language description,
+    /// returning <c>None</c> for non-numeric or non-finite values.
+    /// </summary>
+    /// <param name="n">Rounding precision.</param>
+    /// <param name="x">Expression to convert.</param>
+    /// <returns>English string representation of the numeric value, or <c>None</c>.</returns>
+    let tryToEnglish n x =
+        let finiteFloat e =
+            match Expression.toFloat e with
+            | Some f when Double.IsFinite f -> Some f
+            | _ -> None
+        match x with
+        | IntervalF i ->
+            let struct(a, b) = i.Pair
+            if Double.IsFinite a && Double.IsFinite b then
+                Some $"{numberToEnglish n a} to {numberToEnglish n b}"
+            else None
+        | Interval(l, r) ->
+            match finiteFloat l, finiteFloat r with
+            | Some a, Some b -> Some $"{numberToEnglish n a} to {numberToEnglish n b}"
+            | _ -> None
+        | _ ->
+            finiteFloat x |> Option.map (numberToEnglish n)
+
+    /// <summary>
     /// Converts a numeric expression to an English-language description.
     /// </summary>
     /// <param name="n">Rounding precision.</param>
     /// <param name="x">Expression to convert.</param>
     /// <returns>English string representation of the numeric value.</returns>
-    let toEnglish n x =
-        match x with
-        | IntervalF i ->
-            let (a,b) = i.Pair.ToTuple()
-            let l = numberToEnglish n a
-            let r = numberToEnglish n b
-            $"{l} to {r}"
-        | Interval(l,r) -> 
-            match(Expression.toFloat l, Expression.toFloat r) with
-            | Some a, Some b -> 
-                let l = numberToEnglish n a
-                let r = numberToEnglish n b
-                $"{l} to {r}"
-            | _ -> ""
-        | _ ->
-            match Expression.toFloat x with
-            | None -> ""
-            | Some f -> numberToEnglish n f
+    let toEnglish n x = tryToEnglish n x |> Option.defaultValue ""
 
     /// floor(log10 |f|) for a nonzero rational, counted from the digits of its numerator and
     /// denominator, so it is exact where a float logarithm overflows or loses the last place.

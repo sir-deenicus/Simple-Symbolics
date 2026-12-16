@@ -109,4 +109,112 @@ let tests =
             Expect.equal (feetOnly (rational -1 1)) "-1 ft" "a whole negative foot"
             Expect.equal (feetOnly (rational -1 2)) "-6 in" "the zero feet are dropped and the inches take the sign"
         }
+
+        test "Units.replace preserves dimension and display basis through abs" {
+            let t = Expression.Symbol "t"
+            let input = -3 * Units.km
+            let actual = Units.replace [ t, input ] (Function(Abs, t))
+            Expect.equal actual.Quantity 3000Q "magnitude in base unit"
+            Expect.equal actual.Unit Units.meter.Unit "dimension preserved"
+            Expect.equal actual.DisplayBasis input.DisplayBasis "display basis preserved"
+        }
+
+        test "Units.replace delegates power 1/2 to Units.Sqrt" {
+            let t = Expression.Symbol "t"
+            let scaledSquare = Units.replace [ t, 4 * Units.cm ** 2 ] (t ** (1Q / 2Q))
+            Expect.equal (scaledSquare.Quantity, scaledSquare.Unit) ((2 * Units.cm).Quantity, Units.meter.Unit) "sqrt(4 cm^2) = 2 cm"
+            let nonSquare = Units.replace [ t, 3 * Units.meter ] (t ** (1Q / 2Q))
+            let expected = Units.Units.Sqrt (3 * Units.meter)
+            Expect.equal (nonSquare.Quantity, nonSquare.Unit) (expected.Quantity, expected.Unit) "sqrt(3 m) = sqrt(3) m^(1/2)"
+        }
+
+        test "Units.replace evaluates a substituted dimensionless exponent" {
+            let t = Expression.Symbol "t"
+            let n = Expression.Symbol "n"
+            let ratio = (5 * Units.meter) / (2 * Units.meter)
+            let actual = Units.replace [ t, 3 * Units.meter; n, ratio ] (t ** Function(Floor, n))
+            Expect.equal (actual.Quantity, actual.Unit) (9Q, Units.meter.Unit ** 2) "(3 m)^floor(5/2) = 9 m^2"
+        }
+
+        test "Units.replace respects bound variables while substituting free parameters in binding heads" {
+            let x = Expression.Symbol "x"
+            let t = Expression.Symbol "t"
+            let three = (3 * Units.meter) / Units.meter
+            let shadowed = Units.replace [ x, three ] (Utils.diff x (x ** 2Q))
+            Expect.equal (shadowed.Quantity, shadowed.Unit) (Expression.simplify (Utils.diff x (x ** 2Q)), 1Q) "bound variable and shadowed body stay unchanged"
+            let withFree = Units.replace [ t, three ] (Utils.diff x (t * x))
+            Expect.equal (withFree.Quantity, withFree.Unit) (Expression.simplify (Utils.diff x (3Q * x)), 1Q) "free parameter substitutes inside derivative body"
+        }
+
+        test "Units.replace rejects invalid unit-bearing arguments and non-numeric unit exponents" {
+            let t = Expression.Symbol "t"
+            let n = Expression.Symbol "n"
+            let length = 3 * Units.meter
+            Expect.throws (fun () -> Units.replace [ t, length ] (Function(Sin, t)) |> ignore) "unit-bearing function argument fails"
+            Expect.throws (fun () -> Units.replace [ t, length ] (2Q ** t) |> ignore) "unit-bearing exponent fails"
+            Expect.throws (fun () -> Units.replace [ t, length ] (FunctionN(Function.Log, [ t; 4Q ])) |> ignore) "unit-bearing log slot fails"
+            Expect.throws (fun () -> Units.replace [ t, length ] (t ** n) |> ignore) "symbolic exponent on unit-bearing base fails"
+            let dimensionlessPower = Units.replace [ t, Units.Units(2Q, 1Q) ] (t ** n)
+            Expect.equal (dimensionlessPower.Quantity, dimensionlessPower.Unit) (2Q ** n, 1Q) "symbolic exponent on dimensionless base succeeds"
+        }
+
+        test "Units.replace evaluates min and max over matching quantities and rejects mismatched units" {
+            let x = Expression.Symbol "x"
+            let y = Expression.Symbol "y"
+            let a = Expression.Symbol "a"
+
+            let minDimless = Units.replace [ x, Units.Units(5Q, 1Q); y, Units.Units(3Q, 1Q) ] (FunctionN(Min, [ x; y ]))
+            Expect.equal (minDimless.Quantity, minDimless.Unit) (3Q, 1Q) "min of dimensionless values"
+            let maxDimless = Units.replace [ x, Units.Units(5Q, 1Q); y, Units.Units(3Q, 1Q) ] (FunctionN(Max, [ x; y ]))
+            Expect.equal (maxDimless.Quantity, maxDimless.Unit) (5Q, 1Q) "max of dimensionless values"
+
+            let threeM = 3 * Units.meter
+            let minMeters = Units.replace [ x, 5 * Units.meter; y, threeM ] (FunctionN(Min, [ x; y ]))
+            Expect.equal (minMeters.Quantity, minMeters.Unit, minMeters.DisplayBasis) (3Q, Units.meter.Unit, threeM.DisplayBasis) "min(5 m, 3 m) = 3 m"
+
+            let oneKm = 1 * Units.km
+            let fiveHundredM = 500 * Units.meter
+            let minMixedScale = Units.replace [ x, oneKm; y, fiveHundredM ] (FunctionN(Min, [ x; y ]))
+            Expect.equal (minMixedScale.Quantity, minMixedScale.Unit, minMixedScale.DisplayBasis) (500Q, Units.meter.Unit, fiveHundredM.DisplayBasis) "min(1 km, 500 m) = 500 m"
+            let maxMixedScale = Units.replace [ x, oneKm; y, fiveHundredM ] (FunctionN(Max, [ x; y ]))
+            Expect.equal (maxMixedScale.Quantity, maxMixedScale.Unit, maxMixedScale.DisplayBasis) (1000Q, Units.meter.Unit, oneKm.DisplayBasis) "max(1 km, 500 m) = 1 km"
+
+            Expect.throws (fun () -> Units.replace [ x, Units.Units(5Q, 1Q); y, threeM ] (FunctionN(Min, [ x; y ])) |> ignore) "mixing dimensionless and unit-bearing min fails"
+            Expect.throws (fun () -> Units.replace [ x, 5 * Units.meter; y, 3 * Units.sec ] (FunctionN(Max, [ x; y ])) |> ignore) "mixing incompatible dimensions in max fails"
+
+            let nonReal = Units.replace [ x, Units.Units(Constant Constant.I, 1Q) ] (FunctionN(Min, [ x; 3Q ]))
+            Expect.equal (nonReal.Quantity, nonReal.Unit) (FunctionN(Min, [ Constant Constant.I; 3Q ]), 1Q) "non-real argument stays unevaluated"
+
+            let symbolic = Units.replace [ y, a * Units.meter; x, threeM ] (FunctionN(Min, [ y; x ]))
+            Expect.equal (symbolic.Quantity, symbolic.Unit) (FunctionN(Min, [ a; 3Q ]), Units.meter.Unit) "symbolic same-unit arguments stay unevaluated with shared unit"
+
+            let bigLo = Expression.FromInteger 9007199254740992I * Units.meter
+            let bigHi = Expression.FromInteger 9007199254740993I * Units.meter
+            let exactMax = Units.replace [ x, bigLo; y, bigHi ] (FunctionN(Max, [ x; y ]))
+            Expect.equal exactMax.Quantity bigHi.Quantity "exact rational max distinguishes adjacent 2^53 integers"
+            let exactMin = Units.replace [ x, bigHi; y, bigLo ] (FunctionN(Min, [ x; y ]))
+            Expect.equal exactMin.Quantity bigLo.Quantity "exact rational min distinguishes adjacent 2^53 integers"
+        }
+
+        test "Units.Pow keeps symbolic powers unexpanded and collapses fractional unit monomials" {
+            let x = Expression.Symbol "x"
+
+            let scaledPos = Units.Units.Pow((x + 1Q) * Units.cm, 40Q)
+            Expect.equal scaledPos.Quantity (((x + 1Q) / 100Q) ** 40Q) "positive scaled symbolic power stays unexpanded"
+            Expect.equal scaledPos.Unit (Units.meter.Unit ** 40) "positive scaled symbolic power dimension"
+            Expect.isSome scaledPos.DisplayBasis "positive integer power retains display basis"
+
+            let neg = Units.Units.Pow((x + 1Q) * Units.meter, -40Q)
+            Expect.equal (neg.Quantity, neg.Unit) ((x + 1Q) ** (-40Q), Units.meter.Unit ** (-40)) "negative symbolic power stays unexpanded"
+
+            let cubeRoot = Units.Units.Pow(8 * (Units.meter ** 3), 1Q / 3Q)
+            Expect.equal (cubeRoot.Unit, cubeRoot.DisplayBasis) (Units.meter.Unit, None) "(8 m^3)^(1/3) collapses unit to meter without basis"
+
+            let speedSq = (Units.meter / Units.sec) ** 2
+            let speedRoot = Units.Units.Pow(speedSq, 1Q / 2Q)
+            Expect.equal speedRoot.Unit (Units.meter / Units.sec).Unit "((m/s)^2)^(1/2) collapses compound unit to m/s"
+
+            let zeroPow = Units.Units.Pow(Units.meter / Units.sec, 0Q)
+            Expect.equal (zeroPow.Quantity, zeroPow.Unit) (1Q, 1Q) "(m/s)^0 is dimensionless 1"
+        }
     ]

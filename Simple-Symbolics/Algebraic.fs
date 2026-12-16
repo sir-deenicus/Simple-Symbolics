@@ -92,8 +92,7 @@ module Algebraic =
 
                            let xr =
                                exprlist.[i] / Rational.numerator d
-                               |> abs
-                               |> Expression.cancelAbs
+                               |> Exponents.dropNegativeCoefficient
                            if xr <> 1Q then yield xr |]
                 |> Hashset
                 |> Seq.toArray

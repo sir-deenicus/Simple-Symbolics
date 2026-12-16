@@ -255,6 +255,12 @@ module Exponents =
                 num**b/(den**b) 
         | x -> x
 
+    /// <summary>Drops a leading negative rational coefficient from a number or product without wrapping symbolic terms in abs.</summary>
+    let internal dropNegativeCoefficient = function
+        | Number n when n < 0N -> Number -n
+        | Product (Number n :: _) as e when n < 0N -> -e
+        | e -> e
+
     /// <summary>Reverse of the power-of-a-product rule: a^n * b^n → (a*b)^n.
     /// Groups terms in a product by their exponent (ignoring sign), divides out the common exponent
     /// from each term's power, multiplies the resulting bases, then raises to the common exponent.
@@ -276,7 +282,7 @@ module Exponents =
                 qualify
                 |> List.groupBy (function
                     | Id (Power (_,x), _)
-                    | Power(_,x) -> abs(x) |> Expression.cancelAbs
+                    | Power(_,x) -> dropNegativeCoefficient x
                     | y -> y)
 
             //divide the powers through by the common exponent as we're taking it outside of the product 

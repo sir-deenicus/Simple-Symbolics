@@ -299,25 +299,6 @@ module Expression =
             true
         | _ -> false
 
-    /// <summary>Returns true if the expression is a real-valued number (excludes complex I).</summary>
-    let isRealNumber =
-        function
-        | Number _ | RealConstant _ | RealApproximation _
-        | Power(Number _, Number _)
-        | Power(Number _, RealApproximation _)
-        | Power(RealApproximation _, Number _)
-        | Power(RealApproximation _, RealApproximation _)
-        | Power(RealConstant _, Number _)
-        | Power(Number _, RealConstant _)
-        | Power(RealConstant _, RealConstant _)
-        | Power(RealConstant _, RealApproximation _)
-        | Power(RealApproximation _, RealConstant _)
-        | Product [ RealApproximation _; Constant _ ]
-        | Product [ Number _; RealConstant _ ]
-        | Product [ Constant _; Constant _ ] ->
-            true
-        | _ -> false
-
     /// <summary>Returns true if the expression is an integer literal.</summary>
     let isInteger =
         function
@@ -341,25 +322,6 @@ module Expression =
         | Product (Number n::_) -> Some(n < 0N)
         | x -> isNegativeNumber x
 
-    /// <summary>Returns Some(true) if the expression is a non-negative number.</summary>
-    let isPositiveNumber n =
-        if isNumber n then
-            match n.ToFloat() with
-            | Some x -> Some(x >= 0.)
-            | None -> None
-        else None
-
-    /// <summary>Recursively checks whether an expression is certainly positive (even powers, absolute values, products/sums of positive terms).</summary>
-    let rec isCertainlyPositive allowAbs = function
-        | Function(Abs,_) when allowAbs -> Some true
-        | Power(_,Number n) when (int n)%2 = 0 -> Some true
-        | Sum l
-        | Product l -> List.forall (fun x -> isCertainlyPositive allowAbs x = Some true) l |> Some
-        | x -> isPositiveNumber x
-
-    /// <summary>Returns Some(true) if the expression is certainly positive (allows abs in the check).</summary>
-    let isPositive x = isCertainlyPositive true x
-
     /// <summary>Structural real-domain classification when unconstrained symbols may be complex.</summary>
     type internal RealDomain =
         | NonNegativeReal
@@ -368,6 +330,11 @@ module Expression =
 
     /// <summary>Classifies an expression as provably non-negative real, provably real, or unknown.</summary>
     let rec internal classifyReal expr =
+        let isStrictlyPositive = function
+            | Number n -> n > 0N
+            | Approximation (Approximation.Real f) -> Double.IsFinite f && f > 0.0
+            | Constant Constant.E | Constant Constant.Pi -> true
+            | _ -> false
         let rec combine acc = function
             | [] -> acc
             | t :: rest ->
@@ -381,7 +348,7 @@ module Expression =
             if f < 0.0 then Real else NonNegativeReal
         | Constant Constant.E | Constant Constant.Pi -> NonNegativeReal
         | Function(Abs, _) -> NonNegativeReal
-        | Function(Exp, arg) | Power(Constant Constant.E, arg) ->
+        | Function(Exp, arg) ->
             match classifyReal arg with
             | Unknown -> Unknown
             | _ -> NonNegativeReal
@@ -393,7 +360,51 @@ module Expression =
             | Real when n.IsInteger ->
                 if n.Numerator.IsEven then NonNegativeReal else Real
             | _ -> Unknown
+        | Power(b, Number n) when n < 0N && n.IsInteger ->
+            if isStrictlyPositive b then NonNegativeReal
+            else
+                match b with
+                | Number m when not m.IsZero ->
+                    if n.Numerator.IsEven then NonNegativeReal else Real
+                | Approximation (Approximation.Real f) when Double.IsFinite f && f <> 0.0 ->
+                    if n.Numerator.IsEven then NonNegativeReal else Real
+                | _ -> Unknown
+        | Power(b, e) when isStrictlyPositive b && classifyReal e <> Unknown -> NonNegativeReal
         | _ -> Unknown
+
+    let rec private isNumericTree = function
+        | Number _
+        | Constant Constant.E | Constant Constant.Pi | Constant Constant.I -> true
+        | Approximation (Approximation.Real f) -> Double.IsFinite f
+        | Approximation (Approximation.Complex c) -> Double.IsFinite c.Real && Double.IsFinite c.Imaginary
+        | Sum [] | Product [] -> false
+        | Sum terms | Product terms -> List.forall isNumericTree terms
+        | Power(b, e) -> isNumericTree b && isNumericTree e
+        | Function(_, arg) -> isNumericTree arg
+        | FunctionN(_, args) -> not (List.isEmpty args) && List.forall isNumericTree args
+        | _ -> false
+
+    /// <summary>Returns true if the expression is a closed real-valued numeric expression.</summary>
+    let isRealNumber expr =
+        isNumericTree expr && classifyReal expr <> Unknown
+
+    /// <summary>Checks whether an expression is provably non-negative real.</summary>
+    let isCertainlyPositive expr =
+        match classifyReal expr with
+        | NonNegativeReal -> Some true
+        | Real ->
+            match expr with
+            | Number n when n.IsNegative -> Some false
+            | Approximation (Approximation.Real f) when Double.IsFinite f && f < 0.0 -> Some false
+            | _ -> None
+        | Unknown -> None
+
+    /// <summary>Returns Some(true) if the expression is certainly non-negative real.</summary>
+    let isPositive x = isCertainlyPositive x
+
+    /// <summary>Returns Some(true) if the expression is a closed non-negative real numeric expression.</summary>
+    let isPositiveNumber n =
+        if isRealNumber n then isCertainlyPositive n else None
 
 /// <summary>Utilities for rounding approximations and converting them to rationals.</summary>
 module Approximation =
@@ -536,11 +547,6 @@ let (|IsNegativeNumber|_|) = function
 /// <summary>Matches an expression that is certainly positive.</summary>
 let (|IsPositive|_|) = function
     | e when Expression.isPositive e = Some true -> Some e
-    | _ -> None
-
-/// <summary>Matches an expression that is certainly positive, with configurable abs allowance.</summary>
-let (|IsCertainlyPositive|_|) allowAbs = function
-    | e when Expression.isCertainlyPositive allowAbs e = Some true -> Some e
     | _ -> None
 
 /// <summary>Matches subtraction patterns: a - b, -a + b, -4 + b, b - 4.</summary>
@@ -757,7 +763,7 @@ let evalBigIntLog = function
 let tryNumber =
     function
     | Number n -> Some(float n)
-    | IsRealNumber n -> Some(n.ToFloat().Value)
+    | IsRealNumber n -> n.ToFloat()
     | PositiveInfinity -> Some(Double.PositiveInfinity)
     | NegativeInfinity -> Some(Double.NegativeInfinity)
     | x -> Expression.toFloat x

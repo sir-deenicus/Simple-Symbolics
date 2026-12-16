@@ -1918,24 +1918,6 @@ module Expression =
     let getFirstVariable x = Seq.head (findVariables x)
 
     /// <summary>
-    /// Cancels the absolute value function when the argument is certainly non‑negative.
-    /// </summary>
-    /// <remarks>
-    /// Uses <c>IsCertainlyPositive false</c> — stricter than <c>IsPositive</c> — to decide whether
-    /// <c>abs(x)</c> can be reduced to <c>x</c>. This succeeds for even powers of any expression,
-    /// non‑negative numbers, and products/sums whose every component is certainly non‑negative.
-    /// Unlike <c>IsPositive</c>, does not treat an inner <c>abs</c> as positive, preventing
-    /// cancellation of <c>abs(abs(x))</c>. Returns the expression unchanged when non‑negativity
-    /// cannot be proved structurally.
-    /// </remarks>
-    /// <param name="x">The expression to simplify.</param>
-    /// <returns>The inner expression if <c>abs(x)</c> is safe to drop, otherwise the original expression.</returns>
-    let cancelAbs =
-        function
-        | Function(Abs, IsCertainlyPositive false x) -> x
-        | x -> x
-
-    /// <summary>
     /// Determines whether an expression is linear in a given variable.
     /// </summary>
     /// <remarks>

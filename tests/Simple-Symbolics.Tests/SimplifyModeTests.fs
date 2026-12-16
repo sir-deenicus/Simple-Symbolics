@@ -109,6 +109,102 @@ let tests =
             Expect.equal (Expression.simplify (sqrt (piMinus4 ** 2Q))) (abs piMinus4) "sqrt((pi - 4)^2) reduces to |pi - 4|"
             Expect.equal (Expression.simplify ((sqrt x) ** 2Q)) x "integer outer exponent flattens (sqrt x)^2"
 
+        testPropertyWithConfig { FsCheckConfig.defaultConfig with maxTest = 200 }
+            "isRealNumber and isCertainlyPositive match numerical evaluation across small expressions"
+            (let x = Expression.Symbol "x"
+             let atoms =
+                 [ x; abs x; MathNet.Symbolics.Expression.Pi; MathNet.Symbolics.Expression.E
+                   MathNet.Symbolics.Expression.I; MathNet.Symbolics.Expression.Pi - 4Q
+                   -3Q; -2Q; -1Q; 0Q; 1Q; 2Q; 3Q
+                   Expression.Approximation(Approximation.Real -2.5)
+                   Expression.Approximation(Approximation.Real 2.5) ]
+             let exponents =
+                 [ -3Q; -2Q; -1Q; Expression.FromIntegerFraction(-1I, 2I); 0Q
+                   Expression.FromIntegerFraction(1I, 2I); 1Q; 2Q; 3Q
+                   MathNet.Symbolics.Expression.Pi; x ]
+             let atomGen = FsCheck.FSharp.Gen.elements atoms
+             let expGen = FsCheck.FSharp.Gen.elements exponents
+             let rec exprGen depth =
+                 if depth <= 0 then atomGen
+                 else
+                     let sub = exprGen (depth - 1)
+                     FsCheck.FSharp.Gen.oneof
+                         [ atomGen
+                           FsCheck.FSharp.Gen.map (fun a -> Expression.Function(MathNet.Symbolics.Function.Abs, a)) sub
+                           FsCheck.FSharp.Gen.map (fun a -> Expression.Function(MathNet.Symbolics.Function.Exp, a)) sub
+                           FsCheck.FSharp.Gen.map2 (fun a b -> Sum [ a; b ]) sub sub
+                           FsCheck.FSharp.Gen.map2 (fun a b -> Product [ a; b ]) sub sub
+                           FsCheck.FSharp.Gen.map2 (fun a b -> MathNet.Symbolics.Expression.Power(a, b)) sub expGen ]
+             let rec hasSymbol = function
+                 | Identifier _ -> true
+                 | Sum ts | Product ts | FunctionN(_, ts) -> List.exists hasSymbol ts
+                 | MathNet.Symbolics.Expression.Power(b, e) -> hasSymbol b || hasSymbol e
+                 | Expression.Function(_, a) -> hasSymbol a
+                 | _ -> false
+             let points =
+                 [ FloatingPoint.Real -2.0
+                   FloatingPoint.Complex(System.Numerics.Complex(0.0, 1.0))
+                   FloatingPoint.Real 3.0 ]
+             let evalOrUndef env expr =
+                 try Evaluate.evaluate env expr
+                 with ex when ex.Message = "not supported" -> FloatingPoint.Undef
+             FsCheck.FSharp.Prop.forAll (FsCheck.FSharp.Arb.fromGen (exprGen 2)) (fun e ->
+                 let realOk =
+                     if not (NumberProperties.Expression.isRealNumber e) then true
+                     elif hasSymbol e then false
+                     else
+                         match evalOrUndef Map.empty e with
+                         | FloatingPoint.Complex c -> abs c.Imaginary <= 1e-9 * System.Math.Max(1.0, c.Magnitude)
+                         | _ -> true
+                 let posOk =
+                     match NumberProperties.Expression.isCertainlyPositive e with
+                     | Some true ->
+                         points |> List.forall (fun pt ->
+                             match evalOrUndef (dict [ "x", pt ]) e with
+                             | FloatingPoint.Real r -> r >= -1e-9
+                             | FloatingPoint.Complex c ->
+                                 abs c.Imaginary <= 1e-9 * System.Math.Max(1.0, c.Magnitude) && c.Real >= -1e-9
+                             | FloatingPoint.PosInf | FloatingPoint.Undef -> true
+                             | _ -> false)
+                     | _ -> true
+                 realOk && posOk))
+
+        testCase "isRealNumber, tryNumber, isCertainlyPositive and sign-normalized factoring respect boundaries" <| fun _ ->
+            let x = Expression.Symbol "x"
+            let a = Expression.Symbol "a"
+            let b = Expression.Symbol "b"
+            let c = Expression.Symbol "c"
+            let pi = MathNet.Symbolics.Expression.Pi
+            let half = Expression.FromIntegerFraction(1I, 2I)
+            let minusOneSqrt = MathNet.Symbolics.Expression.Power(-1Q, half)
+            let iPi = Product [ MathNet.Symbolics.Expression.I; pi ]
+
+            Expect.isTrue (NumberProperties.Expression.isRealNumber (1Q / pi)) "1/pi is a closed real number"
+            Expect.isTrue (NumberProperties.Expression.isRealNumber (MathNet.Symbolics.Expression.Power(2Q, pi))) "2^pi is a closed real number"
+            Expect.isTrue (NumberProperties.Expression.isRealNumber (pi - 4Q)) "pi - 4 is a closed real number"
+            Expect.isFalse (NumberProperties.Expression.isRealNumber (Expression.Approximation(Approximation.Real System.Double.NaN))) "NaN is not a real number"
+            Expect.isFalse (NumberProperties.Expression.isRealNumber (Expression.Approximation(Approximation.Real System.Double.PositiveInfinity))) "+Inf is not a real number"
+
+            Expect.equal (NumberProperties.tryNumber minusOneSqrt) None "tryNumber returns None on (-1)^(1/2) without throwing"
+            Expect.equal (NumberProperties.tryNumber iPi) None "tryNumber returns None on I * pi without throwing"
+            match NumberProperties.tryNumber (Expression.Function(MathNet.Symbolics.Function.Exp, 1000Q)) with
+            | None -> ()
+            | Some f -> Expect.isTrue (System.Double.IsPositiveInfinity f) "exp(1000) either overflows to None or +Inf without throwing"
+            match NumberProperties.tryNumber (Expression.Function(MathNet.Symbolics.Function.Abs, MathNet.Symbolics.Expression.Power(0Q, -1Q))) with
+            | None -> ()
+            | Some f -> Expect.isTrue (System.Double.IsPositiveInfinity f) "raw abs(1/0) either evaluates to None or +Inf without throwing"
+
+            Expect.equal (NumberProperties.Expression.isCertainlyPositive (MathNet.Symbolics.Expression.Power(pi - 4Q, 2147483648Q))) (Some true) "wide even exponent of a real classifies without Int32 overflow"
+            Expect.equal (NumberProperties.Expression.isCertainlyPositive (MathNet.Symbolics.Expression.Power(x, 2147483648Q))) None "wide even exponent of an unconstrained symbol stays unknown"
+            Expect.equal (NumberProperties.Expression.isCertainlyPositive (Sum [])) None "empty sum is unknown"
+            Expect.equal (NumberProperties.Expression.isCertainlyPositive (Sum [ x; 1Q ])) None "sum with an unconstrained symbol is unknown, not false"
+            let tinyNegative = Expression.FromIntegerFraction(-1I, System.Numerics.BigInteger.Pow(10I, 400))
+            Expect.equal (NumberProperties.Expression.isPositiveNumber tinyNegative) (Some false) "tiny negative rational does not underflow to non-negative"
+
+            Expect.equal (Algebraic.consolidateSums (x * a + x * b + c)) (x * (a + b) + c) "consolidateSums factors symbolic divisor x without abs wrapping"
+            Expect.equal (Algebraic.consolidateSums (-x * a + x * b + c)) (x * (b - a) + c) "consolidateSums normalizes leading -1 on symbolic divisor -x"
+            Expect.equal (Exponents.gatherProductPowers (a ** x * b ** (-x))) (Product [ (a / b) ** x ]) "gatherProductPowers groups x and -x under normalized key x"
+
         testCase "mode keywords ignore bindings while the data expression remains live" <| fun _ ->
             let env = Env.Create()
             run env "full <- 7" |> ignore

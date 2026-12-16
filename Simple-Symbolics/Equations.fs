@@ -364,13 +364,33 @@ module InEquality =
             [ for KeyValue(key, value) in assumptions do
                   key, value ]
 
+    let internal addAssumption (assumptions: Dict<Expression, Interval>) expression interval =
+        match assumptions.TryFind expression with
+        | Some existing -> assumptions.[expression] <- intersect existing interval
+        | None -> assumptions.Add(expression, interval)
+
+    let internal literalBound comparer left right =
+        let boundInterval comparer bound =
+            match comparer with
+            | Greater -> greaterThan bound
+            | Geq -> atLeast bound
+            | Lesser -> lessThan bound
+            | Leq -> atMost bound
+
+        match left, right with
+        | expression, (Number _ as bound) when not (Expression.isNumber expression) ->
+            Some(expression, boundInterval comparer bound)
+        | (Number _ as bound), expression when not (Expression.isNumber expression) ->
+            Some(expression, boundInterval (flipComparer comparer) bound)
+        | _ -> None
+
     let private intervalStrictSign (interval: Interval) =
         match interval.Lower, interval.Upper with
         | Some(boundary, Number value), _ when value > 0N || (value = 0N && boundary = Open) -> Some Positive
         | _, Some(boundary, Number value) when value < 0N || (value = 0N && boundary = Open) -> Some Negative
         | _ -> None
 
-    let private intervalNonnegative (interval: Interval) =
+    let internal intervalNonnegative (interval: Interval) =
         match interval.Lower with
         | Some(_, Number value) when value >= 0N -> true
         | _ -> false
@@ -382,8 +402,8 @@ module InEquality =
             | Some value when value < 0. -> Some Negative
             | _ -> None
         else
-            match assumptions.TryFind expr with
-            | Some interval -> intervalStrictSign interval
+            match assumptions.TryFind expr |> Option.bind intervalStrictSign with
+            | Some _ as sign -> sign
             | None ->
                 match expr with
                 | Product factors ->
@@ -509,9 +529,7 @@ type InEquality
         let refined = InEquality.copyAssumptions assumptions
 
         for expression, interval in intervals do
-            match refined.TryFind expression with
-            | Some existing -> refined.[expression] <- InEquality.intersect existing interval
-            | None -> refined.Add(expression, interval)
+            InEquality.addAssumption refined expression interval
 
         InEquality(comparer, leq, req, existingAssumptions = refined)
 
@@ -519,34 +537,19 @@ type InEquality
         eq.Assume(Seq.singleton (expression, interval))
 
     member eq.Assume(condition: InEquality) =
+        let left, right = condition.Left, condition.Right
+
         let assignments =
-            match condition.Left, condition.Right with
-            | expression, (Number _ as bound) when not (Expression.isNumber expression) ->
-                let interval =
-                    match condition.Comparer with
-                    | InEquality.Greater -> InEquality.greaterThan bound
-                    | InEquality.Geq -> InEquality.atLeast bound
-                    | InEquality.Lesser -> InEquality.lessThan bound
-                    | InEquality.Leq -> InEquality.atMost bound
-
-                [ expression, interval ]
-            | (Number _ as bound), expression when not (Expression.isNumber expression) ->
-                let interval =
-                    match condition.Comparer with
-                    | InEquality.Greater -> InEquality.lessThan bound
-                    | InEquality.Geq -> InEquality.atMost bound
-                    | InEquality.Lesser -> InEquality.greaterThan bound
-                    | InEquality.Leq -> InEquality.atLeast bound
-
-                [ expression, interval ]
-            | left, right when not (Expression.isNumber left) && not (Expression.isNumber right) ->
+            match InEquality.literalBound condition.Comparer left right with
+            | Some assignment -> [ assignment ]
+            | None when not (Expression.isNumber left) && not (Expression.isNumber right) ->
                 match InEquality.relationImpliedIntervals assumptions condition.Comparer left right with
                 | [] ->
                     invalidArg
                         "condition"
                         "An asserted symbolic relation needs a known interval bound on the other side."
                 | assignments -> assignments
-            | _ ->
+            | None ->
                 invalidArg
                     "condition"
                     "An asserted inequality must compare an expression with a rational number literal."
@@ -630,3 +633,23 @@ let assumePredicate (condition: Expression) (inequality: InEquality) =
 
 let withIntervals (intervals: seq<Expression * InEquality.Interval>) (inequality: InEquality) =
     inequality.Assume intervals
+
+let internal assumptionIntervals (assumptions: Expression list) =
+    let intervals = Dict<Expression, InEquality.Interval>()
+    let isReal = Operators.symbol "isReal"
+
+    for proposition in assumptions do
+        match proposition with
+        | Number value when value = 0N ->
+            invalidArg "assumptions" "The assumptions are inconsistent because they contain false."
+        | IsFunctionExprNameOnly(name, expression) when name = isReal ->
+            InEquality.addAssumption intervals expression (InEquality.interval None None)
+        | _ ->
+            match InEquality.TryFromPredicate proposition with
+            | Some condition ->
+                match InEquality.literalBound condition.Comparer condition.Left condition.Right with
+                | Some(expression, interval) -> InEquality.addAssumption intervals expression interval
+                | None -> ()
+            | None -> ()
+
+    intervals

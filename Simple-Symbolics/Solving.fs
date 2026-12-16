@@ -898,6 +898,14 @@ let reArrangeInEquality focusVar (e: InEquality) =
 
         normalized.OfExpr(comparer, focusVar, right)
 
+/// Rearranges an inequality using the direct interval facts in the asserted propositions.
+let reArrangeInEqualityWithAssumptions assumptions focusVar inequality =
+    let intervals = assumptionIntervals assumptions
+
+    inequality
+    |> withIntervals (seq { for KeyValue(expression, interval) in intervals -> expression, interval })
+    |> reArrangeInEquality focusVar
+
 let invertFunction x expression =
     let fresh = FreshVar("inverse")
     let output = Seq.initInfinite (fun _ -> fresh.next()) |> Seq.find (fun v -> MathNet.Symbolics.Structure.freeOf v expression && v <> x)

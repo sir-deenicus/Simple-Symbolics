@@ -109,6 +109,66 @@ let tests =
             Expect.equal (Expression.simplify (sqrt (piMinus4 ** 2Q))) (abs piMinus4) "sqrt((pi - 4)^2) reduces to |pi - 4|"
             Expect.equal (Expression.simplify ((sqrt x) ** 2Q)) x "integer outer exponent flattens (sqrt x)^2"
 
+        testCase "shared propositions distinguish nonnegative and strictly positive bounds" <| fun _ ->
+            let x, y = Expression.Symbol "x", Expression.Symbol "y"
+            let opaque = Utils.Fn.fn "commutes" (Utils.tuple [ x; y ])
+            let root = sqrt (x ** 2Q)
+            let inequality = Equations.lt (x * y) 8Q
+            let solve assumptions = Solving.reArrangeInEqualityWithAssumptions assumptions y inequality
+
+            for assumptions in
+                [ [ Utils.(>.) x 0Q; opaque; Utils.(<=.) x 4Q ]
+                  [ Utils.(>=.) 4Q x; opaque; Utils.(<.) 0Q x ] ] do
+                Expect.equal (Expression.simplifyWithAssumptions assumptions root) x "the strict bound extracts x"
+                let solved = solve assumptions
+                Expect.equal (solved.Left, solved.Comparer, solved.Right)
+                    (y, Equations.InEquality.Lesser, 8Q / x) "the strict bound permits division without flipping"
+
+            let nonnegative = [ Utils.(>=.) x 0Q ]
+            Expect.equal (Expression.simplifyWithAssumptions nonnegative root) x "the closed bound extracts x"
+            Expect.throwsT<System.ArgumentException>
+                (fun () -> solve nonnegative |> ignore) "the closed bound does not establish a nonzero divisor"
+
+            let z = Expression.Symbol "z"
+            let product = x * y
+            let weaker = [ Utils.(>.) x 0Q; Utils.(>.) y 0Q; Utils.Fn.fn "isReal" product ]
+            let solved = Solving.reArrangeInEqualityWithAssumptions weaker z (Equations.lt (product * z) 8Q)
+            Expect.equal (solved.Comparer, solved.Right) (Equations.InEquality.Lesser, 8Q / product)
+                "a realness assertion preserves a sign inferred from the factors"
+
+        testCase "realness applies to a compound expression outside a binder" <| fun _ ->
+            let x, y = Expression.Symbol "x", Expression.Symbol "y"
+            let subject = x + y
+            let radical = sqrt (subject ** 2Q)
+            let assumptions = [ Utils.Fn.fn "isReal" subject ]
+            let simplify = Expression.simplifyWithAssumptions assumptions
+
+            Expect.equal (simplify radical) (abs subject) "realness suffices for absolute value"
+            Expect.equal (simplify ((abs subject) ** 2Q)) (subject ** 2Q) "the same realness evidence reaches absolute-value squares"
+
+            let sealedBase = Id(x, "")
+            let fromSealedBase = Expression.simplifyWithAssumptions [ Utils.Fn.fn "isReal" sealedBase ]
+            Expect.equal (fromSealedBase (sqrt (sealedBase ** 2Q))) (abs x)
+                "realness applies before the empty seal is simplified away"
+
+            let held = Utils.summation x 1Q y radical
+            Expect.equal (simplify held) (Expression.simplify held) "the bound x shadows the x in the asserted subject"
+
+        testCase "a closed false proposition and an empty interval both reject assumptions" <| fun _ ->
+            let x, y = Expression.Symbol "x", Expression.Symbol "y"
+            let root = sqrt (x ** 2Q)
+            let inequality = Equations.lt (x * y) 8Q
+
+            for assumptions in
+                [ [ Utils.(>.) x 0Q; Utils.(>.) 1Q 2Q ]
+                  [ Utils.(>.) x 0Q; Utils.(<=.) x 0Q ] ] do
+                Expect.throwsT<System.ArgumentException>
+                    (fun () -> Expression.simplifyWithAssumptions assumptions root |> ignore)
+                    "simplify rejects inconsistent premises"
+                Expect.throwsT<System.ArgumentException>
+                    (fun () -> Solving.reArrangeInEqualityWithAssumptions assumptions y inequality |> ignore)
+                    "inequality rearrangement rejects inconsistent premises"
+
         testPropertyWithConfig { FsCheckConfig.defaultConfig with maxTest = 200 }
             "isRealNumber and isCertainlyPositive match numerical evaluation across small expressions"
             (let x = Expression.Symbol "x"

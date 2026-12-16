@@ -322,14 +322,20 @@ module Expression =
         | Product (Number n::_) -> Some(n < 0N)
         | x -> isNegativeNumber x
 
-    /// <summary>Structural real-domain classification when unconstrained symbols may be complex.</summary>
+    /// <summary>Real-domain evidence when unconstrained symbols may be complex.</summary>
     type internal RealDomain =
         | NonNegativeReal
         | Real
         | Unknown
 
-    /// <summary>Classifies an expression as provably non-negative real, provably real, or unknown.</summary>
-    let rec internal classifyReal expr =
+    let internal strongestRealDomain asserted inferred =
+        match asserted, inferred with
+        | NonNegativeReal, _ | _, NonNegativeReal -> NonNegativeReal
+        | Real, _ | _, Real -> Real
+        | Unknown, Unknown -> Unknown
+
+    /// <summary>Classifies an expression using asserted and structural real-domain evidence.</summary>
+    let rec internal classifyRealWith lookup expr =
         let isStrictlyPositive = function
             | Number n -> n > 0N
             | Approximation (Approximation.Real f) -> Double.IsFinite f && f > 0.0
@@ -338,39 +344,46 @@ module Expression =
         let rec combine acc = function
             | [] -> acc
             | t :: rest ->
-                match classifyReal t with
+                match classifyRealWith lookup t with
                 | Unknown -> Unknown
                 | Real -> combine Real rest
                 | NonNegativeReal -> combine acc rest
-        match expr with
-        | Number n -> if n.IsNegative then Real else NonNegativeReal
-        | Approximation (Approximation.Real f) when Double.IsFinite f ->
-            if f < 0.0 then Real else NonNegativeReal
-        | Constant Constant.E | Constant Constant.Pi -> NonNegativeReal
-        | Function(Abs, _) -> NonNegativeReal
-        | Function(Exp, arg) ->
-            match classifyReal arg with
-            | Unknown -> Unknown
-            | _ -> NonNegativeReal
-        | Sum [] | Product [] -> Unknown
-        | Sum terms | Product terms -> combine NonNegativeReal terms
-        | Power(b, Number n) when n > 0N ->
-            match classifyReal b with
-            | NonNegativeReal -> NonNegativeReal
-            | Real when n.IsInteger ->
-                if n.Numerator.IsEven then NonNegativeReal else Real
-            | _ -> Unknown
-        | Power(b, Number n) when n < 0N && n.IsInteger ->
-            if isStrictlyPositive b then NonNegativeReal
-            else
-                match b with
-                | Number m when not m.IsZero ->
-                    if n.Numerator.IsEven then NonNegativeReal else Real
-                | Approximation (Approximation.Real f) when Double.IsFinite f && f <> 0.0 ->
+        let classifyStructurally () =
+            match expr with
+            | Number n -> if n.IsNegative then Real else NonNegativeReal
+            | Approximation (Approximation.Real f) when Double.IsFinite f ->
+                if f < 0.0 then Real else NonNegativeReal
+            | Constant Constant.E | Constant Constant.Pi -> NonNegativeReal
+            | Function(Abs, _) -> NonNegativeReal
+            | Function(Exp, arg) ->
+                match classifyRealWith lookup arg with
+                | Unknown -> Unknown
+                | _ -> NonNegativeReal
+            | Sum [] | Product [] -> Unknown
+            | Sum terms | Product terms -> combine NonNegativeReal terms
+            | Power(b, Number n) when n > 0N ->
+                match classifyRealWith lookup b with
+                | NonNegativeReal -> NonNegativeReal
+                | Real when n.IsInteger ->
                     if n.Numerator.IsEven then NonNegativeReal else Real
                 | _ -> Unknown
-        | Power(b, e) when isStrictlyPositive b && classifyReal e <> Unknown -> NonNegativeReal
-        | _ -> Unknown
+            | Power(b, Number n) when n < 0N && n.IsInteger ->
+                if isStrictlyPositive b then NonNegativeReal
+                else
+                    match b with
+                    | Number m when not m.IsZero ->
+                        if n.Numerator.IsEven then NonNegativeReal else Real
+                    | Approximation (Approximation.Real f) when Double.IsFinite f && f <> 0.0 ->
+                        if n.Numerator.IsEven then NonNegativeReal else Real
+                    | _ -> Unknown
+            | Power(b, e) when isStrictlyPositive b && classifyRealWith lookup e <> Unknown -> NonNegativeReal
+            | _ -> Unknown
+        match lookup expr with
+        | NonNegativeReal -> NonNegativeReal
+        | asserted -> strongestRealDomain asserted (classifyStructurally ())
+
+    /// <summary>Classifies an expression using structural real-domain evidence.</summary>
+    let internal classifyReal expr = classifyRealWith (fun _ -> Unknown) expr
 
     let rec private isNumericTree = function
         | Number _

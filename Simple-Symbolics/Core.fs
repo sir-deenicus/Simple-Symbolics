@@ -1303,11 +1303,12 @@ module Expression =
     /// </summary>
     /// <remarks>
     /// Extracts square factors from integers via <see cref="splitIntegerSquareRoot"/> and from
-    /// known-real powers using <see cref="NumberProperties.Expression.classifyReal"/>, keeping
+    /// known-real powers using the scoped real-domain classifier, keeping
     /// unknown-domain powers inside the radical. Returns <see cref="None"/> when nothing extracts.
     /// </remarks>
-    let private simplifySquareRoot simplifySub (expr : Expression) =
-        let extractSquarePower baseExpr (n : bigint) =
+    let private simplifySquareRoot classifyBase simplifySub (expr : Expression) =
+        let extractSquarePower originalBase (n : bigint) =
+            let baseExpr = simplifySub originalBase
             let half = n / 2I
             let remainder = if n.IsEven then 1Q else baseExpr
             let powerOf e exp =
@@ -1316,7 +1317,7 @@ module Expression =
                     match e with
                     | Number baseValue -> simplifyIntegerPower baseValue (BigRational.FromBigInt exp)
                     | _ -> e ** Operators.fromInteger exp
-            match NumberProperties.Expression.classifyReal baseExpr with
+            match classifyBase originalBase baseExpr with
             | NumberProperties.Expression.NonNegativeReal -> powerOf baseExpr half, remainder, true
             | NumberProperties.Expression.Real ->
                 let extracted =
@@ -1328,8 +1329,7 @@ module Expression =
             | NumberProperties.Expression.Unknown -> 1Q, Power(baseExpr, Operators.fromInteger n), false
         match expr with
         | Power(Power(b, Number n), half) when half = 1Q / 2Q && n.IsInteger && n > 1N ->
-            let b' = simplifySub b
-            let extracted, remainder, changed = extractSquarePower b' n.Numerator
+            let extracted, remainder, changed = extractSquarePower b n.Numerator
             if not changed then None
             elif remainder = 1Q then Some extracted
             else Some(extracted * sqrt remainder)
@@ -1350,7 +1350,7 @@ module Expression =
                         |> List.fold (fun (outs, ins, changed) factor ->
                             match factor with
                             | Power(b, Number n) when n.IsInteger && n > 1N ->
-                                let o, i, c = extractSquarePower (simplifySub b) n.Numerator
+                                let o, i, c = extractSquarePower b n.Numerator
                                 o :: outs, i :: ins, changed || c
                             | other -> 1Q :: outs, simplifySub other :: ins, changed) ([], [], false)
                     if intOut <= 1I && not anyFactorChanged then None
@@ -1428,6 +1428,8 @@ module Expression =
         | Function(fn, f) -> Operators.apply fn (simplifyLite f)
         | x -> x
 
+    let private noDomainEvidence _ = NumberProperties.Expression.Unknown
+
     /// <summary>
     /// Core simplification engine with configurable options for seal removal and square root simplification.
     /// </summary>
@@ -1444,11 +1446,20 @@ module Expression =
     /// <item><description>Trigonometric simplification via lookup table</description></item>
     /// </list>
     /// </remarks>
+    /// <param name="lookup">Asserted real-domain evidence for the current scope.</param>
     /// <param name="removeseals">If true, removes <see cref="Id"/> seals (tags).</param>
     /// <param name="simplifysqrt">If true, attempts to simplify square roots.</param>
     /// <param name="fx">Expression to simplify.</param>
     /// <returns>The simplified expression.</returns>
-    let internal simplifyaux removeseals simplifysqrt fx =
+    let rec private simplifyTree lookup removeseals simplifysqrt fx =
+        let classifyReal = NumberProperties.Expression.classifyRealWith lookup
+
+        let classifySquareBase originalBase simplifiedBase =
+            NumberProperties.Expression.strongestRealDomain (lookup originalBase) (classifyReal simplifiedBase)
+
+        let simplifyBody body =
+            simplifyTree noDomainEvidence removeseals simplifysqrt body
+
         let rec simplifyLoop =
             function
             | Power(Number n, Number m) when m.IsInteger -> simplifyIntegerPower n m
@@ -1462,21 +1473,21 @@ module Expression =
             | Power(Power(x, a), (Number b as exp)) when b.IsInteger ->
                 simplifyLoop (Power(x, a * exp))
             | Power(Power(x, a), b)
-                when NumberProperties.Expression.classifyReal x = NumberProperties.Expression.NonNegativeReal
-                     && NumberProperties.Expression.classifyReal a = NumberProperties.Expression.NonNegativeReal ->
+                when classifyReal x = NumberProperties.Expression.NonNegativeReal
+                     && classifyReal a = NumberProperties.Expression.NonNegativeReal ->
                 simplifyLoop (Power(x, a * b))
             | Power(x, n) as expr when n = 1Q / 2Q && simplifysqrt ->
-                match simplifySquareRoot simplifyLoop expr with
+                match simplifySquareRoot classifySquareBase simplifyLoop expr with
                 | Some x' -> x'
                 | None -> Power(simplifyLoop x, n)
             | Power(x, (Number n as p)) when simplifysqrt && n.Denominator = 2I && abs n.Numerator <= 100_000I ->
-                match simplifySquareRoot simplifyLoop (sqrt x) with
+                match simplifySquareRoot classifySquareBase simplifyLoop (sqrt x) with
                 | Some x' -> x' ** Operators.fromInteger n.Numerator
                 | None -> Power(simplifyLoop x, simplifyLoop p)
             | Power(a, FunctionN(Log,[b;c])) when a = b -> simplifyLoop c
             // |a|^2 -> a^2 when a is known real
             | Power(Function(Abs, x), Number n)
-                when n = 2N && NumberProperties.Expression.classifyReal x <> NumberProperties.Expression.Unknown ->
+                when n = 2N && classifyReal x <> NumberProperties.Expression.Unknown ->
                 simplifyLoop (x ** 2Q)
             | Power(Constant Constant.E, Function(Ln,x))
             | Function(Exp, Function(Ln, x)) -> simplifyLoop x
@@ -1504,9 +1515,9 @@ module Expression =
             | Function(f,x) when Trigonometry.isTrigonometricFunction f ->
                 Trigonometry.simplifyWithTable (Function(f, (simplifyLoop x)))
             | Function(f, x) -> Operators.apply f (simplifyLoop x)
-            | IsFunctionExpr(_,_, (IsNumber _ as n)) -> simplifyLoop n
+            | IsFunctionExpr(_,_, (IsNumber _ as n)) -> simplifyBody n
             | IsDerivative(_, IsFunctionExpr(Identifier(Symbol fname),x,e),dx) ->
-                Fn.fxn fname x (diff dx (simplifyLoop e))
+                Fn.fxn fname x (diff dx (simplifyBody e))
             | FunctionN(Derivative, [FunctionN(SumOver,fx::exprs);dx]) ->
                 FunctionN(SumOver,FunctionN(Derivative, [fx;dx])::exprs)
             | FunctionN((Piecewise | LessThan | LessThanOrEqual | GreaterThan | GreaterThanOrEqual
@@ -1521,7 +1532,12 @@ module Expression =
                     | ProductOver ->
                         List.reduce (*) [ for i in n .. m -> replaceSymbolWith (Number i) var fx ] |> simplifyLoop
                     | _ -> expr
-                | a', b' -> FunctionN(f, [simplifyLoop fx; var; a'; b' ])
+                | a', b' -> FunctionN(f, [simplifyBody fx; var; a'; b' ])
+            | FunctionN(Integral, [ fx; var; a; b ]) ->
+                FunctionN(Integral, [ simplifyBody fx; simplifyBody var; simplifyLoop a; simplifyLoop b ])
+            | FunctionN((SumOver | ProductOver | Integral) as f, ([ _; _ ] as args))
+            | FunctionN(Func as f, ([ _; _; _ ] as args)) ->
+                FunctionN(f, List.map simplifyBody args)
             | FunctionN(Choose,[_ ;IsInteger k]) when k = 0Q -> 1Q
             | FunctionN(Choose,[n; IsInteger k]) when k = 1Q -> n
             | FunctionN(Choose,[AsBigInteger n; AsBigInteger k]) -> Combinatorics.chooseN n k
@@ -1552,7 +1568,11 @@ module Expression =
                 | a' when n > 0N -> Some (a' ** Number n)
                 | _ -> None
             | _ -> None
-        simplifyLoop fx |> Rational.reduce
+        simplifyLoop fx
+
+    let internal simplifyaux removeseals simplifysqrt fx =
+        simplifyTree noDomainEvidence removeseals simplifysqrt fx
+        |> Rational.reduce
     
     /// <summary>
     /// Simplifies an expression using the default rules: seals retained, square root simplification enabled.
@@ -1560,6 +1580,19 @@ module Expression =
     /// <param name="e">Expression to simplify.</param>
     /// <returns>The simplified expression.</returns>
     let simplify e = simplifyaux false true e
+
+    /// <summary>Simplifies an expression under the supplied propositions.</summary>
+    let simplifyWithAssumptions assumptions e =
+        let intervals = Equations.assumptionIntervals assumptions
+        let lookup expr =
+            match intervals.TryFind expr with
+            | Some interval when Equations.InEquality.intervalNonnegative interval ->
+                NumberProperties.Expression.NonNegativeReal
+            | Some _ -> NumberProperties.Expression.Real
+            | None -> NumberProperties.Expression.Unknown
+
+        simplifyTree lookup false true e
+        |> Rational.reduce
     
     /// <summary>
     /// Gives each polynomial in the base of a negative power one spelling.

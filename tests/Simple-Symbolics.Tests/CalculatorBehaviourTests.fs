@@ -206,7 +206,7 @@ let tests =
 
         testCase "an operator that is not followed by a unit is arithmetic" <| fun _ ->
             let env = Env.Create()
-            for input, expected in [ "(1 + 2) m / 2", "1.5 m"; "6 m / 2", "3 m"; "m / 2", "0.5 m"; "kg + 1 kg", "2 kg" ] do
+            for input, expected in [ "(1 + 2) m / 2", "1.5 m"; "6 m / 2", "3 m"; "1 m / 2", "0.5 m"; "1 kg + 1 kg", "2 kg" ] do
                 Expect.equal (run env input) (run env expected) input
             match parseIn env "5 m^3 * 3 kg * 2" with
             | Multiply(Multiply(UnitExpr(_, UnitExpr.Power(UnitExpr.BasicUnit UnitTypes.M, 3)), UnitExpr(_, _)), Number _) -> ()
@@ -298,4 +298,41 @@ let tests =
             let timedEnv = Env.Create((fun () -> System.DateTimeOffset.UtcNow), System.TimeZoneInfo.Utc, System.TimeSpan.Zero)
             Expect.equal (run timedEnv "factorial(1000000)") "(1000000)!" "timed-out factorial returns held Fac"
             Expect.equal (runOrFail timedEnv "factorial(-1)") "factorial needs a non-negative integer" "invalid factorial still fails under zero limit"
+
+        testCase "variables and unit definitions occupy separate namespaces" <| fun _ ->
+
+            let env = Env.Create()
+            ignore (run env "y <- x + 1")
+            ignore (run env "defunit: x")
+            Expect.equal (run env "y") "x + 1" "y stays symbolic across defunit: x"
+            Expect.equal (run env "x") "x" "fresh bare x stays symbolic after defunit: x"
+            ignore (run env "x <- 5")
+            Expect.equal (run env "y") "6" "x <- 5 updates live y"
+            ignore (run env "undef unit x")
+            Expect.equal (run env "2x") "2 x" "2x reintroduces custom unit x with quantity 2"
+            Expect.equal (run env "2 x") "2 x" "2 x matches 2x after undef unit x"
+
+            Expect.equal (run env "2*x") "10" "2*x multiplies scalar binding"
+            ignore (run env "x <- 7")
+            Expect.equal (run env "y") "8" "x <- 7 updates live y"
+            ignore (run env "g(t) = t + 1")
+            Expect.equal (run env "map(g, [1; 2])") "[2; 3]" "bare callback resolves function g"
+
+        testCase "parameter, variable, unit m and trailing unit division stay distinct" <| fun _ ->
+            let env = Env.Create()
+            ignore (run env "m <- 4")
+            ignore (run env "f(m) = m m")
+            Expect.equal (run env "f(3) : cm") (run env "300 cm : cm") "parameter m supplies quantity before meter unit"
+            let env2 = Env.Create()
+            ignore (run env2 "m <- 3")
+            Expect.equal (run env2 "m m : cm") (run env2 "300 cm : cm") "outer m supplies quantity before meter unit"
+            Expect.equal (run env2 "3 kg / m") (run env2 "3 kg / 1 m") "trailing unit division uses unit meter"
+            Expect.equal (run env2 "(3 kg) / m") (run env2 "1 kg") "parenthesized quantity divides by variable m"
+            let env3 = Env.Create()
+            ignore (run env3 "u <- 3")
+            Expect.equal (run env3 "3 kg / u") (run env3 "1 kg") "undefined unit u lets trailing division use variable u"
+            let env4 = Env.Create()
+            ignore (run env4 "defunit: u")
+            ignore (run env4 "u <- 3")
+            Expect.equal (run env4 "3 kg / u") (run env4 "3 kg / 1 u") "defined custom unit u takes trailing division as unit"
     ]

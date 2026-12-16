@@ -22,7 +22,7 @@ let private pairsAndCoefficients = gen {
 }
 
 // The thirteen literal unit letters listed in revision 2 of the design, independent of the declarations.
-let private unitLetters = set ["g"; "h"; "l"; "m"; "s"; "A"; "B"; "J"; "K"; "L"; "N"; "V"; "W"]
+let private expectedUnitLetters = Map [ "g", Units.gram; "h", Units.hr; "l", Units.liter; "m", Units.meter; "s", Units.sec; "A", Units.amps; "B", Units.bytes; "J", Units.J; "K", Units.K; "L", Units.liter; "N", Units.N; "V", Units.volt; "W", Units.W ]
 
 let private registry = dict allUnits
 
@@ -87,13 +87,21 @@ let tests =
                 Expect.notEqual unknown.Unit Units.liter.Unit "inflection cannot infer l from ls"
             | result -> failtestf "Expected second and custom ls quantities, got %A" result
 
-        testCase "in a fresh session only the literal unit letters are quantities" <| fun _ ->
+        testCase "bare ASCII letters stay symbolic while 1 <letter> resolves unit or custom names" <| fun _ ->
             for letter in List.map string (['a'..'z'] @ ['A'..'Z']) do
-                match unitLetters.Contains letter, evaluate (Env.Create()) letter with
-                | true, UnitExpression _ -> ()
-                | false, PureExpression e when e = Expression.Symbol letter -> ()
-                | true, result -> failtestf "Unit letter %s should be a quantity, got %A" letter result
-                | false, result -> failtestf "Letter %s should be a variable, got %A" letter result
+                match evaluate (Env.Create()) letter with
+                | PureExpression e when e = Expression.Symbol letter -> ()
+                | result -> failtestf "Bare letter %s should be a variable, got %A" letter result
+                let actualUnit = evaluate (Env.Create()) ("1 " + letter)
+                match Map.tryFind letter expectedUnitLetters, actualUnit with
+                | Some expected, UnitExpression u ->
+                    Expect.equal u.Quantity expected.Quantity (sprintf "1 %s quantity" letter)
+                    Expect.equal u.Unit expected.Unit (sprintf "1 %s unit" letter)
+                | None, UnitExpression u ->
+                    Expect.equal u.Quantity 1Q (sprintf "1 %s quantity" letter)
+                    Expect.equal u.Unit (Units.Units letter).Unit (sprintf "1 %s custom unit" letter)
+                | _, result -> failtestf "1 %s should be a quantity, got %A" letter result
+
 
         testCase "every unregistered typed plural of a complete symbol or unit word names the singular's unit" <| fun _ ->
             let failures =

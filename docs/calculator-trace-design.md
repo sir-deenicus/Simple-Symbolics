@@ -135,7 +135,7 @@ q <- 3                                     Out: 3
 q <- trace q [+1]                          Out: q would be circular: q -> q  no trace printed; q stays 3
 ```
 
-Products are written `2*x`. The calculator reads `2x` as 2 of a custom unit named x, by design. A number followed by a word is a quantity with that unit, so a trace whose start is a number and whose list is a saved name writes the start in parentheses, such as `trace (10) steps`. The calculator also reads unit names as units, so a variable or a list is named with a word that is not a unit, such as `steps` and not `s`, which is seconds. D returns a held derivative, and `eval` or a trailing `?` evaluates it, as today. A held derivative prints with the variable first, the order that calculator input uses, such as `D(x, x^2)`. A repeated derivative prints nested, such as `D(x,D(x,x*y))`, and the calculator reads that printed form back as the same derivative.
+Products are written `2*x`. The calculator reads `2x` as 2 of a custom unit named x, by design. A number followed by a word is a quantity with that unit, so a trace whose start is a number and whose list is a saved name writes the start in parentheses, such as `trace (10) steps`. Bare names such as `s` or `steps` read as variables or lists, while amounts with a following unit name such as `1 s` or `2 x` read as quantities. D returns a held derivative, and `eval` or a trailing `?` evaluates it, as today. A held derivative prints with the variable first, the order that calculator input uses, such as `D(x, x^2)`. A repeated derivative prints nested, such as `D(x,D(x,x*y))`, and the calculator reads that printed form back as the same derivative.
 
 ## Commitments
 

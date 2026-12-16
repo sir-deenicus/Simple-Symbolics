@@ -376,7 +376,6 @@ type LineOutcome = { Block: string list; Result: ExpressionChoice; Notes: string
 type Scope =
     { Var: string -> Expr option
       Fun: string -> (string list * Expr) option
-      IsCustomUnit: string -> bool
       Now: DateTimeOffset
       Zone: TimeZoneInfo
       FreshFormulaParameter: unit -> string
@@ -1465,8 +1464,6 @@ and private evalUnitExpr (scope: Scope) (expr: Expr) : UnitEvaluation =
     | Variable(Identifier(Symbol s)) ->
         match scope.Var s with
         | Some expr -> evaluate expr
-        | None when knownUnits.ContainsKey s -> UnitValue(Units.UnitsExpr.Val(unitLiteralValue knownUnits.[s]))
-        | None when scope.IsCustomUnit s -> UnitValue(Units.UnitsExpr.Val(Units.Units(s)))
         | None -> UnitValue(Units.UnitsExpr.Var s)
     | Variable v -> UnitValue(Units.UnitsExpr.Const v)
     | Simplify(level, body) ->
@@ -1652,7 +1649,6 @@ let private scopeOf (env: Env) now (token: AdaptiveToken) : Scope * (unit -> str
             value
     { Var = fun name -> (env.Var name).GetValue token
       Fun = fun name -> (env.Fun name).GetValue token
-      IsCustomUnit = fun name -> (env.IsCustomUnit name).GetValue token
       Now = now
       Zone = env.Zone
       FreshFormulaParameter = freshFormulaParameter

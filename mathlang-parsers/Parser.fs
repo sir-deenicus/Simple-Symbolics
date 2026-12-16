@@ -757,13 +757,6 @@ let parens : Parser<Expr, ParseState> =
             | Some u -> UnitExpr(expr, u)
             | None -> expr)
 
-// Replace the previous standaloneUnitAsOne with a unitExpr-based version
-let standaloneUnitAsOne : Parser<Expr, ParseState> =
-    // Try to interpret a bare unit expression as an implicit 1 * unit.
-    // This supports composite units too (e.g., kg*m/s^2).
-    unitExpr
-    |>> fun u -> UnitExpr(Number (Expression.FromInteger 1I), u)
-
 // The list and trace atoms reach the whole expression grammar, so they are set with it below.
 let listAtom, listAtomRef = createParserForwardedToRef<Expr, ParseState> ()
 let traceAtom, traceAtomRef = createParserForwardedToRef<Expr, ParseState> ()
@@ -778,7 +771,6 @@ let private atomChoices : Parser<Expr, ParseState> =
           attempt (parens .>> ws)
           attempt (numberWithUnit .>> ws)
           attempt (numberWithCustomUnit .>> ws)
-          attempt (standaloneUnitAsOne .>> ws)
           attempt (variableWithUnit .>> ws)
           attempt (scaledNumber .>> ws)
           simpleNumber .>> ws ]

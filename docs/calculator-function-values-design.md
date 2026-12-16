@@ -12,7 +12,7 @@ The conversion applies only where the operation explicitly asks for formula alge
 
 ### Name lookup
 
-The new operand lookup gives an existing variable binding priority. If the operand is a bare unassigned name with a user-function definition, the operation uses that definition. For example, `D(t, f)` can refer to a declaration `f(t) = t^2 + 1`. After `f <- 9`, the same operand reads the number 9. Usual call-target precedence still applies to `f(3)`. Built-in names keep their existing behavior outside positions that apply them. An unbound name without a function definition remains a symbol in D and simplify. An unadorned unit name still reads as a unit.
+The new operand lookup gives an existing variable binding priority. If the operand is a bare unassigned name with a user-function definition, the operation uses that definition. For example, `D(t, f)` can refer to a declaration `f(t) = t^2 + 1`. After `f <- 9`, the same operand reads the number 9. Usual call-target precedence still applies to `f(3)`. Built-in names keep their existing behavior outside positions that apply them. An unbound name without a function definition remains a symbol in D and simplify. An unadorned name such as m or g is an ordinary variable; units appear after an amount or a conversion colon.
 
 Formula conversion requires a function with one remaining parameter. The rule applies to a named function, a lambda and a partial. A function with several parameters can be partially applied down to one remaining argument or wrapped in a unary lambda. A grouped lambda used directly as an algebra operand gives an arity error. Map and fold use the ordinary call path and check whether their callbacks can complete with one and two arguments respectively.
 

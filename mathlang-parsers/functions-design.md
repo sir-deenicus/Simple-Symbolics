@@ -122,7 +122,7 @@ The list comes last and a pipe can supply it. This calculation gives 14.
 [1; 2; 3] |> map(x -> x^2) |> fold((a, b) -> a+b, 0)
 ```
 
-A complete call resolves the callback once and checks its count before evaluating the list or seed. A partial call waits until the remaining arguments arrive. For example, `map(gcd, [])` fails the count check and `map(gcd(12), [8; 9])` gives `[4; 3]`. The callback position uses ordinary call-target lookup. When the argument parser reads a bare name as a unit, use a lambda such as `map(t -> g(t), xs)` to call a function named g.
+A complete call resolves the callback once and checks its count before evaluating the list or seed. A partial call waits until the remaining arguments arrive. For example, `map(gcd, [])` fails the count check and `map(gcd(12), [8; 9])` gives `[4; 3]`. The callback position uses ordinary call-target lookup. A bare callback name such as `map(g, xs)` calls the function `g` directly when `g` has no variable binding; use a lambda such as `map(t -> g(t), xs)` when `g` is shadowed by a variable.
 
 The callback receives each source entry as syntax. For example, `map(x -> 7, [1 mod 0])` gives `[7]` because the callback ignores its argument. A failing entry stops the operation and reports its one-based position, counting comments, with the original error. The seed and callback results can be scalars, equations, functions, formulas or lists. A seed or result that needs unit or date evaluation gives an operation error. A terminal statement such as solve cannot supply a value.
 

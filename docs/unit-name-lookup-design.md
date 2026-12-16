@@ -20,7 +20,7 @@ Custom keys remain case-sensitive. Existing token parsers retain their casing an
 
 The existing unit declarations supply literal aliases and their prefixed forms to `allUnits`. No lookup key is derived by removing a suffix. The token-parser declaration order stays intact because a shorter case-insensitive alternative can consume the prefix of a longer alias.
 
-The complete-name parser resolves both built-in and custom units, so the separate `customUnitParser` alternative is unnecessary. Unit atoms, powers, symbolic quantities, standalone units and conversion targets carry the selected `UnitExpr`. The numeric fallback uses the same resolver before registering an unknown name.
+The complete-name parser resolves both built-in and custom units, so the separate `customUnitParser` alternative is unnecessary. Unit atoms, powers, symbolic quantities and conversion targets carry the selected `UnitExpr`. The numeric fallback uses the same resolver before registering an unknown name.
 
 The evaluator constructs a custom unit with `Units.Units(key, key)`. The evaluator never inflects the key. The existing `customUnitsIn` traversal and `Env.AddCustomUnits` carry the selected keys across statements. The lookup itself adds no AST case, environment field or mutable registry.
 

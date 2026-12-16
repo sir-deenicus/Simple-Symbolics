@@ -155,7 +155,7 @@ module UnitDisplay =
     /// The display rounding of Units.ToString (4 significant digits) and Units.To (3):
     /// the shown coefficient and its text.
     let roundedCoefficient digits (coefficient : Expression) =
-        match Expression.simplify coefficient with
+        match Expression.simplifyLite coefficient with
         | IntervalF i as c ->
             let struct(l, r) = i.Pair
             c, $"[{Expression.toSigDigitString digits l}{space()}..{space()}{Expression.toSigDigitString digits r}]"
@@ -232,7 +232,13 @@ module UnitDisplayBasis =
     let reciprocal a = div { Scale = 1Q; Dimension = 1Q; Notation = UnitDisplay.One } a
 
     /// The coefficient c with c * basis.Scale = quantity.
-    let coefficient basis (quantity : Expression) = Expression.simplify (quantity / basis.Scale)
+    let coefficient basis (quantity : Expression) =
+        let scaled =
+            match quantity with
+            | Sum terms when basis.Scale <> 1Q ->
+                terms |> List.fold (fun acc term -> acc + term / basis.Scale) 0Q
+            | _ -> quantity / basis.Scale
+        Expression.simplifyLite scaled
 
     let private siPrefixWords =
         [ 1000Q, "kilo"
@@ -293,8 +299,8 @@ module UnitDisplayBasis =
             | UnitDisplay.Quotient(a, b) -> prefix word a |> Option.map (fun a' -> UnitDisplay.div a' b)
             | _ -> None
         match meaning basis.Notation with
-        | Some(q, u) when Expression.simplify q = Expression.simplify basis.Scale
-                          && Expression.simplify u = Expression.simplify basis.Dimension ->
+        | Some(q, u) when Expression.simplifyLite q = Expression.simplifyLite basis.Scale
+                          && Expression.simplifyLite u = Expression.simplifyLite basis.Dimension ->
             siPrefixWords |> List.tryFind (fun (m, _) -> m = multiplier)
             |> Option.bind (fun (_, word) -> prefix word basis.Notation)
         | _ -> None
@@ -304,6 +310,39 @@ module UnitDisplayBasis =
         match prefixedNotation multiplier basis with
         | Some(UnitDisplay.Named name) -> Some name
         | _ -> None
+
+let rec private powUnit u exp =
+    match u with
+    | Product factors ->
+        factors |> List.fold (fun acc f -> acc * powUnit f exp) 1Q
+    | Power(baseUnit, inner) ->
+        powUnit baseUnit (Expression.simplifyLite (inner * exp))
+    | _ -> Expression.simplifyLite (u ** exp)
+
+let private sqrtQuantity (q : Expression) =
+    let q' = Expression.simplifyLite q
+    if q' = 0Q then 0Q
+    else
+        let coeff, rest =
+            match q' with
+            | Number r -> r, 1Q
+            | Product factors ->
+                let coeff, rest =
+                    factors
+                    |> List.fold (fun (c, rs) f ->
+                        match f with
+                        | Number r -> c * r, rs
+                        | _ -> c, f :: rs) (1N, [])
+                coeff, (rest |> List.rev |> List.fold (*) 1Q)
+            | _ -> 1N, q'
+        if coeff.IsZero then 0Q
+        else
+            let sign = if coeff.IsNegative then -1Q else 1Q
+            let pOut, pIn = splitIntegerSquareRoot (abs coeff.Numerator)
+            let qOut, qIn = splitIntegerSquareRoot coeff.Denominator
+            let outside = Expression.FromRational(BigRational.FromBigInt pOut / BigRational.FromBigInt qOut)
+            let inside = sign * Expression.FromRational(BigRational.FromBigInt pIn / BigRational.FromBigInt qIn) * rest
+            if inside = 1Q then outside else outside * sqrt inside
 
 type Units(q : Expression, u : Expression, ?altUnit, ?dispAltUnit) =
     let mutable basis = UnitDisplayBasis.ofName q u (defaultArg altUnit "")
@@ -353,7 +392,7 @@ type Units(q : Expression, u : Expression, ?altUnit, ?dispAltUnit) =
             | None -> ""
             | Some preferred ->
                 let notation =
-                    match Expression.simplify (q / preferred.Scale) with
+                    match UnitDisplayBasis.coefficient preferred q with
                     | Number n when n = 1N -> preferred.Notation
                     | Approximation(Real r) when r = 1.0 -> preferred.Notation
                     | ratio ->
@@ -397,7 +436,7 @@ type Units(q : Expression, u : Expression, ?altUnit, ?dispAltUnit) =
             x.DisplayBasis
             |> Option.orElseWith (fun () -> UnitDisplayBasis.canonical x.Unit)
             |> Option.map (fun preferred ->
-                match Expression.simplify (x.Quantity / preferred.Scale) with
+                match UnitDisplayBasis.coefficient preferred x.Quantity with
                 | Number n when n = 1N -> preferred
                 | Approximation(Real r) when r = 1.0 -> preferred
                 | ratio ->
@@ -452,10 +491,8 @@ type Units(q : Expression, u : Expression, ?altUnit, ?dispAltUnit) =
 
     static member Abs(a : Units) = Units.Create(abs a.Quantity, a.Unit, a.DisplayBasis)
 
-    static member Sqrt(x:Units) =
-        Units
-            (Expression.simplify((sqrt x.Quantity) |> rm Exponents.expandRationalPower),
-                Expression.simplify((sqrt x.Unit) |> rm Exponents.expandRationalPower))
+    static member Sqrt(x : Units) =
+        Units(sqrtQuantity x.Quantity, powUnit x.Unit (1Q / 2Q))
 
     /// Rounds the retained-basis coefficient, or the physical scalar when dimensionless.
     static member Round(places : int, x : Units) =
@@ -479,13 +516,6 @@ type Units(q : Expression, u : Expression, ?altUnit, ?dispAltUnit) =
             | AsBigInteger n when abs n <= 1000I ->
                 a.DisplayBasis |> Option.map (fun p -> UnitDisplayBasis.pow p (int n))
             | _ -> None
-        let rec powUnit u exp =
-            match u with
-            | Product factors ->
-                factors |> List.fold (fun acc f -> acc * powUnit f exp) 1Q
-            | Power(baseUnit, inner) ->
-                powUnit baseUnit (Expression.simplifyLite (inner * exp))
-            | _ -> Expression.simplifyLite (u ** exp)
         Units.Create(Expression.simplifyLite (a.Quantity ** b'), powUnit a.Unit b', displayBasis)
     static member (/) (a : Units, b : Expression) =
         Units.Create(a.Quantity / b, a.Unit, a.DisplayBasis)
@@ -523,7 +553,8 @@ type Units(q : Expression, u : Expression, ?altUnit, ?dispAltUnit) =
             UnitDisplay.formatQuantity (UnitDisplay.roundedCoefficient 4)
                 (UnitDisplayBasis.coefficient preferred t.Quantity) preferred.Notation
         | _ ->
-        match Expression.simplify t.Quantity with
+        let q = Expression.simplifyLite t.Quantity
+        match q with
         | IntervalF i ->
             let struct(l,r) = i.Pair
             let qstrl = Expression.toSigDigitString 4 l
@@ -531,13 +562,13 @@ type Units(q : Expression, u : Expression, ?altUnit, ?dispAltUnit) =
             let unitstr = if t.Unit = 1Q then "" else  " " + t.Unit.ToFormattedString()
             $"[{qstrl}{unitstr}..{qstrr}{unitstr}]"
         | _ ->
-            match t.Quantity.ToFloat() with
+            match q.ToFloat() with
             | Some f ->
                 let qstr = Expression.toSigDigitString 4 f
                 if t.Unit = 1Q then qstr
                 else sprintf "%s%s%s" qstr (space()) (t.Unit.ToFormattedString())
             | _ ->
-                let qstr = (Rational.simplifyNumbers 4 (Expression.simplify t.Quantity)).ToFormattedString()
+                let qstr = (Rational.simplifyNumbers 4 q).ToFormattedString()
                 if t.Unit = 1Q then qstr
                 else sprintf "%s%s%s" qstr (space()) (t.Unit.ToFormattedString())
 
@@ -830,7 +861,7 @@ let simplifyUnitDescAux suppressDesc numsimplify (u : Units) =
     // An amount of money shows its cents below a million and reads in words from a million up.
     // Rational.tryToEnglish keeps only three significant digits below a million, so it serves the words.
     let fmtAmount (e : Expression) =
-        let e' = Expression.simplify e
+        let e' = Expression.simplifyLite e
         match Expression.toFloat e' with
         | Some f when abs f < 1e6 -> f.ToString("N2", System.Globalization.CultureInfo.InvariantCulture)
         | _ ->
@@ -839,7 +870,7 @@ let simplifyUnitDescAux suppressDesc numsimplify (u : Units) =
     if u.Unit = usd.Unit then 
         let amount = tounits usd u   
         let negative =
-            match Expression.simplify amount with
+            match Expression.simplifyLite amount with
             | Number n -> n.IsNegative
             | Approximation (Real n) -> n < 0.0
             | _ -> false
@@ -854,7 +885,7 @@ let simplifyUnitDescAux suppressDesc numsimplify (u : Units) =
         let registered =
             mostSimilarUnit u
             |> List.choose (fun (op, dimension, target, _, _) ->
-                match UnitDisplayBasis.canonical (Expression.simplify dimension), Units.BasisOfOne target with
+                match UnitDisplayBasis.canonical (Expression.simplifyLite dimension), Units.BasisOfOne target with
                 | Some residual, Some named ->
                     let basis =
                         if op.[0] = '*' then UnitDisplayBasis.mul named residual

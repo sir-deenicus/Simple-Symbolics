@@ -217,4 +217,33 @@ let tests =
             let zeroPow = Units.Units.Pow(Units.meter / Units.sec, 0Q)
             Expect.equal (zeroPow.Quantity, zeroPow.Unit) (1Q, 1Q) "(m/s)^0 is dimensionless 1"
         }
+
+        test "Unit display and Units.Sqrt keep symbolic powers unexpanded and preserve principal roots" {
+            let x = Expression.Symbol "x"
+            let a = Expression.Symbol "a"
+            let b = Expression.Symbol "b"
+            let compact = (x + 1Q) ** (-40Q)
+            let negPow = Units.Units.Pow((x + 1Q) * Units.meter, -40Q)
+            let negBasis = Option.get negPow.DisplayBasis
+            Expect.equal (Units.UnitDisplayBasis.coefficient negBasis negPow.Quantity) compact "coefficient keeps negative symbolic power unexpanded"
+            Expect.equal (Units.UnitDisplay.roundedCoefficient 4 compact) (compact, "1/(x + 1)⁴⁰") "roundedCoefficient keeps negative symbolic power compact"
+            Expect.equal (negPow.ToString()) "1/(x + 1)⁴⁰ 1/meters⁴⁰" "ToString keeps negative symbolic power compact"
+            Expect.stringContains (Units.simplifyUnitDesc negPow) "/(x + 1)⁴⁰) " "simplifyUnitDesc keeps negative symbolic power compact"
+
+            let negUsd = compact * Units.usd
+            Expect.equal (Units.simplifyUnitDesc negUsd) "$1/(x + 1)⁴⁰ (Currency)" "USD simplifyUnitDesc keeps negative symbolic power compact"
+
+            let scaledSum = a * Units.cm + b * Units.cm
+            let cmBasis = Option.get scaledSum.DisplayBasis
+            Expect.equal (Units.UnitDisplayBasis.coefficient cmBasis scaledSum.Quantity) (a + b) "scaled sum keeps unfactored coefficient in cm"
+
+            let sqrtNegPow = Units.Units.Sqrt negPow
+            Expect.equal (sqrtNegPow.Quantity, sqrtNegPow.Unit) (sqrt compact, Units.meter.Unit ** (-20)) "Units.Sqrt keeps negative symbolic power unexpanded under radical"
+
+            let sqrtSquare = Units.Units.Sqrt((x * Units.meter) ** 2)
+            Expect.equal (sqrtSquare.Quantity, sqrtSquare.Unit) (sqrt (x ** 2Q), Units.meter.Unit) "Units.Sqrt keeps symbolic square under radical for principal root"
+
+            let sqrtSpeedSq = Units.Units.Sqrt(9 * (Units.meter / Units.sec) ** 2)
+            Expect.equal (sqrtSpeedSq.Quantity, sqrtSpeedSq.Unit, sqrtSpeedSq.DisplayBasis) (3Q, (Units.meter / Units.sec).Unit, None) "Units.Sqrt extracts exact square root and collapses compound unit without basis"
+        }
     ]

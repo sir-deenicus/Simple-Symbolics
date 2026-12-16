@@ -151,7 +151,7 @@ let conversionCount (targetExpr: UnitExpr, target: Units.Units) (source: Units.U
 let private applyCurrencyFriction (targets: Units.Units list) (source: Units.Units) =
     let differsFromSource (target: Units.Units) =
         match source.DisplayBasis with
-        | Some basis -> Expression.simplify (target.Quantity / basis.Scale) <> 1Q
+        | Some basis -> Units.UnitDisplayBasis.coefficient basis target.Quantity <> 1Q
         | None -> true
     if source.Unit = Units.usd.Unit
        && (targets |> List.exists (fun target -> target.Unit = Units.usd.Unit && differsFromSource target)) then
@@ -937,7 +937,7 @@ let private shiftTemporal (scope: Scope) subtract temporalFirst value amount =
                 let temporal, other = temporalKind value, unitKind quantity
                 let left, right = if temporalFirst then temporal, other else other, temporal
                 failwithf "Cannot %s %s and %s. Use a duration such as 3 days." (if subtract then "subtract" else "add") left right
-            let seconds = Expression.simplify (if subtract then -quantity.Quantity else quantity.Quantity)
+            let seconds = Expression.simplifyLite (if subtract then -quantity.Quantity else quantity.Quantity)
             match value, seconds with
             | TemporalValue.Date date, Expression.Number n
                 when n.IsInteger && n.Numerator % 86400I = 0I ->
@@ -1514,7 +1514,7 @@ and private unitBuiltin (scope: Scope) name args =
     match name.ToLowerInvariant(), values with
     | "round", [ value ] -> UnitValue(Units.UnitsExpr.Val(Units.Units.Round(0, value)))
     | "round", [ value; precision ] ->
-        match precision.Unit, Expression.simplify precision.Quantity with
+        match precision.Unit, Expression.simplifyLite precision.Quantity with
         | dimension, Expression.Number n when dimension = 1Q && n.IsInteger && n >= 0N && n <= 15N ->
             UnitValue(Units.UnitsExpr.Val(Units.Units.Round(int n.Numerator, value)))
         | _ -> failwith "round: the precision must be a dimensionless integer from 0 to 15"

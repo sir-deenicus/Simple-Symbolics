@@ -660,6 +660,23 @@ let factorsExpr (e:Expression) =
         if n > BigInteger(Int32.MaxValue) then None
         else e |> abs |> factors Expression.toInt Expression.FromInt32 |> Some
 
+/// <summary>Splits a positive integer n into (outside, inside) such that n = outside^2 * inside
+/// and inside is square-free when n fits in Int32; larger integers return (1I, n).</summary>
+let splitIntegerSquareRoot (n : BigInteger) =
+    if n <= 1I || n > BigInteger(Int32.MaxValue) then 1I, n
+    else
+        match primefactors (fun x -> Some(factors id id x)) (int n) with
+        | None -> 1I, n
+        | Some primes ->
+            primes
+            |> List.groupBy id
+            |> List.fold (fun (outside, inside) (p, ps) ->
+                let count = ps.Length
+                let pBig = BigInteger p
+                let outFactor = BigInteger.Pow(pBig, count / 2)
+                let inFactor = if count % 2 = 1 then pBig else 1I
+                outside * outFactor, inside * inFactor) (1I, 1I)
+
 /// <summary>Groups repeated (identical) factors in a list into Power expressions.
 /// e.g. [x; x; y] -> [x^2; y]. Singletons are wrapped with `seal` (typically `hold` to preserve them as-is).</summary>
 let internal groupPowers seal pl =

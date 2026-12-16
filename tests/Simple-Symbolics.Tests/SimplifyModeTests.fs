@@ -59,12 +59,55 @@ let tests =
                     let raw = MathNet.Symbolics.Expression.Power(baseExpr, exponent)
                     Expect.equal (simplify raw) expected "special bases have exact results without narrowing"
 
-        testCase "square-root extraction uses the parity of a wide symbolic exponent" <| fun _ ->
+        testCase "square-root extraction uses the parity of a wide exponent without assuming unknown symbols real" <| fun _ ->
             let x = Expression.Symbol "x"
-            let square = MathNet.Symbolics.Expression.Power(x, 2147483652Q)
-            let root = MathNet.Symbolics.Expression.Power(Product [4Q; square], Expression.FromIntegerFraction(1I, 2I))
-            let expected = 2Q * (x ** 1073741826Q)
-            Expect.equal (Expression.simplify root) expected "extract the even power without narrowing its exponent"
+            let half = Expression.FromIntegerFraction(1I, 2I)
+            let unknownRoot = MathNet.Symbolics.Expression.Power(Product [4Q; MathNet.Symbolics.Expression.Power(x, 2147483652Q)], half)
+            Expect.equal (Expression.simplify unknownRoot) (2Q * sqrt (x ** 2147483652Q)) "keep unknown-domain symbolic powers inside the radical"
+
+            let piRoot = MathNet.Symbolics.Expression.Power(Product [4Q; MathNet.Symbolics.Expression.Power(MathNet.Symbolics.Expression.Pi, 2147483652Q)], half)
+            Expect.equal (Expression.simplify piRoot) (2Q * (MathNet.Symbolics.Expression.Pi ** 1073741826Q)) "extract wide even power of a non-negative real without narrowing"
+
+            let realBase = abs x - 1Q
+            let realOddHalfRoot = MathNet.Symbolics.Expression.Power(Product [4Q; MathNet.Symbolics.Expression.Power(realBase, 2147483650Q)], half)
+            Expect.equal (Expression.simplify realOddHalfRoot) (2Q * ((abs realBase) ** 1073741825Q)) "wrap odd half-exponent of a known real in abs without narrowing"
+
+        testPropertyWithConfig { FsCheckConfig.defaultConfig with maxTest = 200 }
+            "simplify preserves the principal square-root value at x = -2, i and 3"
+            (let x = Expression.Symbol "x"
+             let atoms = [ x; abs x; MathNet.Symbolics.Expression.Pi - 4Q; -4Q; -3Q; -2Q; -1Q; 1Q; 2Q; 3Q; 4Q; 6Q; 8Q; 9Q; 12Q ]
+             let atomGen = FsCheck.FSharp.Gen.elements atoms
+             let factorGen =
+                 FsCheck.FSharp.Gen.oneof
+                     [ atomGen
+                       FsCheck.FSharp.Gen.map2 (fun b k -> MathNet.Symbolics.Expression.Power(b, Expression.FromInt32 k))
+                           atomGen (FsCheck.FSharp.Gen.choose (2, 5)) ]
+             let radicandGen =
+                 FsCheck.FSharp.Gen.oneof
+                     [ factorGen
+                       FsCheck.FSharp.Gen.map2 (fun a b -> Product [ a; b ]) factorGen factorGen
+                       FsCheck.FSharp.Gen.map3 (fun a b c -> Product [ a; b; c ]) factorGen factorGen factorGen ]
+             let points = [ FloatingPoint.Real -2.0; FloatingPoint.Complex(System.Numerics.Complex(0.0, 1.0)); FloatingPoint.Real 3.0 ]
+             let evalComplex pt e =
+                 match Evaluate.evaluate (dict [ "x", pt ]) e with
+                 | FloatingPoint.Real r -> System.Numerics.Complex(r, 0.0)
+                 | FloatingPoint.Complex c -> c
+                 | other -> failtestf "Unexpected evaluation result for %A: %A" e other
+             let close (a : System.Numerics.Complex) (b : System.Numerics.Complex) =
+                 (a - b).Magnitude <= 1e-9 * System.Math.Max(1.0, System.Math.Max(a.Magnitude, b.Magnitude))
+             FsCheck.FSharp.Prop.forAll (FsCheck.FSharp.Arb.fromGen radicandGen) (fun e ->
+                 let orig = sqrt e
+                 let simp = Expression.simplify orig
+                 points |> List.forall (fun pt -> close (evalComplex pt orig) (evalComplex pt simp))))
+
+        testCase "square roots and nested powers keep exact extracted forms for known-real bases and integer outer exponents" <| fun _ ->
+            let x = Expression.Symbol "x"
+            let piMinus4 = MathNet.Symbolics.Expression.Pi - 4Q
+            Expect.equal (Expression.simplify (sqrt 32Q)) (4Q * sqrt 2Q) "sqrt(32) extracts full square factor in one pass"
+            Expect.equal (Expression.simplify (sqrt (MathNet.Symbolics.Expression.Pi ** 2Q))) MathNet.Symbolics.Expression.Pi "sqrt(pi^2) reduces to pi"
+            Expect.equal (Expression.simplify (sqrt ((abs x) ** 2Q))) (abs x) "sqrt(|x|^2) reduces to |x|"
+            Expect.equal (Expression.simplify (sqrt (piMinus4 ** 2Q))) (abs piMinus4) "sqrt((pi - 4)^2) reduces to |pi - 4|"
+            Expect.equal (Expression.simplify ((sqrt x) ** 2Q)) x "integer outer exponent flattens (sqrt x)^2"
 
         testCase "mode keywords ignore bindings while the data expression remains live" <| fun _ ->
             let env = Env.Create()

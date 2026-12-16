@@ -360,6 +360,41 @@ module Expression =
     /// <summary>Returns Some(true) if the expression is certainly positive (allows abs in the check).</summary>
     let isPositive x = isCertainlyPositive true x
 
+    /// <summary>Structural real-domain classification when unconstrained symbols may be complex.</summary>
+    type internal RealDomain =
+        | NonNegativeReal
+        | Real
+        | Unknown
+
+    /// <summary>Classifies an expression as provably non-negative real, provably real, or unknown.</summary>
+    let rec internal classifyReal expr =
+        let rec combine acc = function
+            | [] -> acc
+            | t :: rest ->
+                match classifyReal t with
+                | Unknown -> Unknown
+                | Real -> combine Real rest
+                | NonNegativeReal -> combine acc rest
+        match expr with
+        | Number n -> if n.IsNegative then Real else NonNegativeReal
+        | Approximation (Approximation.Real f) when Double.IsFinite f ->
+            if f < 0.0 then Real else NonNegativeReal
+        | Constant Constant.E | Constant Constant.Pi -> NonNegativeReal
+        | Function(Abs, _) -> NonNegativeReal
+        | Function(Exp, arg) | Power(Constant Constant.E, arg) ->
+            match classifyReal arg with
+            | Unknown -> Unknown
+            | _ -> NonNegativeReal
+        | Sum [] | Product [] -> Unknown
+        | Sum terms | Product terms -> combine NonNegativeReal terms
+        | Power(b, Number n) when n > 0N ->
+            match classifyReal b with
+            | NonNegativeReal -> NonNegativeReal
+            | Real when n.IsInteger ->
+                if n.Numerator.IsEven then NonNegativeReal else Real
+            | _ -> Unknown
+        | _ -> Unknown
+
 /// <summary>Utilities for rounding approximations and converting them to rationals.</summary>
 module Approximation =
     /// <summary>Rounds the value of an Approximation or IntervalF to n decimal places.</summary>

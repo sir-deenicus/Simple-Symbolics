@@ -1302,41 +1302,70 @@ module Expression =
     /// Attempts to simplify a square root expression by extracting perfect-square factors.
     /// </summary>
     /// <remarks>
-    /// Factorizes the radicand using <see cref="primefactorsPartial"/> and groups powers to pull
-    /// perfect squares outside the radical. Returns <see cref="None"/> if the radicand cannot be factorized.
+    /// Extracts square factors from integers via <see cref="splitIntegerSquareRoot"/> and from
+    /// known-real powers using <see cref="NumberProperties.Expression.classifyReal"/>, keeping
+    /// unknown-domain powers inside the radical. Returns <see cref="None"/> when nothing extracts.
     /// </remarks>
-    /// <param name="expr">The square root expression to simplify.</param>
-    /// <returns>The simplified expression, or <see cref="None"/> if no simplification was possible.</returns>
-    let private simplifySquareRoot (expr : Expression) =
-        let sqRootGrouping =
-            function
-            | Power(x, Number n) when n.IsInteger && n > 1N ->
-                if n.Numerator.IsEven then
-                    let exponent = n / 2N
-                    let extracted =
-                        match x with
-                        | Number baseValue -> simplifyIntegerPower baseValue exponent
-                        | _ -> x ** Expression.FromRational exponent
-                    extracted, 1Q
-                elif n = 3N then x, x
+    let private simplifySquareRoot simplifySub (expr : Expression) =
+        let extractSquarePower baseExpr (n : bigint) =
+            let half = n / 2I
+            let remainder = if n.IsEven then 1Q else baseExpr
+            let powerOf e exp =
+                if exp = 1I then e
                 else
-                    let exponent = n - 2N
-                    let remainder =
-                        match x with
-                        | Number baseValue -> simplifyIntegerPower baseValue exponent
-                        | _ -> Power(x, Number exponent)
-                    x, remainder
-            | x -> 1Q, x
+                    match e with
+                    | Number baseValue -> simplifyIntegerPower baseValue (BigRational.FromBigInt exp)
+                    | _ -> e ** Operators.fromInteger exp
+            match NumberProperties.Expression.classifyReal baseExpr with
+            | NumberProperties.Expression.NonNegativeReal -> powerOf baseExpr half, remainder, true
+            | NumberProperties.Expression.Real ->
+                let extracted =
+                    match baseExpr with
+                    | Number baseValue -> simplifyIntegerPower (abs baseValue) (BigRational.FromBigInt half)
+                    | _ when half.IsEven -> powerOf baseExpr half
+                    | _ -> powerOf (abs baseExpr) half
+                extracted, remainder, true
+            | NumberProperties.Expression.Unknown -> 1Q, Power(baseExpr, Operators.fromInteger n), false
         match expr with
-        | Power(x, n) when n = 1Q / 2Q ->
-            match primefactorsPartial x with
+        | Power(Power(b, Number n), half) when half = 1Q / 2Q && n.IsInteger && n > 1N ->
+            let b' = simplifySub b
+            let extracted, remainder, changed = extractSquarePower b' n.Numerator
+            if not changed then None
+            elif remainder = 1Q then Some extracted
+            else Some(extracted * sqrt remainder)
+        | Power(x, half) when half = 1Q / 2Q ->
+            match Structure.productToIntConstantsAndVars x with
             | None -> None
-            | Some(pfl, n) ->
-                let n, (outr, inr) =
-                    n, pfl |> groupPowers id |> List.map sqRootGrouping |> List.unzip
-
-                let isneg = n.ToInt() < 0
-                Some(List.fold (*) 1Q outr * sqrt (List.fold (*) (if isneg then -1Q else 1Q) inr))
+            | Some(intExpr, nonIntFactors) ->
+                let intCoeff =
+                    match intExpr with
+                    | Number r when r.IsInteger -> r.Numerator
+                    | _ -> 1I
+                if intCoeff.IsZero then Some 0Q
+                else
+                    let intOut, intIn = splitIntegerSquareRoot (abs intCoeff)
+                    let outFactors, inFactors, anyFactorChanged =
+                        nonIntFactors
+                        |> groupPowers id
+                        |> List.fold (fun (outs, ins, changed) factor ->
+                            match factor with
+                            | Power(b, Number n) when n.IsInteger && n > 1N ->
+                                let o, i, c = extractSquarePower (simplifySub b) n.Numerator
+                                o :: outs, i :: ins, changed || c
+                            | other -> 1Q :: outs, simplifySub other :: ins, changed) ([], [], false)
+                    if intOut <= 1I && not anyFactorChanged then None
+                    else
+                        let outExpr =
+                            outFactors
+                            |> List.rev
+                            |> List.fold (*) (Operators.fromInteger intOut)
+                        let signedIntIn = if intCoeff < 0I then -intIn else intIn
+                        let inExpr =
+                            inFactors
+                            |> List.rev
+                            |> List.fold (*) (Operators.fromInteger signedIntIn)
+                        if inExpr = 1Q then Some outExpr
+                        else Some(outExpr * sqrt inExpr)
         | _ -> None
 
     /// <summary>
@@ -1430,20 +1459,25 @@ module Expression =
                 simplifyLoop (Power(x, n))
             | Power(Number n, Number m) when n.IsZero && m.IsNegative -> ComplexInfinity
             | Power(Number n, _) when n = 0N -> 0Q
-            | Power(Power(x, a), b) -> simplifyLoop (Power(x, (a * b)))
-            | Power(Power(a,Number n), Number m) when n = 2N && m = (1N/2N) ->
-                abs (simplifyLoop a)
+            | Power(Power(x, a), (Number b as exp)) when b.IsInteger ->
+                simplifyLoop (Power(x, a * exp))
+            | Power(Power(x, a), b)
+                when NumberProperties.Expression.classifyReal x = NumberProperties.Expression.NonNegativeReal
+                     && NumberProperties.Expression.classifyReal a = NumberProperties.Expression.NonNegativeReal ->
+                simplifyLoop (Power(x, a * b))
             | Power(x, n) as expr when n = 1Q / 2Q && simplifysqrt ->
-                match simplifySquareRoot expr with
+                match simplifySquareRoot simplifyLoop expr with
                 | Some x' -> x'
                 | None -> Power(simplifyLoop x, n)
-            | Power(x,(Number n as p)) when n.Denominator = 2I && n <= 200_000N ->
-                match simplifySquareRoot (sqrt x) with
-                | Some x -> x** Operators.fromInteger n.Numerator
+            | Power(x, (Number n as p)) when simplifysqrt && n.Denominator = 2I && abs n.Numerator <= 100_000I ->
+                match simplifySquareRoot simplifyLoop (sqrt x) with
+                | Some x' -> x' ** Operators.fromInteger n.Numerator
                 | None -> Power(simplifyLoop x, simplifyLoop p)
-            | Power(a, FunctionN(Log,[b;c])) when a = b -> simplifyLoop c 
-            //|a|^2 -> a^2
-            | Power(Function(Abs, x), Number n) when n = 2N -> simplifyLoop (x ** 2Q)
+            | Power(a, FunctionN(Log,[b;c])) when a = b -> simplifyLoop c
+            // |a|^2 -> a^2 when a is known real
+            | Power(Function(Abs, x), Number n)
+                when n = 2N && NumberProperties.Expression.classifyReal x <> NumberProperties.Expression.Unknown ->
+                simplifyLoop (x ** 2Q)
             | Power(Constant Constant.E, Function(Ln,x))
             | Function(Exp, Function(Ln, x)) -> simplifyLoop x
             | Power(Constant Constant.E, ExpOfIntegerLog r)

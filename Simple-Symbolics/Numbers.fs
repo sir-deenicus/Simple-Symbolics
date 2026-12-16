@@ -334,13 +334,17 @@ module Expression =
         | Real, _ | _, Real -> Real
         | Unknown, Unknown -> Unknown
 
+    /// <summary>Returns true if the expression is a literal that is strictly positive: a positive rational,
+    /// a finite positive real approximation, e or π. A closed term that is not a literal, such as
+    /// abs(ln(1)), is never admitted, because such a term can be zero.</summary>
+    let internal isStrictlyPositiveLiteral = function
+        | Number n -> n > 0N
+        | Approximation (Approximation.Real f) -> Double.IsFinite f && f > 0.0
+        | Constant Constant.E | Constant Constant.Pi -> true
+        | _ -> false
+
     /// <summary>Classifies an expression using asserted and structural real-domain evidence.</summary>
     let rec internal classifyRealWith lookup expr =
-        let isStrictlyPositive = function
-            | Number n -> n > 0N
-            | Approximation (Approximation.Real f) -> Double.IsFinite f && f > 0.0
-            | Constant Constant.E | Constant Constant.Pi -> true
-            | _ -> false
         let rec combine acc = function
             | [] -> acc
             | t :: rest ->
@@ -368,7 +372,7 @@ module Expression =
                     if n.Numerator.IsEven then NonNegativeReal else Real
                 | _ -> Unknown
             | Power(b, Number n) when n < 0N && n.IsInteger ->
-                if isStrictlyPositive b then NonNegativeReal
+                if isStrictlyPositiveLiteral b then NonNegativeReal
                 else
                     match b with
                     | Number m when not m.IsZero ->
@@ -376,7 +380,7 @@ module Expression =
                     | Approximation (Approximation.Real f) when Double.IsFinite f && f <> 0.0 ->
                         if n.Numerator.IsEven then NonNegativeReal else Real
                     | _ -> Unknown
-            | Power(b, e) when isStrictlyPositive b && classifyRealWith lookup e <> Unknown -> NonNegativeReal
+            | Power(b, e) when isStrictlyPositiveLiteral b && classifyRealWith lookup e <> Unknown -> NonNegativeReal
             | _ -> Unknown
         match lookup expr with
         | NonNegativeReal -> NonNegativeReal

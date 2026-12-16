@@ -27,7 +27,7 @@ let intFuncStraight =
     | Function(Sin, x) -> -Function(Cos, x)
     | Function(Tan, x) -> -ln (cos x)
     | Function(Ln, x) -> x * Function(Ln, x) - x
-    | Function(Log, x) -> x * Function(Log, x) - x
+    | Function(Log, x) -> x * Function(Log, x) - x / ln 10Q
     | Function(Exp, x) -> Function(Exp, x)
     | _ -> failwith "function unmet"
 
@@ -54,108 +54,99 @@ let extractLinearComponent x ex =
     | Ok r -> r 
     | Error e -> failwith e
 
-let linearSquared combinator =
+let internal linearSquared x combinator =
     combinator (function
         | Power(e, n) when n = 2Q && isLinearIn x e -> true
         | _ -> false)
 
-type IntegrationResult =
-    | Succeeded of Expression
-    | Partial of Success : Expression * Defer : Expression * IsSum : bool
-    | Deferred of Expression * bool
+/// Coefficient * ∫ Integrand dx: an integral the backbone could not finish. Coefficient is free of x.
+type internal Residual = { Coefficient: Expression; Integrand: Expression }
 
-let justSuccess =
-    function
-    | Succeeded e -> e
-    | _ -> failwith "could not extract"
+/// Finished + Σ Coefficient * ∫ Integrand dx. The primitive is complete when Residuals is empty.
+type internal IntegrationResult = { Finished: Expression; Residuals: Residual list }
 
-let integrateSimplePartial x f =
+module internal IntegrationResult =
+    let integrated e = { Finished = e; Residuals = [] }
+    let held f = { Finished = 0Q; Residuals = [ { Coefficient = 1Q; Integrand = f } ] }
+    let scale k r =
+        { Finished = k * r.Finished
+          Residuals = r.Residuals |> List.map (fun d -> { d with Coefficient = k * d.Coefficient }) }
+    let sum results =
+        { Finished = results |> List.sumBy (fun r -> r.Finished)
+          Residuals = results |> List.collect (fun r -> r.Residuals) }
+    let toExpression x r =
+        r.Finished + List.sum [ for d in r.Residuals -> d.Coefficient * integral x d.Integrand ]
+
+/// A nonzero rational or a finite nonzero real approximation.
+let private isNonzeroLiteral = function
+    | Number n -> not n.IsZero
+    | Approximation (Approximation.Real f) -> System.Double.IsFinite f && f <> 0.0
+    | _ -> false
+
+let internal integrateSimplePartial x f =
+    let integrated, held = IntegrationResult.integrated, IntegrationResult.held
     let rec iter =
         function
-        | Number _ as n -> Succeeded(n * x)
-        | Approximation _ as r -> Succeeded (r * x)
+        | Number _ as n -> integrated (n * x)
+        | Approximation _ as r -> integrated (r * x)
         | Identifier(Symbol _) as vx ->
-            if vx = x then Succeeded(vx ** 2 / 2)
-            else Succeeded(vx * x)
-        | f when f = 1 / (1 + x ** 2) -> Succeeded(arctan x)
-        | Power(Sum l, neg1) as f when neg1 = -1Q && linearSquared List.exists l ->
-            let ex, l' = linearSquared List.partition l
-            let n = Sum l'
+            if vx = x then integrated (vx ** 2 / 2)
+            else integrated (vx * x)
+        | f when f = 1 / (1 + x ** 2) -> integrated (arctan x)
+        // The arctan form is a primitive on the whole real line only when the rest of the
+        // denominator is strictly positive; a closed term that is not a literal can be zero.
+        | Power(Sum l, neg1) as f when neg1 = -1Q && linearSquared x List.exists l ->
+            let ex, l' = linearSquared x List.partition l
+            let n = Expression.simplify (Sum l')
             match ex with
-            | [ Power(e, _) ] ->
+            | [ Power(e, _) ] when NumberProperties.Expression.isStrictlyPositiveLiteral n ->
                 match extractLinearComponentTest x e with
-                | Ok (m,_) -> 
-                    let fx =
-                        arctan (e / (sqrt n)) / (m * sqrt n)
-                        |> Expression.simplify 
-                    Succeeded fx
-                | _ -> Deferred (f, false)
-            | _ -> Deferred (f, false)
-        | f when f = 1 / (sqrt (1 - x ** 2)) -> Succeeded(arcsin x)
+                | Ok (m, _) -> integrated (arctan (e / sqrt n) / (m * sqrt n) |> Expression.simplify)
+                | Error _ -> held f
+            | _ -> held f
+        | f when f = 1 / (sqrt (1 - x ** 2)) -> integrated (arcsin x)
         | Power(e, n) as p when not (containsVar x e) && not (containsVar x n) ->
-            Succeeded(p * x)
+            integrated (p * x)
         | Power(e, n) as p when not (containsVar x e) && (containsVar x n)
                                 && isLinearIn x n ->
-            Succeeded(p / (fst (extractLinearComponent x n) * ln (e)))
+            integrated (p / (fst (extractLinearComponent x n) * ln (e)))
         | Power(e, n) as f when not (containsVar x e) && (containsVar x n) ->
-            //printfn "Power nonlinear in x, fail"
-            Deferred (f,false)
+            held f
         | Power(e, n) when n = -1Q && e <> 0Q && isLinearIn x e ->
-            Succeeded(Function(Ln, abs e) / fst (extractLinearComponent x e))
-        | Power(Identifier _ as y, n) when x = y && n <> -1Q ->
-            Succeeded((x ** (n + 1)) / (n + 1))
+            integrated (Function(Ln, abs e) / fst (extractLinearComponent x e))
+        // The direct formula needs n + 1 to be provably nonzero. Otherwise the result is
+        // piecewise, a primitive wherever e lies off the principal logarithm's cut (-∞, 0].
+        | Power(e, n) when (e = x || (match e with Sum _ -> isLinearIn x e | _ -> false))
+                           && not (containsVar x n) ->
+            let m, e' = extractLinearComponent x e
+            if isNonzeroLiteral (Expression.simplify (n + 1Q)) then
+                integrated (integratePolynomExpr m n e')
+            else
+                integrated (cases [ when_ (n ==. -1Q) (ln e' / m)
+                                    otherwise (integratePolynomExpr m n e') ])
         | poly when Polynomial.isMonomial x poly ->
             let k, mono = Algebraic.separateFactors x poly
-            match (iter mono) with
-            | Succeeded fx -> Succeeded(k * fx)
-            | _ -> failwith "unexpected state in integrate monomial"
-        | Power(Sum _ as e, n) when isLinearIn x e && n <> -1Q ->
-            let t, e' = extractLinearComponent x e
-            Succeeded(integratePolynomExpr t n e')
+            IntegrationResult.scale k (iter mono)
         // Expansion leaves the power unchanged for a symbolic exponent or beyond its size cap,
         // and integrating that power again would not terminate.
         | Power(e, n) as poly when Polynomial.isPolynomial x e && n <> -1Q ->
             match Algebraic.expand poly with
-            | expanded when expanded = poly -> Deferred(poly, false)
+            | expanded when expanded = poly -> held poly
             | expanded -> iter expanded
         | Function(f, (Identifier(Symbol _) as y)) when x <> y ->
-            Succeeded(x * Function(f, y))
-        | Function(f, (Number _ as n)) -> Succeeded(x * Function(f, n))
+            integrated (x * Function(f, y))
+        | Function(f, (Number _ as n)) -> integrated (x * Function(f, n))
         | Function(fn, (Identifier(Symbol _))) as f when integratesStraight fn ->
-            Succeeded(intFuncStraight f)
+            integrated (intFuncStraight f)
         | Function(fn, ex) as f when integratesStraight fn && isLinearIn x ex ->
-            Succeeded((intFuncStraight f) / fst (extractLinearComponent x ex))
-        | Sum l ->
-            let calculated, deferred =
-                List.fold (fun (sums, fails) r ->
-                    match r with
-                    | Succeeded g -> sums |> Option.mapOrAdd g ((+) g), fails
-                    | Partial (Success = g; Defer = f) ->
-                        sums, (g * integral x f)::fails
-                    | Deferred (f,_) -> sums, (integral x f)::fails)
-                    (None, []) (List.map iter l) 
-            match calculated, deferred with
-            | Some f, [] -> Succeeded f 
-            | Some f, l -> Partial(f, List.sum l, true)
-            | None, [] ->
-                failwith
-                    (sprintf "Unexpected error integrating %s"
-                         (Expression.toFormattedString (Sum l))) 
-            | None, f -> Deferred (List.sum f, true)         
-
+            integrated ((intFuncStraight f) / fst (extractLinearComponent x ex))
+        | Sum l -> IntegrationResult.sum (List.map iter l)
         | Product _ as e ->
             let k, e' = Algebraic.separateFactors x e
-            if k = 1Q then
-                //printfn "Separating factors, no x found."
-                Deferred (e,false)
-            else
-                match (iter e') with
-                | Succeeded good -> Succeeded(k * good)
-                | Partial(good, fail, t) -> Partial((k * good), fail, t)
-                | Deferred (fail,t) -> Partial(k, fail, t)
-        | f when not (containsVar x f) -> Succeeded(x * f)
-        | f -> Deferred (f,false)
-            (*printfn "Can't integrate this %s" (f.ToFormattedString());*) 
+            if k = 1Q then held e
+            else IntegrationResult.scale k (iter e')
+        | f when not (containsVar x f) -> integrated (x * f)
+        | f -> held f
     iter f
       
 let internal freshConstant varname e =
@@ -173,12 +164,10 @@ let internal freshConstant varname e =
 
      
 let integratePartialResAux varname trackConstants x e =
-    match (integrateSimplePartial x e) with 
-    | Partial(s, def, true) -> s + def, false
-    | Partial(s, def, false) -> s * (integral x def), false
-    | Succeeded e -> (if not trackConstants then e else e + freshConstant varname e), true
-    | Deferred (e,true) -> e, false
-    | Deferred (e,false) -> integral x e, false
+    match integrateSimplePartial x e with
+    | { Finished = s; Residuals = [] } ->
+        (if not trackConstants then s else s + freshConstant varname s), true
+    | r -> IntegrationResult.toExpression x r, false
 
 let integratePartialRes x e = integratePartialResAux None false x e
 

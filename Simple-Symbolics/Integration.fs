@@ -31,33 +31,35 @@ let intFuncStraight =
     | Function(Exp, x) -> Function(Exp, x)
     | _ -> failwith "function unmet"
 
-/// The functions that intFuncStraight integrates.
-let private integratesStraight = function
-    | Cos | Sin | Tan | Ln | Log | Exp -> true
-    | _ -> false
+let rec private tryAffine x expr =
+    if not (containsVar x expr) then Some(0Q, expr)
+    elif expr = x then Some(1Q, 0Q)
+    else
+        match expr with
+        | Sum terms ->
+            let rec loop mAcc bAcc = function
+                | [] -> Some(mAcc, bAcc)
+                | term :: rest ->
+                    match tryAffine x term with
+                    | Some(m, b) -> loop (mAcc + m) (bAcc + b) rest
+                    | None -> None
+            loop 0Q 0Q terms
+        | Product _ ->
+            let k, rest = Algebraic.separateFactors x expr
+            if rest = expr then None
+            else
+                tryAffine x rest |> Option.map (fun (m, b) -> k * m, k * b)
+        | _ -> None
 
 let extractLinearComponentTest x ex =
-    let e' = Polynomial.collectTerms x ex
-    let l = Algebraic.summands e'
-    let matches, _ = List.partition (containsVar x) l
-    match matches with
-    | [ Identifier(Symbol _) as x' ] when x = x' -> Ok (1Q, e')
-    | [ Product l ] ->
-        match List.filter ((<>) x) l with
-        | [ t ] -> Ok(t, e')
-        | [Number n; z] when n = -1N -> Ok(-z, e')
-        | _ -> Error "Could not extract terms in power"
-    | _ -> Error "Power attempt failed, not a product"
+    match tryAffine x ex with
+    | Some(m, _) when m <> 0Q -> Ok(m, Polynomial.collectTerms x ex)
+    | _ -> Error "Expression is not linear in the integration variable"
 
-let extractLinearComponent x ex = 
-    match (extractLinearComponentTest x ex) with
-    | Ok r -> r 
+let extractLinearComponent x ex =
+    match extractLinearComponentTest x ex with
+    | Ok r -> r
     | Error e -> failwith e
-
-let internal linearSquared x combinator =
-    combinator (function
-        | Power(e, n) when n = 2Q && isLinearIn x e -> true
-        | _ -> false)
 
 /// Coefficient * ∫ Integrand dx: an integral the backbone could not finish. Coefficient is free of x.
 type internal Residual = { Coefficient: Expression; Integrand: Expression }
@@ -77,78 +79,389 @@ module internal IntegrationResult =
     let toExpression x r =
         r.Finished + List.sum [ for d in r.Residuals -> d.Coefficient * integral x d.Integrand ]
 
-/// A nonzero rational or a finite nonzero real approximation.
-let private isNonzeroLiteral = function
-    | Number n -> not n.IsZero
-    | Approximation (Approximation.Real f) -> System.Double.IsFinite f && f <> 0.0
-    | _ -> false
+type private AssumptionContext =
+    { Assumptions: Expression list
+      Parsed: Equations.AssumptionSet }
 
-let internal integrateSimplePartial x f =
+let private buildContext assumptions =
+    { Assumptions = assumptions
+      Parsed = Equations.parseAssumptions assumptions }
+
+let private classifyRealIn ctx expr =
+    NumberProperties.Expression.classifyRealWith (Equations.realDomainLookup ctx.Parsed.Intervals) expr
+
+let private isRealIn ctx expr =
+    classifyRealIn ctx expr <> NumberProperties.Expression.Unknown
+
+let rec private strictSignIn ctx expr =
+    match InEquality.strictSign ctx.Parsed.Intervals expr with
+    | Some _ as sign -> sign
+    | None ->
+        match expr with
+        | Function(Exp, arg) when isRealIn ctx arg -> Some InEquality.Positive
+        | Power(b, e) when strictSignIn ctx b = Some InEquality.Positive && isRealIn ctx e ->
+            Some InEquality.Positive
+        | Power(b, Number n) when n.IsInteger && n.Numerator.IsEven && isRealIn ctx b && isNotEqualNumber ctx b 0N ->
+            Some InEquality.Positive
+        | Product factors ->
+            let combine current factor =
+                match current, strictSignIn ctx factor with
+                | Some sign, Some InEquality.Positive -> Some sign
+                | Some InEquality.Positive, Some InEquality.Negative -> Some InEquality.Negative
+                | Some InEquality.Negative, Some InEquality.Negative -> Some InEquality.Positive
+                | _ -> None
+            List.fold combine (Some InEquality.Positive) factors
+        | Sum terms when not (List.isEmpty terms) ->
+            let allNonneg, anyPos =
+                terms
+                |> List.fold
+                    (fun (nn, pos) term ->
+                        let termPos = strictSignIn ctx term = Some InEquality.Positive
+                        nn && (termPos || classifyRealIn ctx term = NumberProperties.Expression.NonNegativeReal),
+                        pos || termPos)
+                    (true, false)
+            if allNonneg && anyPos then Some InEquality.Positive
+            else
+                let allNonpos, anyNeg =
+                    terms
+                    |> List.fold
+                        (fun (np, neg) term ->
+                            let termNeg = strictSignIn ctx term = Some InEquality.Negative
+                            np && (termNeg || classifyRealIn ctx (-term) = NumberProperties.Expression.NonNegativeReal),
+                            neg || termNeg)
+                        (true, false)
+                if allNonpos && anyNeg then Some InEquality.Negative
+                else None
+        | _ -> None
+
+and private isNotEqualNumber ctx expr (target: BigRational) =
+    let literalUnequal =
+        match expr with
+        | Number v -> v <> target
+        | Approximation(Approximation.Real f) -> System.Double.IsFinite f && f <> float target
+        | Approximation(Approximation.Complex c) ->
+            System.Double.IsFinite c.Real
+            && System.Double.IsFinite c.Imaginary
+            && (c.Imaginary <> 0.0 || c.Real <> float target)
+        | Constant Constant.E | Constant Constant.Pi | Constant Constant.I -> true
+        | _ -> false
+    let intervalExcludes () =
+        match ctx.Parsed.Intervals.TryFind expr with
+        | Some interval ->
+            let above =
+                match interval.Lower with
+                | Some(boundary, Number value) ->
+                    value > target || (value = target && boundary = InEquality.Open)
+                | _ -> false
+            let below =
+                match interval.Upper with
+                | Some(boundary, Number value) ->
+                    value < target || (value = target && boundary = InEquality.Open)
+                | _ -> false
+            above || below
+        | None -> false
+    literalUnequal
+    || intervalExcludes ()
+    || ctx.Parsed.NotEquals.Contains(expr, Expression.FromRational target)
+    || (target = 0N
+        && (strictSignIn ctx expr |> Option.isSome
+            || match expr with
+               | Product factors -> List.forall (fun factor -> isNotEqualNumber ctx factor 0N) factors
+               | _ -> false))
+
+let private isStrictlyPositiveIn ctx expr =
+    strictSignIn ctx expr = Some InEquality.Positive
+
+let private isNonzeroIn ctx expr = isNotEqualNumber ctx expr 0N
+let private isNotOneIn ctx expr = isNotEqualNumber ctx expr 1N
+
+let private isNotNegOneIn ctx n =
+    isNotEqualNumber ctx n -1N || isNonzeroIn ctx (Expression.simplify (n + 1Q))
+
+let private tryLinearSlope ctx x expr =
+    match tryAffine x expr with
+    | Some(m, _) when m <> 0Q && isNonzeroIn ctx m -> Some m
+    | _ -> None
+
+let private realLog ctx isRealU arg =
+    if not isRealU || isStrictlyPositiveIn ctx arg then Function(Ln, arg)
+    else Function(Ln, abs arg)
+
+let private reciprocalFunction = function
+    | Cos -> Some Sec
+    | Sec -> Some Cos
+    | Sin -> Some Csc
+    | Csc -> Some Sin
+    | Tan -> Some Cot
+    | Cot -> Some Tan
+    | Cosh -> Some Sech
+    | Sech -> Some Cosh
+    | Sinh -> Some Csch
+    | Csch -> Some Sinh
+    | Tanh -> Some Coth
+    | Coth -> Some Tanh
+    | _ -> None
+
+let private tryUnaryPrimitive ctx isRealU fn u =
+    match fn with
+    | Exp -> Some(Function(Exp, u))
+    | Ln -> Some(u * Function(Ln, u) - u)
+    | Log -> Some(u * Function(Log, u) - u / ln 10Q)
+    | Sin -> Some(-Function(Cos, u))
+    | Cos -> Some(Function(Sin, u))
+    | Tan -> Some(-(realLog ctx isRealU (Function(Cos, u))))
+    | Cot -> Some(realLog ctx isRealU (Function(Sin, u)))
+    | Sec -> Some(realLog ctx isRealU (Function(Sec, u) + Function(Tan, u)))
+    | Csc -> Some(-(realLog ctx isRealU (Function(Csc, u) + Function(Cot, u))))
+    | Sinh -> Some(Function(Cosh, u))
+    | Cosh -> Some(Function(Sinh, u))
+    | Tanh -> Some(Function(Ln, Function(Cosh, u)))
+    | Coth -> Some(realLog ctx isRealU (Function(Sinh, u)))
+    | Sech -> Some(Function(Atan, Function(Sinh, u)))
+    | Csch -> Some(realLog ctx isRealU (Function(Tanh, u / 2Q)))
+    | Asin -> Some(u * Function(Asin, u) + sqrt (1Q - u ** 2Q))
+    | Acos -> Some(u * Function(Acos, u) - sqrt (1Q - u ** 2Q))
+    | Atan -> Some(u * Function(Atan, u) - Function(Ln, 1Q + u ** 2Q) / 2Q)
+    | Acot -> Some(u * Function(Acot, u) + Function(Ln, 1Q + u ** 2Q) / 2Q)
+    | Asec when isRealU -> Some(u * Function(Asec, u) - Function(Ln, abs u + sqrt (u ** 2Q - 1Q)))
+    | Acsc when isRealU -> Some(u * Function(Acsc, u) + Function(Ln, abs u + sqrt (u ** 2Q - 1Q)))
+    | _ -> None
+
+let private trySquaredPrimitive fn u =
+    match fn with
+    | Sec -> Some(Function(Tan, u))
+    | Csc -> Some(-Function(Cot, u))
+    | Sin -> Some(u / 2Q - Function(Sin, 2Q * u) / 4Q)
+    | Cos -> Some(u / 2Q + Function(Sin, 2Q * u) / 4Q)
+    | Tan -> Some(Function(Tan, u) - u)
+    | Cot -> Some(-Function(Cot, u) - u)
+    | Sech -> Some(Function(Tanh, u))
+    | Csch -> Some(-Function(Coth, u))
+    | _ -> None
+
+type private QuadraticForm =
+    { SignU: InEquality.StrictSign
+      SignC: InEquality.StrictSign
+      ScaleQ: Expression
+      BaseV: Expression
+      SlopeV: Expression
+      MagC: Expression
+      RootA: Expression }
+
+let private simplifyPosSqrt ctx mag =
+    Expression.simplifyWithAssumptions ctx.Assumptions (sqrt mag)
+
+let private tryQuadraticForm ctx x expr =
+    match expr with
+    | Sum terms ->
+        let xTerms, constTerms = List.partition (containsVar x) terms
+        match xTerms, constTerms with
+        | [ xTerm ], _ :: _ ->
+            match Algebraic.separateFactors x xTerm with
+            | kU, Power(v, Number two) when two = 2N ->
+                match tryLinearSlope ctx x v with
+                | Some mV ->
+                    let c = Expression.simplifyWithAssumptions ctx.Assumptions (List.sum constTerms)
+                    if containsVar x c then None
+                    else
+                        match strictSignIn ctx kU, strictSignIn ctx c with
+                        | Some signU, Some signC ->
+                            let magU = if signU = InEquality.Positive then kU else -kU
+                            let magC = if signC = InEquality.Positive then c else -c
+                            Some
+                                { SignU = signU
+                                  SignC = signC
+                                  ScaleQ = simplifyPosSqrt ctx magU
+                                  BaseV = v
+                                  SlopeV = mV
+                                  MagC = magC
+                                  RootA = simplifyPosSqrt ctx magC }
+                        | _ -> None
+                | None -> None
+            | _ -> None
+        | _ -> None
+    | _ -> None
+
+let private tryQuadraticPrimitive ctx x radicand exponent =
+    match tryQuadraticForm ctx x radicand with
+    | None -> None
+    | Some q ->
+        let u = q.ScaleQ * q.BaseV
+        let m = q.ScaleQ * q.SlopeV
+        let a = q.RootA
+        let isRealU = isRealIn ctx q.BaseV
+        match q.SignU, q.SignC, exponent with
+        | InEquality.Positive, InEquality.Positive, n when n = -1N ->
+            Some(Function(Atan, u / a) / (m * a))
+        | InEquality.Negative, InEquality.Negative, n when n = -1N ->
+            Some(-(Function(Atan, u / a) / (m * a)))
+        | InEquality.Negative, InEquality.Positive, n when n = -1N ->
+            Some(realLog ctx isRealU ((a + u) / (a - u)) / (2Q * m * a))
+        | InEquality.Positive, InEquality.Negative, n when n = -1N ->
+            Some(realLog ctx isRealU ((u - a) / (u + a)) / (2Q * m * a))
+        | InEquality.Negative, InEquality.Positive, n when n = -1N / 2N ->
+            Some(Function(Asin, u / a) / m)
+        | InEquality.Positive, InEquality.Positive, n when n = -1N / 2N ->
+            Some(Function(Ln, u + sqrt radicand) / m)
+        | InEquality.Positive, InEquality.Negative, n when n = -1N / 2N ->
+            Some(realLog ctx isRealU (u + sqrt radicand) / m)
+        | InEquality.Negative, InEquality.Positive, n when n = 1N / 2N ->
+            Some((u * sqrt radicand + q.MagC * Function(Asin, u / a)) / (2Q * m))
+        | InEquality.Positive, InEquality.Positive, n when n = 1N / 2N ->
+            Some((u * sqrt radicand + q.MagC * Function(Ln, u + sqrt radicand)) / (2Q * m))
+        | InEquality.Positive, InEquality.Negative, n when n = 1N / 2N ->
+            Some((u * sqrt radicand - q.MagC * realLog ctx isRealU (u + sqrt radicand)) / (2Q * m))
+        | _ -> None
+
+let private tryTrigFactor = function
+    | Function(fn, u) -> Some(fn, 1, u)
+    | Power(Function(fn, u), Number n) when n = -1N -> Some(fn, -1, u)
+    | Power(Function(fn, u), Number n) when n = -2N -> Some(fn, -2, u)
+    | _ -> None
+
+let private trigFactorParitySign fn power =
+    if power = -2 then Some 1Q
+    else
+        match fn with
+        | Cos | Sec | Cosh | Sech -> Some 1Q
+        | Sin | Csc | Tan | Cot | Sinh | Csch | Tanh | Coth -> Some -1Q
+        | _ -> None
+
+let private tryTrigProduct ctx x f1 f2 =
+    match tryTrigFactor f1, tryTrigFactor f2 with
+    | Some(fn1, p1, u1), Some(fn2, p2, u2) ->
+        let alignedSign =
+            if u1 = u2 then Some 1Q
+            elif Expression.simplify (u1 + u2) = 0Q then trigFactorParitySign fn2 p2
+            else None
+        alignedSign
+        |> Option.bind (fun paritySign ->
+            let matchOrdered a b =
+                match a, b with
+                | (Sec, 1), (Tan, 1)
+                | (Tan, 1), (Cos, -1)
+                | (Sin, 1), (Cos, -2) -> Some(fun u -> Function(Sec, u))
+                | (Csc, 1), (Cot, 1)
+                | (Cot, 1), (Sin, -1)
+                | (Cos, 1), (Sin, -2) -> Some(fun u -> -Function(Csc, u))
+                | (Sech, 1), (Tanh, 1)
+                | (Tanh, 1), (Cosh, -1)
+                | (Sinh, 1), (Cosh, -2) -> Some(fun u -> -Function(Sech, u))
+                | (Csch, 1), (Coth, 1)
+                | (Coth, 1), (Sinh, -1)
+                | (Cosh, 1), (Sinh, -2) -> Some(fun u -> -Function(Csch, u))
+                | (Sin, 1), (Cos, -1) -> Some(fun u -> -(realLog ctx (isRealIn ctx u) (Function(Cos, u))))
+                | (Cos, 1), (Sin, -1) -> Some(fun u -> realLog ctx (isRealIn ctx u) (Function(Sin, u)))
+                | (Sinh, 1), (Cosh, -1) -> Some(fun u -> Function(Ln, Function(Cosh, u)))
+                | (Cosh, 1), (Sinh, -1) -> Some(fun u -> realLog ctx (isRealIn ctx u) (Function(Sinh, u)))
+                | _ -> None
+            matchOrdered (fn1, p1) (fn2, p2)
+            |> Option.orElseWith (fun () -> matchOrdered (fn2, p2) (fn1, p1))
+            |> Option.bind (fun build ->
+                tryLinearSlope ctx x u1 |> Option.map (fun m -> paritySign * build u1 / m)))
+    | _ -> None
+
+let private tryAsecProduct ctx x f1 f2 =
+    let matchPair a b =
+        match a, b with
+        | Power(v1, Number neg1), Power(radicand, Number negHalf) when neg1 = -1N && negHalf = -1N / 2N ->
+            match tryQuadraticForm ctx x radicand with
+            | Some q when q.SignU = InEquality.Positive
+                          && q.SignC = InEquality.Negative
+                          && isRealIn ctx q.BaseV ->
+                if v1 = q.BaseV then
+                    Some(Function(Asec, q.ScaleQ * abs q.BaseV / q.RootA) / (q.SlopeV * q.RootA))
+                elif Expression.simplify (v1 + q.BaseV) = 0Q then
+                    Some(-(Function(Asec, q.ScaleQ * abs q.BaseV / q.RootA) / (q.SlopeV * q.RootA)))
+                else None
+            | _ -> None
+        | _ -> None
+    matchPair f1 f2 |> Option.orElseWith (fun () -> matchPair f2 f1)
+
+let private tryTableProduct ctx x = function
+    | Product [ f1; f2 ] ->
+        tryTrigProduct ctx x f1 f2
+        |> Option.orElseWith (fun () -> tryAsecProduct ctx x f1 f2)
+    | _ -> None
+
+let internal integrateSimplePartialWithAssumptions assumptions x f =
+    let ctx = buildContext assumptions
     let integrated, held = IntegrationResult.integrated, IntegrationResult.held
+    let (|QuadraticTable|_|) = function
+        | Power(Sum _ as radicand, Number n) when n = -1N || n = -1N / 2N || n = 1N / 2N ->
+            tryQuadraticPrimitive ctx x radicand n
+        | _ -> None
+    let (|ReciprocalOrSquareTable|_|) = function
+        | Power(Function(fn, u), Number n) when n = -1N ->
+            reciprocalFunction fn
+            |> Option.bind (fun r ->
+                tryLinearSlope ctx x u
+                |> Option.bind (fun m ->
+                    tryUnaryPrimitive ctx (isRealIn ctx u) r u
+                    |> Option.map (fun prim -> prim / m)))
+        | Power(Function(fn, u), Number n) when n = 2N || n = -2N ->
+            (if n = 2N then Some fn else reciprocalFunction fn)
+            |> Option.bind (fun tf ->
+                tryLinearSlope ctx x u
+                |> Option.bind (fun m ->
+                    trySquaredPrimitive tf u
+                    |> Option.map (fun prim -> prim / m)))
+        | _ -> None
     let rec iter =
         function
-        | Number _ as n -> integrated (n * x)
-        | Approximation _ as r -> integrated (r * x)
-        | Identifier(Symbol _) as vx ->
-            if vx = x then integrated (vx ** 2 / 2)
-            else integrated (vx * x)
-        | f when f = 1 / (1 + x ** 2) -> integrated (arctan x)
-        // The arctan form is a primitive on the whole real line only when the rest of the
-        // denominator is strictly positive; a closed term that is not a literal can be zero.
-        | Power(Sum l, neg1) as f when neg1 = -1Q && linearSquared x List.exists l ->
-            let ex, l' = linearSquared x List.partition l
-            let n = Expression.simplify (Sum l')
-            match ex with
-            | [ Power(e, _) ] when NumberProperties.Expression.isStrictlyPositiveLiteral n ->
-                match extractLinearComponentTest x e with
-                | Ok (m, _) -> integrated (arctan (e / sqrt n) / (m * sqrt n) |> Expression.simplify)
-                | Error _ -> held f
-            | _ -> held f
-        | f when f = 1 / (sqrt (1 - x ** 2)) -> integrated (arcsin x)
-        | Power(e, n) as p when not (containsVar x e) && not (containsVar x n) ->
-            integrated (p * x)
-        | Power(e, n) as p when not (containsVar x e) && (containsVar x n)
-                                && isLinearIn x n ->
-            integrated (p / (fst (extractLinearComponent x n) * ln (e)))
-        | Power(e, n) as f when not (containsVar x e) && (containsVar x n) ->
-            held f
-        | Power(e, n) when n = -1Q && e <> 0Q && isLinearIn x e ->
-            integrated (Function(Ln, abs e) / fst (extractLinearComponent x e))
-        // The direct formula needs n + 1 to be provably nonzero. Otherwise the result is
-        // piecewise, a primitive wherever e lies off the principal logarithm's cut (-∞, 0].
-        | Power(e, n) when (e = x || (match e with Sum _ -> isLinearIn x e | _ -> false))
-                           && not (containsVar x n) ->
-            let m, e' = extractLinearComponent x e
-            if isNonzeroLiteral (Expression.simplify (n + 1Q)) then
-                integrated (integratePolynomExpr m n e')
-            else
-                integrated (cases [ when_ (n ==. -1Q) (ln e' / m)
-                                    otherwise (integratePolynomExpr m n e') ])
-        | poly when Polynomial.isMonomial x poly ->
-            let k, mono = Algebraic.separateFactors x poly
-            IntegrationResult.scale k (iter mono)
-        // Expansion leaves the power unchanged for a symbolic exponent or beyond its size cap,
-        // and integrating that power again would not terminate.
-        | Power(e, n) as poly when Polynomial.isPolynomial x e && n <> -1Q ->
-            match Algebraic.expand poly with
-            | expanded when expanded = poly -> held poly
-            | expanded -> iter expanded
-        | Function(f, (Identifier(Symbol _) as y)) when x <> y ->
-            integrated (x * Function(f, y))
-        | Function(f, (Number _ as n)) -> integrated (x * Function(f, n))
-        | Function(fn, (Identifier(Symbol _))) as f when integratesStraight fn ->
-            integrated (intFuncStraight f)
-        | Function(fn, ex) as f when integratesStraight fn && isLinearIn x ex ->
-            integrated ((intFuncStraight f) / fst (extractLinearComponent x ex))
+        | f when not (containsVar x f) -> integrated (f * x)
+        | Identifier(Symbol _) as vx when vx = x -> integrated (vx ** 2 / 2)
+        | Power(e, n) as p when not (containsVar x e) && containsVar x n ->
+            match tryLinearSlope ctx x n with
+            | Some m when isStrictlyPositiveIn ctx e && isNotOneIn ctx e ->
+                integrated (p / (m * ln e))
+            | _ -> held p
+        | ReciprocalOrSquareTable prim -> integrated prim
+        | QuadraticTable prim -> integrated prim
+        | Power(e, n) when not (containsVar x n) ->
+            match tryLinearSlope ctx x e with
+            | Some m ->
+                let isRealU = isRealIn ctx e
+                if n = -1Q then
+                    integrated (realLog ctx isRealU e / m)
+                elif isNotNegOneIn ctx n then
+                    integrated (integratePolynomExpr m n e)
+                else
+                    integrated (cases [ when_ (n ==. -1Q) (realLog ctx isRealU e / m)
+                                        otherwise (integratePolynomExpr m n e) ])
+            | None ->
+                // Expansion leaves the power unchanged for a symbolic exponent or beyond its size cap,
+                // and integrating that power again would not terminate.
+                let poly = Power(e, n)
+                if Polynomial.isPolynomial x e && n <> -1Q then
+                    match Algebraic.expand poly with
+                    | expanded when expanded = poly -> held poly
+                    | expanded -> iter expanded
+                else
+                    held poly
+        | Function(fn, u) as f ->
+            match tryLinearSlope ctx x u with
+            | Some m ->
+                match tryUnaryPrimitive ctx (isRealIn ctx u) fn u with
+                | Some prim -> integrated (prim / m)
+                | None -> held f
+            | None -> held f
         | Sum l -> IntegrationResult.sum (List.map iter l)
         | Product _ as e ->
             let k, e' = Algebraic.separateFactors x e
-            if k = 1Q then held e
-            else IntegrationResult.scale k (iter e')
-        | f when not (containsVar x f) -> integrated (x * f)
+            if e' = e then
+                match tryTableProduct ctx x e' with
+                | Some prim -> integrated prim
+                | None -> held e
+            elif k = 1Q then
+                iter e'
+            else
+                IntegrationResult.scale k (iter e')
         | f -> held f
     iter f
-      
+
+let internal integrateSimplePartial x f = integrateSimplePartialWithAssumptions [] x f
+
 let internal freshConstant varname e =
     let vs = Expression.findVariables e
     let varname = defaultArg varname "C"
@@ -162,26 +475,36 @@ let internal freshConstant varname e =
     let i = Seq.length cvs
     var[(i + 1)]
 
-     
-let integratePartialResAux varname trackConstants x e =
-    match integrateSimplePartial x e with
+let private integratePartialResAuxWithAssumptions assumptions varname trackConstants x e =
+    match integrateSimplePartialWithAssumptions assumptions x e with
     | { Finished = s; Residuals = [] } ->
         (if not trackConstants then s else s + freshConstant varname s), true
     | r -> IntegrationResult.toExpression x r, false
 
-let integratePartialRes x e = integratePartialResAux None false x e
+let integratePartialResAux varname trackConstants x e =
+    integratePartialResAuxWithAssumptions [] varname trackConstants x e
 
-let integratePartial x e = fst(integratePartialRes x e)
- 
-let evalIntegral =
+let integratePartialResWithAssumptions assumptions x e =
+    integratePartialResAuxWithAssumptions assumptions None false x e
+
+let integratePartialWithAssumptions assumptions x e =
+    fst (integratePartialResWithAssumptions assumptions x e)
+
+let evalIntegralWithAssumptions assumptions =
     function
-    | IsIntegral(f, dx) -> integratePartial dx f
-    | f -> f  
-    
+    | IsIntegral(f, dx) -> integratePartialWithAssumptions assumptions dx f
+    | f -> f
+
+let integratePartialRes x e = integratePartialResWithAssumptions [] x e
+
+let integratePartial x e = fst (integratePartialRes x e)
+
+let evalIntegral = evalIntegralWithAssumptions []
+
 let evalIntegralC_vname varname =
     function
-    | IsIntegral(f, dx) -> fst(integratePartialResAux varname true dx f)
-    | f -> f 
+    | IsIntegral(f, dx) -> fst (integratePartialResAux varname true dx f)
+    | f -> f
 
 let evalIntegralC = evalIntegralC_vname None
 

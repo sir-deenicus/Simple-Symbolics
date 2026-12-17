@@ -1584,14 +1584,7 @@ module Expression =
     /// <summary>Simplifies an expression under the supplied propositions.</summary>
     let simplifyWithAssumptions assumptions e =
         let intervals = Equations.assumptionIntervals assumptions
-        let lookup expr =
-            match intervals.TryFind expr with
-            | Some interval when Equations.InEquality.intervalNonnegative interval ->
-                NumberProperties.Expression.NonNegativeReal
-            | Some _ -> NumberProperties.Expression.Real
-            | None -> NumberProperties.Expression.Unknown
-
-        simplifyTree lookup false true e
+        simplifyTree (Equations.realDomainLookup intervals) false true e
         |> Rational.reduce
     
     /// <summary>

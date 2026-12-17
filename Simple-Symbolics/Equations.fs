@@ -401,6 +401,8 @@ module InEquality =
             | Some value when value > 0. -> Some Positive
             | Some value when value < 0. -> Some Negative
             | _ -> None
+        elif NumberProperties.Expression.isStrictlyPositiveLiteral expr then
+            Some Positive
         else
             match assumptions.TryFind expr |> Option.bind intervalStrictSign with
             | Some _ as sign -> sign
@@ -419,6 +421,8 @@ module InEquality =
                     match strictSign assumptions baseExpression with
                     | Some _ when exponent.Numerator % 2I = 0I -> Some Positive
                     | sign -> sign
+                | Power(baseExpression, Number _) when strictSign assumptions baseExpression = Some Positive ->
+                    Some Positive
                 | _ -> None
 
     let internal isStrictlyPositive assumptions expr =
@@ -634,8 +638,13 @@ let assumePredicate (condition: Expression) (inequality: InEquality) =
 let withIntervals (intervals: seq<Expression * InEquality.Interval>) (inequality: InEquality) =
     inequality.Assume intervals
 
-let internal assumptionIntervals (assumptions: Expression list) =
+type internal AssumptionSet =
+    { Intervals: Dict<Expression, InEquality.Interval>
+      NotEquals: System.Collections.Generic.IReadOnlySet<Expression * Expression> }
+
+let internal parseAssumptions (assumptions: Expression list) =
     let intervals = Dict<Expression, InEquality.Interval>()
+    let notEquals = System.Collections.Generic.HashSet<Expression * Expression>()
     let isReal = Operators.symbol "isReal"
 
     for proposition in assumptions do
@@ -644,6 +653,12 @@ let internal assumptionIntervals (assumptions: Expression list) =
             invalidArg "assumptions" "The assumptions are inconsistent because they contain false."
         | IsFunctionExprNameOnly(name, expression) when name = isReal ->
             InEquality.addAssumption intervals expression (InEquality.interval None None)
+        | FunctionN(NotEqual, [ left; right ]) ->
+            if left = right then
+                invalidArg "assumptions" "The assumptions are inconsistent because they exclude an identical value."
+
+            notEquals.Add(left, right) |> ignore
+            notEquals.Add(right, left) |> ignore
         | _ ->
             match InEquality.TryFromPredicate proposition with
             | Some condition ->
@@ -652,4 +667,21 @@ let internal assumptionIntervals (assumptions: Expression list) =
                 | None -> ()
             | None -> ()
 
-    intervals
+    for KeyValue(expression, interval) in intervals do
+        match interval.Lower, interval.Upper with
+        | Some(InEquality.Closed, (Number _ as lower)), Some(InEquality.Closed, (Number _ as upper))
+            when lower = upper && notEquals.Contains(expression, lower) ->
+            invalidArg "assumptions" "The assumptions are inconsistent because an exact value is also excluded."
+        | _ -> ()
+
+    { Intervals = intervals; NotEquals = notEquals }
+
+let internal assumptionIntervals (assumptions: Expression list) =
+    (parseAssumptions assumptions).Intervals
+
+let internal realDomainLookup (intervals: Dict<Expression, InEquality.Interval>) expr =
+    match intervals.TryFind expr with
+    | Some interval when InEquality.intervalNonnegative interval ->
+        NumberProperties.Expression.NonNegativeReal
+    | Some _ -> NumberProperties.Expression.Real
+    | None -> NumberProperties.Expression.Unknown

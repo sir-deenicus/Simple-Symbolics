@@ -1,6 +1,7 @@
 module SimpleSymbolics.Tests.IntegrationTests
 
 open System
+open System.Numerics
 open Expecto
 open FsCheck.FSharp
 open MathNet.Symbolics
@@ -9,10 +10,10 @@ open MathNet.Symbolics.Operators
 open MathNet.Symbolics.Utils
 open MathNet.Symbolics.Integration
 
-let private x, t, a = symbol "x", symbol "t", symbol "a"
+let private x, t, a, mSym = symbol "x", symbol "t", symbol "a", symbol "m"
 
 /// The atoms of the backbone property for integration variable v and parameter p.
-let private atoms (v: Expression) (p: Expression) =
+let private backboneAtoms (v: Expression) (p: Expression) =
     // abs(ln(1)) is a closed zero; the operators would fold it to 0, so it is built with constructors.
     let closedZero = Function(Abs, Function(Ln, 1Q))
     [ v ** -1Q; v ** 2Q; v ** (1Q / 2Q)
@@ -28,11 +29,188 @@ let private atoms (v: Expression) (p: Expression) =
             for b in [ 0Q; 1Q ] -> Function(Log, m * v + b) ]
     @ [ for c in [ 1Q; 4Q; v; closedZero ] -> 1Q / ((v + 1Q) ** 2Q + c) ]
 
-/// The integration variable is x or t, the parameter is the other symbol, and the integrand
-/// is a sum of one to three terms k*atom or k*(atom + atom).
-let private integrands = gen {
+type private ParamKind =
+    | NoParam
+    | PositiveSquareParam
+    | ExpBaseParam
+
+type private TableEntry =
+    { Name: string
+      Param: ParamKind
+      Build: Expression -> Expression -> Expression
+      /// Independently stated connected real domain components in u (from OpenStax Appendix A),
+      /// given as open intervals (lo, hi) parameterized by concrete positive |a|.
+      Components: float -> (float * float) list }
+
+let private entry name param build components =
+    { Name = name; Param = param; Build = build; Components = components }
+
+let private noParam name build components =
+    entry name NoParam (fun u _ -> build u) (fun _ -> components)
+
+let private trigCosDomain = [ (-1.2, -0.2); (0.2, 1.2); (1.9, 4.3) ]
+let private trigSinDomain = [ (-2.8, -0.35); (0.35, 2.8) ]
+let private nonzeroRealDomain = [ (-2.5, -0.3); (0.3, 2.5) ]
+let private allRealDomain = [ (-2.0, 2.0) ]
+let private positiveRealDomain = [ (0.25, 3.0) ]
+
+/// Complete catalog of Families 1-5 from OpenStax Appendix A plus bare radicals,
+/// with connected real domain components stated independently of the implementation.
+let private tableCatalog : TableEntry list =
+    [ // Family 1: powers and exponentials
+      noParam "1/u" (fun u -> u ** -1Q) nonzeroRealDomain
+      noParam "u^2" (fun u -> u ** 2Q) allRealDomain
+      noParam "u^(-2)" (fun u -> u ** -2Q) nonzeroRealDomain
+      noParam "u^(1/2)" (fun u -> u ** (1Q / 2Q)) positiveRealDomain
+      entry "a^u" ExpBaseParam (fun u p -> p ** u) (fun _ -> allRealDomain)
+      // Family 2: unary functions and reciprocal spellings
+      noParam "exp(u)" exp allRealDomain
+      noParam "ln(u)" (fun u -> Function(Ln, u)) positiveRealDomain
+      noParam "log10(u)" (fun u -> Function(Log, u)) positiveRealDomain
+      noParam "sin(u)" sin allRealDomain
+      noParam "cos(u)" cos allRealDomain
+      noParam "tan(u)" tan trigCosDomain
+      noParam "1/cot(u)" (fun u -> Function(Cot, u) ** -1Q) trigCosDomain
+      noParam "cot(u)" (fun u -> Function(Cot, u)) trigSinDomain
+      noParam "1/tan(u)" (fun u -> tan u ** -1Q) trigSinDomain
+      noParam "sec(u)" (fun u -> Function(Sec, u)) trigCosDomain
+      noParam "1/cos(u)" (fun u -> cos u ** -1Q) trigCosDomain
+      noParam "csc(u)" (fun u -> Function(Csc, u)) trigSinDomain
+      noParam "1/sin(u)" (fun u -> sin u ** -1Q) trigSinDomain
+      noParam "sinh(u)" (fun u -> Function(Sinh, u)) allRealDomain
+      noParam "cosh(u)" (fun u -> Function(Cosh, u)) allRealDomain
+      noParam "tanh(u)" (fun u -> Function(Tanh, u)) allRealDomain
+      noParam "coth(u)" (fun u -> Function(Coth, u)) nonzeroRealDomain
+      noParam "sech(u)" (fun u -> Function(Sech, u)) allRealDomain
+      noParam "1/cosh(u)" (fun u -> Function(Cosh, u) ** -1Q) allRealDomain
+      noParam "csch(u)" (fun u -> Function(Csch, u)) nonzeroRealDomain
+      noParam "1/sinh(u)" (fun u -> Function(Sinh, u) ** -1Q) nonzeroRealDomain
+      noParam "asin(u)" (fun u -> Function(Asin, u)) [ (-0.85, 0.85) ]
+      noParam "acos(u)" (fun u -> Function(Acos, u)) [ (-0.85, 0.85) ]
+      noParam "atan(u)" (fun u -> Function(Atan, u)) allRealDomain
+      noParam "acot(u)" (fun u -> Function(Acot, u)) nonzeroRealDomain
+      noParam "asec(u)" (fun u -> Function(Asec, u)) [ (-3.0, -1.25); (1.25, 3.0) ]
+      noParam "acsc(u)" (fun u -> Function(Acsc, u)) [ (-3.0, -1.25); (1.25, 3.0) ]
+      // Family 3: squared trig/hyperbolic and reciprocal spellings
+      noParam "sec(u)^2" (fun u -> Function(Sec, u) ** 2Q) trigCosDomain
+      noParam "1/cos(u)^2" (fun u -> cos u ** -2Q) trigCosDomain
+      noParam "csc(u)^2" (fun u -> Function(Csc, u) ** 2Q) trigSinDomain
+      noParam "1/sin(u)^2" (fun u -> sin u ** -2Q) trigSinDomain
+      noParam "sin(u)^2" (fun u -> sin u ** 2Q) allRealDomain
+      noParam "cos(u)^2" (fun u -> cos u ** 2Q) allRealDomain
+      noParam "tan(u)^2" (fun u -> tan u ** 2Q) trigCosDomain
+      noParam "cot(u)^2" (fun u -> Function(Cot, u) ** 2Q) trigSinDomain
+      noParam "sech(u)^2" (fun u -> Function(Sech, u) ** 2Q) allRealDomain
+      noParam "1/cosh(u)^2" (fun u -> Function(Cosh, u) ** -2Q) allRealDomain
+      noParam "csch(u)^2" (fun u -> Function(Csch, u) ** 2Q) nonzeroRealDomain
+      noParam "1/sinh(u)^2" (fun u -> Function(Sinh, u) ** -2Q) nonzeroRealDomain
+      // Family 4: two-factor trig/hyperbolic products and reciprocal spellings
+      noParam "sec(u)*tan(u)" (fun u -> Function(Sec, u) * tan u) trigCosDomain
+      noParam "sin(u)/cos(u)^2" (fun u -> sin u / (cos u ** 2Q)) trigCosDomain
+      noParam "csc(u)*cot(u)" (fun u -> Function(Csc, u) * Function(Cot, u)) trigSinDomain
+      noParam "cos(u)/sin(u)^2" (fun u -> cos u / (sin u ** 2Q)) trigSinDomain
+      noParam "sech(u)*tanh(u)" (fun u -> Function(Sech, u) * Function(Tanh, u)) allRealDomain
+      noParam "sinh(u)/cosh(u)^2" (fun u -> Function(Sinh, u) / (Function(Cosh, u) ** 2Q)) allRealDomain
+      noParam "csch(u)*coth(u)" (fun u -> Function(Csch, u) * Function(Coth, u)) nonzeroRealDomain
+      noParam "cosh(u)/sinh(u)^2" (fun u -> Function(Cosh, u) / (Function(Sinh, u) ** 2Q)) nonzeroRealDomain
+      noParam "sin(u)/cos(u)" (fun u -> sin u / cos u) trigCosDomain
+      noParam "cos(u)/sin(u)" (fun u -> cos u / sin u) trigSinDomain
+      // Family 5: quadratic and radical primitives
+      entry "1/(a^2 + u^2)" PositiveSquareParam (fun u p -> 1Q / (p ** 2Q + u ** 2Q)) (fun _ -> allRealDomain)
+      entry "1/(-(a^2 + u^2))" PositiveSquareParam (fun u p -> 1Q / (-(p ** 2Q) - u ** 2Q)) (fun _ -> allRealDomain)
+      entry "1/(a^2 - u^2)" PositiveSquareParam (fun u p -> 1Q / (p ** 2Q - u ** 2Q)) (fun r ->
+          [ (-r - 2.0, -r - 0.25); (-r + 0.25, r - 0.25); (r + 0.25, r + 2.0) ])
+      entry "1/(u^2 - a^2)" PositiveSquareParam (fun u p -> 1Q / (u ** 2Q - p ** 2Q)) (fun r ->
+          [ (-r - 2.0, -r - 0.25); (-r + 0.25, r - 0.25); (r + 0.25, r + 2.0) ])
+      entry "1/sqrt(a^2 - u^2)" PositiveSquareParam (fun u p -> 1Q / sqrt (p ** 2Q - u ** 2Q)) (fun r ->
+          [ (-r + 0.25, r - 0.25) ])
+      entry "1/sqrt(u^2 + a^2)" PositiveSquareParam (fun u p -> 1Q / sqrt (u ** 2Q + p ** 2Q)) (fun _ -> allRealDomain)
+      entry "1/sqrt(u^2 - a^2)" PositiveSquareParam (fun u p -> 1Q / sqrt (u ** 2Q - p ** 2Q)) (fun r ->
+          [ (-r - 2.0, -r - 0.25); (r + 0.25, r + 2.0) ])
+      entry "1/(u*sqrt(u^2 - a^2))" PositiveSquareParam (fun u p -> 1Q / (u * sqrt (u ** 2Q - p ** 2Q))) (fun r ->
+          [ (-r - 2.0, -r - 0.25); (r + 0.25, r + 2.0) ])
+      entry "sqrt(a^2 - u^2)" PositiveSquareParam (fun u p -> sqrt (p ** 2Q - u ** 2Q)) (fun r ->
+          [ (-r + 0.25, r - 0.25) ])
+      entry "sqrt(u^2 + a^2)" PositiveSquareParam (fun u p -> sqrt (u ** 2Q + p ** 2Q)) (fun _ -> allRealDomain)
+      entry "sqrt(u^2 - a^2)" PositiveSquareParam (fun u p -> sqrt (u ** 2Q - p ** 2Q)) (fun r ->
+          [ (-r - 2.0, -r - 0.25); (r + 0.25, r + 2.0) ]) ]
+
+type private SlopeChoice =
+    | NumericSlope of Expression * float
+    | SymbolicPosSlope of float
+    | SymbolicNegSlope of float
+    | SymbolicRealNonzeroSlope of float
+
+type private ParamChoice =
+    | NumericParam of Expression * float
+    | SymbolicPosParam of float
+    | SymbolicNegParam of float
+    | SymbolicRealNonzeroParam of float
+
+type private ExpBaseChoice =
+    | NumericBase of Expression * float
+    | SymbolicPosNotOneBase of float
+    | SymbolicAboveOneBase of float
+
+type private TableTrial =
+    { EntryIndex: int
+      Slope: SlopeChoice
+      Offset: Expression * float
+      Scale: Expression
+      PosParam: ParamChoice
+      ExpBase: ExpBaseChoice
+      Frac: float }
+
+type private BackboneTrial =
+    { VarName: string
+      ParamName: string
+      BackboneSum: Expression
+      TableBatch: TableTrial list }
+
+let private tableTrialGen = gen {
+    let! idx = Gen.choose (0, tableCatalog.Length - 1)
+    let! slope =
+        Gen.elements
+            [ NumericSlope(1Q, 1.0)
+              NumericSlope(2Q, 2.0)
+              NumericSlope(-3Q, -3.0)
+              NumericSlope(1Q / 2Q, 0.5)
+              SymbolicPosSlope 2.0
+              SymbolicNegSlope -1.5
+              SymbolicRealNonzeroSlope -1.5
+              SymbolicRealNonzeroSlope 2.0 ]
+    let! offset = Gen.elements [ (0Q, 0.0); (1Q, 1.0); (-1Q / 2Q, -0.5) ]
+    let! scale = Gen.elements [ 1Q; 2Q; -3Q ]
+    let! posParam =
+        Gen.elements
+            [ NumericParam(2Q, 2.0)
+              NumericParam(3Q, 3.0)
+              NumericParam(sqrt 2Q, Math.Sqrt 2.0)
+              SymbolicPosParam 2.0
+              SymbolicNegParam -2.0
+              SymbolicRealNonzeroParam 2.0
+              SymbolicRealNonzeroParam -2.0 ]
+    let! expBase =
+        Gen.elements
+            [ NumericBase(2Q, 2.0)
+              NumericBase(3Q, 3.0)
+              NumericBase(1Q / 2Q, 0.5)
+              SymbolicPosNotOneBase 2.5
+              SymbolicPosNotOneBase 0.5
+              SymbolicAboveOneBase 2.5 ]
+    let! pct = Gen.choose (10, 90)
+    return
+        { EntryIndex = idx
+          Slope = slope
+          Offset = offset
+          Scale = scale
+          PosParam = posParam
+          ExpBase = expBase
+          Frac = float pct / 100.0 } }
+
+let private trialsGen = gen {
     let! (v, p) = Gen.elements [ ("x", "t"); ("t", "x") ]
-    let choices = atoms (symbol v) (symbol p)
+    let choices = backboneAtoms (symbol v) (symbol p)
     let atom = Gen.elements choices
     let term = gen {
         let! k = Gen.elements [ 1Q; 2Q; -3Q; 1Q / 2Q ]
@@ -42,7 +220,12 @@ let private integrands = gen {
         return if twoAtoms then k * (first + second) else k * first }
     let! count = Gen.choose (1, 3)
     let! terms = Gen.listOfLength count term
-    return v, p, List.sum terms }
+    let! batch = Gen.listOfLength 4 tableTrialGen
+    return
+        { VarName = v
+          ParamName = p
+          BackboneSum = List.sum terms
+          TableBatch = batch } }
 
 let private samplePoints =
     [ for v in [ -2.5; -0.7; 0.4; 1.3; 2.0 ] do
@@ -56,8 +239,21 @@ let private realValue (bindings: (string * float) list) e =
         | _ -> None
     with _ -> None
 
+let private complexValue (bindings: (string * System.Numerics.Complex) list) e =
+    let symbols = dict [ for name, value in bindings -> name, FloatingPoint.Complex value ]
+    try
+        match Evaluate.evaluate symbols e with
+        | FloatingPoint.Real r when Double.IsFinite r -> Some(System.Numerics.Complex(r, 0.0))
+        | FloatingPoint.Complex c when Double.IsFinite c.Real && Double.IsFinite c.Imaginary -> Some c
+        | _ -> None
+    with _ -> None
+
 let private isIntegralNode = function
     | FunctionN(Integral, _) -> true
+    | _ -> false
+
+let private isAbsNode = function
+    | Function(Abs, _) -> true
     | _ -> false
 
 /// Every power whose exponent contains p, the parametric powers of Case 5's stated domain.
@@ -70,29 +266,87 @@ let rec private parametricPowerBases p e =
     | _ -> []
 
 /// A point is in the domain when the integrand is a finite real there and every parametric
-/// power has a base that is a positive real, which keeps it off the principal logarithm's cut.
-let private inDomain p f bindings =
+/// power has a base that is a positive real (or nonzero when p = -1 under isReal v).
+let private inBackboneDomain p f bindings =
+    let pVal = bindings |> List.find (fun (name, _) -> symbol name = p) |> snd
     realValue bindings f |> Option.isSome
     && parametricPowerBases p f
-       |> List.forall (fun b -> match realValue bindings b with Some r -> r > 0.0 | None -> false)
+       |> List.forall (fun b ->
+           match realValue bindings b with
+           | Some r -> r > 0.0 || (pVal = -1.0 && r <> 0.0)
+           | None -> false)
+
+let private checkTableTrial vName (trial: TableTrial) =
+    let v = symbol vName
+    let sSym = symbol "s"
+    let pSym = symbol "p"
+    let entry = tableCatalog.[trial.EntryIndex]
+    let mExpr, mVal, mAssumptions, mBindings =
+        match trial.Slope with
+        | NumericSlope(e, f) -> e, f, [], []
+        | SymbolicPosSlope f -> sSym, f, [ sSym >. 0Q ], [ "s", f ]
+        | SymbolicNegSlope f -> sSym, f, [ sSym <. 0Q ], [ "s", f ]
+        | SymbolicRealNonzeroSlope f -> sSym, f, [ Fn.fn "isReal" sSym; sSym <>. 0Q ], [ "s", f ]
+    let bExpr, bVal = trial.Offset
+    let aExpr, aAbsVal, aAssumptions, aBindings =
+        match entry.Param with
+        | NoParam -> 1Q, 1.0, [], []
+        | PositiveSquareParam ->
+            match trial.PosParam with
+            | NumericParam(e, f) -> e, Math.Abs f, [], []
+            | SymbolicPosParam f -> pSym, Math.Abs f, [ pSym >. 0Q ], [ "p", f ]
+            | SymbolicNegParam f -> pSym, Math.Abs f, [ pSym <. 0Q ], [ "p", f ]
+            | SymbolicRealNonzeroParam f -> pSym, Math.Abs f, [ Fn.fn "isReal" pSym; pSym <>. 0Q ], [ "p", f ]
+        | ExpBaseParam ->
+            match trial.ExpBase with
+            | NumericBase(e, f) -> e, f, [], []
+            | SymbolicPosNotOneBase f -> pSym, f, [ pSym >. 0Q; pSym <>. 1Q ], [ "p", f ]
+            | SymbolicAboveOneBase f -> pSym, f, [ pSym >. 1Q ], [ "p", f ]
+    let assumptions = (Fn.fn "isReal" v) :: mAssumptions @ aAssumptions
+    let u = mExpr * v + bExpr
+    let integrand = trial.Scale * entry.Build u aExpr
+    let result, complete = integratePartialResWithAssumptions assumptions v integrand
+    let shown = $"[{entry.Name}] ∫ {Infix.format integrand} d{vName} = {Infix.format result}"
+    Expect.isTrue complete $"table entry must finish: {shown}"
+    Expect.isFalse (Structure.exists isIntegralNode result) $"complete table result holds no integral: {shown}"
+    let derivative = Differentiation.D v result
+    for lo, hi in entry.Components aAbsVal do
+        let uVal = lo + trial.Frac * (hi - lo)
+        let vVal = (uVal - bVal) / mVal
+        let bindings = (vName, vVal) :: mBindings @ aBindings
+        let at = $"{shown} at u = {uVal} ({vName} = {vVal}, |a| = {aAbsVal})"
+        match realValue bindings integrand with
+        | None -> failtestf "stated domain point is not finite real for integrand: %s" at
+        | Some expected ->
+            Expect.isSome (realValue bindings result) $"primitive is a finite real: {at}"
+            match realValue bindings derivative with
+            | Some actual ->
+                Expect.isLessThanOrEqual
+                    (Math.Abs(actual - expected))
+                    (1e-9 * Math.Max(1.0, Math.Abs expected))
+                    $"derivative {actual} matches integrand {expected}: {at}"
+            | None -> failtestf "derivative cannot be evaluated: %s" at
 
 [<Tests>]
 let tests =
     testList "Integration" [
-        testPropertyWithConfig { FsCheckConfig.defaultConfig with maxTest = 200 }
-            "a backbone result differentiates to the integrand and a complete one holds no integral"
-            (Prop.forAll (Arb.fromGen integrands) (fun (vName, pName, f) ->
-                let v, p = symbol vName, symbol pName
-                let result, complete = integratePartialRes v f
-                let shown = $"∫ {Infix.format f} d{vName} = {Infix.format result}"
+        testPropertyWithConfig { FsCheckConfig.defaultConfig with maxTest = 300 }
+            "backbone and lookup table primitives differentiate to the integrand across every stated domain component"
+            (Prop.forAll (Arb.fromGen trialsGen) (fun trial ->
+                for tableTrial in trial.TableBatch do
+                    checkTableTrial trial.VarName tableTrial
+                let v, p = symbol trial.VarName, symbol trial.ParamName
+                let f = trial.BackboneSum
+                let result, complete = integratePartialResWithAssumptions [ Fn.fn "isReal" v ] v f
+                let shown = $"∫ {Infix.format f} d{trial.VarName} = {Infix.format result}"
                 if complete then
                     Expect.isFalse (Structure.exists isIntegralNode result) $"a complete result holds no integral: {shown}"
                 let finitePart = Structure.recursiveMap (fun e -> if isIntegralNode e then 0Q else e) result
                 let derivative = Differentiation.D v result
                 for vValue, pValue in samplePoints do
-                    let bindings = [ vName, vValue; pName, pValue ]
-                    if inDomain p f bindings then
-                        let at = $"{shown} at {vName} = {vValue}, {pName} = {pValue}"
+                    let bindings = [ trial.VarName, vValue; trial.ParamName, pValue ]
+                    if inBackboneDomain p f bindings then
+                        let at = $"{shown} at {trial.VarName} = {vValue}, {trial.ParamName} = {pValue}"
                         let integrand = (realValue bindings f).Value
                         Expect.isSome (realValue bindings finitePart) $"the result is a finite real: {at}"
                         match realValue bindings derivative with
@@ -100,6 +354,77 @@ let tests =
                             Expect.isLessThanOrEqual (Math.Abs(d - integrand)) (1e-9 * Math.Max(1.0, Math.Abs integrand))
                                 $"the derivative {d} matches the integrand {integrand}: {at}"
                         | None -> failtestf "the derivative cannot be evaluated: %s" at))
+
+        testCase "complex-safe default and complex arguments along a real variable avoid abs" <| fun _ ->
+            let z = System.Numerics.Complex(1.0, 1.0)
+            for integrand, expected in [ 1Q / x, ln x; tan x, -ln (cos x) ] do
+                let result, complete = integratePartialRes x integrand
+                Expect.isTrue complete $"complex-safe default finishes {Infix.format integrand}"
+                Expect.equal result expected $"complex-safe default omits abs for {Infix.format integrand}"
+                Expect.isFalse (Structure.exists isAbsNode result) $"no abs in {Infix.format result}"
+                let dVal = complexValue [ "x", z ] (Differentiation.D x result)
+                let fVal = complexValue [ "x", z ] integrand
+                match dVal, fVal with
+                | Some dv, Some fv ->
+                    Expect.isLessThanOrEqual (dv - fv).Magnitude (1e-9 * Math.Max(1.0, fv.Magnitude))
+                        $"complex derivative matches at x = 1 + i for {Infix.format integrand}"
+                | _ -> failtestf "complex evaluation failed for %s" (Infix.format integrand)
+
+            let iExpr = Constant Constant.I
+            for integrand in [ tan (iExpr * x); 1Q / (iExpr * x + 1Q) ] do
+                let result, complete = integratePartialResWithAssumptions [ Fn.fn "isReal" x ] x integrand
+                Expect.isTrue complete $"complex argument along real x finishes {Infix.format integrand}"
+                Expect.isFalse (Structure.exists isAbsNode result) $"complex argument omits abs in {Infix.format result}"
+                let dVal = complexValue [ "x", System.Numerics.Complex(1.3, 0.0) ] (Differentiation.D x result)
+                let fVal = complexValue [ "x", System.Numerics.Complex(1.3, 0.0) ] integrand
+                match dVal, fVal with
+                | Some dv, Some fv ->
+                    Expect.isLessThanOrEqual (dv - fv).Magnitude (1e-9 * Math.Max(1.0, fv.Magnitude))
+                        $"derivative matches along real x for {Infix.format integrand}"
+                | _ -> failtestf "complex evaluation failed for %s" (Infix.format integrand)
+
+        testCase "table entries stay held when required assumptions are absent" <| fun _ ->
+            let heldCases =
+                [ [], 1Q / (a ** 2Q + x ** 2Q)
+                  [], 1Q / (a ** 2Q - x ** 2Q)
+                  [], 1Q / sqrt (a ** 2Q - x ** 2Q)
+                  [], 1Q / sqrt (x ** 2Q + a ** 2Q)
+                  [], 1Q / sqrt (x ** 2Q - a ** 2Q)
+                  [], sqrt (a ** 2Q - x ** 2Q)
+                  [], 1Q / (x * sqrt (x ** 2Q - 4Q))
+                  [], Function(Asec, x)
+                  [], Function(Acsc, x)
+                  [], a ** x
+                  [ a >. 0Q ], a ** x
+                  [], sin (mSym * x)
+                  [], 1Q / (mSym * x + 1Q)
+                  [], sqrt (mSym * x)
+                  [ Fn.fn "isReal" a ], 1Q / ((x + 1Q) ** 2Q + a ** 2Q)
+                  [ a <>. 0Q ], 1Q / ((x + 1Q) ** 2Q + a ** 2Q)
+                  [ Fn.fn "isReal" x ], 1Q / (x ** 2Q + x) ]
+            for assumptions, integrand in heldCases do
+                let result, complete = integratePartialResWithAssumptions assumptions x integrand
+                Expect.isFalse complete $"expected held for {Infix.format integrand} under {assumptions}"
+                Expect.equal result (integral x integrand) $"held shape preserved for {Infix.format integrand}"
+
+        testCase "direct versus piecewise power form, sqrt(2) remainder, and positive x logarithm" <| fun _ ->
+            for assumptions in [ [ a >. 0Q ]; [ a <>. -1Q ] ] do
+                let result, complete = integratePartialResWithAssumptions assumptions x (x ** a)
+                Expect.isTrue complete "x^a finishes with a <> -1 evidence"
+                Expect.equal result (x ** (a + 1Q) / (a + 1Q)) "direct power formula without piecewise"
+
+            let piecewiseResult, piecewiseComplete = integratePartialRes x (x ** a)
+            Expect.isTrue piecewiseComplete "x^a finishes without assumptions"
+            match piecewiseResult with
+            | FunctionN(Piecewise, _) -> ()
+            | other -> failtestf "expected piecewise for unconstrained x^a, got %A" other
+
+            let sqrt2Result, sqrt2Complete = integratePartialRes x (1Q / ((x + 1Q) ** 2Q + sqrt 2Q))
+            Expect.isTrue sqrt2Complete $"1/((x+1)^2 + sqrt(2)) finishes: {Infix.format sqrt2Result}"
+
+            let posLogResult, posLogComplete = integratePartialResWithAssumptions [ x >. 0Q ] x (1Q / x)
+            Expect.isTrue posLogComplete "1/x under x > 0 finishes"
+            Expect.equal posLogResult (ln x) "1/x under x > 0 omits abs"
 
         testCase "the rules this fix keeps give a complete result" <| fun _ ->
             for v, f in [ x, Function(Log, x)
@@ -112,6 +437,14 @@ let tests =
                           x, 3Q * (x + sin x) ] do
                 let result, complete = integratePartialRes v f
                 Expect.isTrue complete $"∫ {Infix.format f} d{Infix.format v} = {Infix.format result} is complete"
+
+        testCase "inconsistent assumptions are rejected" <| fun _ ->
+            for bad in [ [ a >. 0Q; a <=. 0Q ]
+                         [ a <>. a ]
+                         [ a >=. 2Q; a <=. 2Q; a <>. 2Q ] ] do
+                Expect.throwsT<ArgumentException>
+                    (fun () -> integratePartialResWithAssumptions bad x (1Q / (a ** 2Q + x ** 2Q)) |> ignore)
+                    $"inconsistent assumptions throw: {bad}"
 
         testCase "a scaled sum with a held summand keeps one integral sign and its coefficient" <| fun _ ->
             Expect.equal (integratePartialRes x (x + 2Q * (x + abs x)))

@@ -268,11 +268,14 @@ let rec private parametricPowerBases p e =
     | Function(_, arg) -> parametricPowerBases p arg
     | _ -> []
 
-/// A point is in the domain when the integrand is a finite real there and every parametric
-/// power has a base that is a positive real (or nonzero when p = -1 under isReal v).
+/// A point is in the domain when every top-level summand of the integrand is a finite real there
+/// and every parametric power has a base that is a positive real (or nonzero when p = -1 under
+/// isReal v). A real sum is not enough, because the imaginary parts of two summands can cancel
+/// while the primitive of each summand stays complex.
 let private inBackboneDomain p f bindings =
     let pVal = bindings |> List.find (fun (name, _) -> symbol name = p) |> snd
-    realValue bindings f |> Option.isSome
+    let summands = match f with Sum l -> l | _ -> [ f ]
+    summands |> List.forall (realValue bindings >> Option.isSome)
     && parametricPowerBases p f
        |> List.forall (fun b ->
            match realValue bindings b with
@@ -346,6 +349,8 @@ type private DefaultFamily =
 type private DefaultTrial =
     { Family: DefaultFamily
       Integrand: Expression
+      /// A member of the same family that the default call is known to complete.
+      Witness: Expression
       /// Values of the symbolic constant c and the symbolic exponent p.
       Parameters: (string * Cx) list
       /// Points off the real axis.
@@ -357,7 +362,8 @@ let private unaryFunctions =
     [ Exp; Ln; Log; Sin; Cos; Tan; Cot; Sec; Csc; Sinh; Cosh; Tanh; Coth; Sech; Csch
       Asin; Acos; Atan; Acot; Asec; Acsc ]
 
-let private trigFunctions = [ Sin; Cos; Tan; Cot; Sec; Csc; Sinh; Cosh; Tanh; Coth; Sech; Csch ]
+let private hyperbolicFunctions = [ Sinh; Cosh; Tanh; Coth; Sech; Csch ]
+let private trigFunctions = [ Sin; Cos; Tan; Cot; Sec; Csc ] @ hyperbolicFunctions
 
 /// Products with an elementary primitive: sec' = sec tan = tan/cos = sin/cos^2, the csc, sech and csch
 /// twins, and the logarithmic derivatives sin/cos, cos/sin, sinh/cosh and cosh/sinh.
@@ -373,33 +379,40 @@ let private linearArgGen = gen {
     let! b = Gen.elements [ 0Q; 1Q; -1Q / 2Q ]
     return m * x + b }
 
-let private unaryGen = gen {
-    let! fn = Gen.elements unaryFunctions
+// Each family generator takes witness: with it, the generator draws only members that the default call
+// completes. The default call holds asec and acsc, which need real-domain assumptions.
+let private unaryGen witness = gen {
+    let! fn = Gen.elements (if witness then List.except [ Asec; Acsc ] unaryFunctions else unaryFunctions)
     let! u = linearArgGen
     return Function(fn, u) }
 
-let private reciprocalGen = gen {
+/// The default call holds the hyperbolic squares, such as sinh^2 and tanh^-2.
+let private reciprocalGen witness = gen {
     let! fn = Gen.elements trigFunctions
-    let! k = Gen.elements [ -1Q; -2Q; 2Q ]
+    let! k = Gen.elements (if witness && List.contains fn hyperbolicFunctions then [ -1Q ] else [ -1Q; -2Q; 2Q ])
     let! u = linearArgGen
     return Function(fn, u) ** k }
 
 /// Two trig or hyperbolic factors; with negated, one factor takes the negated argument,
-/// spelled -1 times u or expanded.
-let private pairGen negated = gen {
+/// spelled -1 times u or expanded. The default call holds -1 times a sum (task-06afc7a5).
+let private pairGen negated witness = gen {
     let factor = Gen.zip (Gen.elements trigFunctions) (Gen.elements [ 1Q; -1Q; -2Q ])
-    let! (fn1, k1), (fn2, k2) = Gen.frequency [ 4, Gen.elements derivativePairs; 1, Gen.zip factor factor ]
+    let! (fn1, k1), (fn2, k2) =
+        if witness then Gen.elements derivativePairs
+        else Gen.frequency [ 4, Gen.elements derivativePairs; 1, Gen.zip factor factor ]
     let! u = linearArgGen
     let! negateFirst = Gen.elements [ false; true ]
-    let! minusU = Gen.elements [ -u; Algebraic.expand (-u) ]
+    let! minusU = Gen.elements (if witness then [ Algebraic.expand (-u) ] else [ -u; Algebraic.expand (-u) ])
     let u1, u2 = if not negated then u, u elif negateFirst then minusU, u else u, minusU
     return Function(fn1, u1) ** k1 * Function(fn2, u2) ** k2 }
 
-let private polynomialPowerGen = gen {
-    let! b =
-        Gen.elements
-            [ x ** 2Q + 1Q; 4Q - x ** 2Q; x ** 2Q - 4Q; 2Q * (x + 1Q) ** 2Q + 3Q; -((x - 1Q) ** 2Q) - 2Q
-              x ** 2Q + x + 1Q; x ** 3Q + 1Q; 2Q * x ** 2Q - 3Q * x ]
+/// The table covers powers of x^2 + a^2, a^2 - x^2 and x^2 - a^2; the default call holds some powers
+/// of the other bases.
+let private polynomialPowerGen witness = gen {
+    let tableBases = [ x ** 2Q + 1Q; 4Q - x ** 2Q; x ** 2Q - 4Q ]
+    let otherBases =
+        [ 2Q * (x + 1Q) ** 2Q + 3Q; -((x - 1Q) ** 2Q) - 2Q; x ** 2Q + x + 1Q; x ** 3Q + 1Q; 2Q * x ** 2Q - 3Q * x ]
+    let! b = Gen.elements (if witness then tableBases else tableBases @ otherBases)
     let! n = Gen.elements [ -1Q; -1Q / 2Q; 1Q / 2Q; 2Q; 3Q ]
     return b ** n }
 
@@ -410,22 +423,31 @@ let private linearPowerGen = gen {
     let! exponential = Gen.frequency [ 4, Gen.constant false; 1, Gen.constant true ]
     return if exponential then expBase ** u else u ** n }
 
-let private symbolicConstantGen = gen {
+let private symbolicConstantGen witness = gen {
     let! k = Gen.elements [ cSym; cSym ** 2Q; sqrt cSym; 2Q * cSym; 1Q / cSym ]
-    let! inner = Gen.oneof [ unaryGen; reciprocalGen; linearPowerGen; pairGen false ]
+    let! inner = Gen.oneof [ unaryGen witness; reciprocalGen witness; linearPowerGen; pairGen false witness ]
     return k * inner }
 
+let private familyGen witness family =
+    match family with
+    | Unary -> unaryGen witness
+    | ReciprocalSpelling -> reciprocalGen witness
+    | TrigPair -> pairGen false witness
+    | NegatedPair -> pairGen true witness
+    | PolynomialPower -> polynomialPowerGen witness
+    | SymbolicConstant -> symbolicConstantGen witness
+    // The bound p of the trial selects the ln branch at p = -1 or the power branch otherwise.
+    | SymbolicExponent -> Gen.map (fun u -> u ** pSym) linearArgGen
+    | LinearPower -> linearPowerGen
+
 let private defaultTrialGen = gen {
-    let! family, integrand =
+    let! family =
         Gen.frequency
-            [ 3, Gen.map (fun f -> Unary, f) unaryGen
-              3, Gen.map (fun f -> ReciprocalSpelling, f) reciprocalGen
-              3, Gen.map (fun f -> TrigPair, f) (pairGen false)
-              4, Gen.map (fun f -> NegatedPair, f) (pairGen true)
-              3, Gen.map (fun f -> PolynomialPower, f) polynomialPowerGen
-              2, Gen.map (fun f -> SymbolicConstant, f) symbolicConstantGen
-              2, Gen.map (fun u -> SymbolicExponent, u ** pSym) linearArgGen
-              2, Gen.map (fun f -> LinearPower, f) linearPowerGen ]
+            [ 3, Gen.constant Unary; 3, Gen.constant ReciprocalSpelling; 3, Gen.constant TrigPair
+              4, Gen.constant NegatedPair; 3, Gen.constant PolynomialPower; 2, Gen.constant SymbolicConstant
+              2, Gen.constant SymbolicExponent; 2, Gen.constant LinearPower ]
+    let! integrand = familyGen false family
+    let! witness = familyGen true family
     let! c = Gen.elements [ Cx(1.5, 0.0); Cx(0.8, -0.6) ]
     let! p = Gen.elements [ -1.0; -2.0; -0.5; 0.5; 2.5; 3.0 ]
     // The offsets keep a point off the lines where a linear argument has a rational real part.
@@ -438,6 +460,7 @@ let private defaultTrialGen = gen {
     return
         { Family = family
           Integrand = integrand
+          Witness = witness
           Parameters = [ "c", c; "p", Cx(p, 0.0) ]
           Points = points } }
 
@@ -502,18 +525,25 @@ let tests =
         testPropertyWithConfig { FsCheckConfig.defaultConfig with maxTest = 1000 }
             "every complete primitive of the default call differentiates to the integrand off the real axis"
             (Prop.forAll (Arb.fromGen defaultTrialGen) (fun trial ->
-                let f = trial.Integrand
-                let result, complete = integratePartialRes x f
-                let shown = $"[{trial.Family}] ∫ {Infix.format f} dx = {Infix.format result}"
-                let outcome, skips =
-                    if not complete then "held", 0
+                let at z e = complexValue (("x", z) :: trial.Parameters) e
+                // The skipped-direction counts at the usable points of a complete result, or None when held.
+                let check f =
+                    let result, complete = integratePartialRes x f
+                    let shown = $"[{trial.Family}] ∫ {Infix.format f} dx = {Infix.format result}"
+                    if not complete then shown, None
                     else
                         Expect.isFalse (Structure.exists isIntegralNode result) $"a complete result holds no integral: {shown}"
-                        let at z e = complexValue (("x", z) :: trial.Parameters) e
                         let derivative = Differentiation.D x result
-                        match List.choose (checkDefaultPoint shown at result derivative f) trial.Points with
-                        | [] -> "complete, no usable point", 0
-                        | skipped -> "complete", List.sum skipped
+                        shown, Some(List.choose (checkDefaultPoint shown at result derivative f) trial.Points)
+                match check trial.Witness with
+                | shown, None -> failtestf "the default call holds a known-completing witness: %s" shown
+                | shown, Some skipped ->
+                    Expect.contains skipped 0 $"both differences run at some point of {trial.Points}: {shown}"
+                let outcome, skips =
+                    match check trial.Integrand with
+                    | _, None -> "held", 0
+                    | _, Some [] -> "complete, no usable point", 0
+                    | _, Some skipped -> "complete", List.sum skipped
                 true
                 |> Prop.classify (skips > 0) "a difference direction skipped"
                 |> Prop.collect $"{trial.Family}: {outcome}"))

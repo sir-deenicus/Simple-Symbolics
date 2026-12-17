@@ -15,7 +15,9 @@ let private fixedNow = DateTimeOffset(2026, 11, 30, 12, 0, 0, TimeSpan.Zero)
 let private run limit source =
     let env = Env.Create((fun () -> fixedNow), TimeZoneInfo.Utc, limit)
     match parse env source with
-    | Ok expr -> evalLiveWithNotes env expr |> AVal.force
+    | Ok expr ->
+        let line = evalLine env expr |> AVal.force
+        line.Result, line.TimeLimitNotes
     | Error message -> failtestf "Could not parse %s: %s" source message
 
 let private x, y = symbol "x", symbol "y"
@@ -27,7 +29,7 @@ let tests =
             match run TimeSpan.Zero "simplify(x*(x+y), full)" with
             | PureExpression e, notes ->
                 Expect.equal e (x * (x + y)) "input unchanged"
-                Expect.hasLength notes 1 "one note"
+                Expect.equal notes [ ReachedLimit("simplify full", TimeSpan.Zero) ] "one limit note"
             | other -> failtestf "Expected an expression, got %A" other
             match run Timeout.InfiniteTimeSpan "simplify(x*(x+y), full)" with
             | PureExpression e, notes ->

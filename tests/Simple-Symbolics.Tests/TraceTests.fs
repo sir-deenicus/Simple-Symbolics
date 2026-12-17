@@ -18,7 +18,7 @@ let private fresh () = sessionWithLimit Timeout.InfiniteTimeSpan
 let private run env source : LineOutcome =
     match parseStatement env source with
     | Ok expr -> evalLine env expr |> AVal.force
-    | Error error -> { Block = []; Result = EvaluationError error.Message; Notes = [] }
+    | Error error -> { Block = []; Result = EvaluationError error.Message; TimeLimitNotes = [] }
 
 let private printed (line: LineOutcome) = line.Result.PrettyPrint()
 

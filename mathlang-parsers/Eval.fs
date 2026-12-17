@@ -375,9 +375,36 @@ type ExpressionChoice =
 type SymbolicFormula = SimpleSymbolics.MathLang.Types.SymbolicFormula
 type Value = SimpleSymbolics.MathLang.Types.Value
 
+let private limitText (limit: TimeSpan) =
+    if limit.Ticks % TimeSpan.TicksPerSecond = 0L then sprintf "%d s" (int64 limit.TotalSeconds)
+    else sprintf "%g ms" limit.TotalMilliseconds
+
+/// Why a time-limited command, named by its command label, returned its fallback.
+type TimeLimitNote =
+    /// The deadline passed before the command returned, so the command returned its fallback.
+    /// A zero limit returns the fallback without starting the command; a positive limit
+    /// abandons a command that reaches it.
+    | ReachedLimit of command: string * limit: TimeSpan
+    /// The command did not run, because an earlier time-limited call still occupies the lane.
+    | LaneOccupied of command: string
+
+    /// The sentence the REPL and the file runner print after "Note: ".
+    member note.Text =
+        match note with
+        | ReachedLimit(command, limit) ->
+            sprintf "%s reached the %s time limit and returned its input unchanged." command (limitText limit)
+        | LaneOccupied command ->
+            sprintf "%s returned its input unchanged because an earlier time-limited call has not finished." command
+
 /// One evaluated line: a trace line's rendered block, empty for any other line, the result and
 /// the time-limit notes.
-type LineOutcome = { Block: string list; Result: ExpressionChoice; Notes: string list }
+type LineOutcome =
+    { Block: string list
+      Result: ExpressionChoice
+      TimeLimitNotes: TimeLimitNote list }
+
+    /// The time-limit notes as the sentences the REPL and the file runner print.
+    member line.Notes = line.TimeLimitNotes |> List.map _.Text
 
 /// What the evaluator sees while computing one result. The lookups go through the adaptive
 /// token the result is being built with, which is what records its dependencies.
@@ -390,7 +417,9 @@ type Scope =
       ConvertNamedFormula: string -> (unit -> SymbolicFormula option) -> SymbolicFormula option
       /// Runs a time-limited call, such as expand or sum, named by its command label, on its
       /// input expressions. The fallback is the value when the call times out or the session's
-      /// lane is occupied, such as the expression that expand transforms or the held sum.
+      /// lane is occupied, such as the expression that expand transforms or the held sum. A
+      /// fallback adds a TimeLimitNote to the line: ReachedLimit for a timeout, LaneOccupied for
+      /// an occupied lane.
       Bounded: string -> Expression list -> Expression -> (Threading.CancellationToken -> Expression) -> Expression
       /// Receives the result of a trace line's item at its position when the calculation
       /// computes the item. Every other evaluation ignores the result.
@@ -1653,18 +1682,14 @@ let evalStatement (scope: Scope) (expr: Expr) : ExpressionChoice =
     | Computed result -> result
     | NeedsUnits inUnits -> inUnits ()
 
-let private limitText (limit: TimeSpan) =
-    if limit.Ticks % TimeSpan.TicksPerSecond = 0L then sprintf "%d s" (int64 limit.TotalSeconds)
-    else sprintf "%g ms" limit.TotalMilliseconds
-
 /// Lookups for one computation, and the notes it produced. Reading the maps through the token
 /// registers them as dependencies of the adaptive value being computed, so it re-runs when they
 /// change. The scalar and unit passes over a line share one scope, and its memo runs each bounded
 /// command on each input once. The memo and the notes change only on the evaluating thread,
 /// after the session's lane returns, so an abandoned call never touches them.
-let private scopeOf (env: Env) now (token: AdaptiveToken) : Scope * (unit -> string list) =
+let private scopeOf (env: Env) now (token: AdaptiveToken) : Scope * (unit -> TimeLimitNote list) =
     let memo = Collections.Generic.Dictionary<string * Expression list, Expression>(HashIdentity.Structural)
-    let notes = ResizeArray<string>()
+    let notes = ResizeArray<TimeLimitNote>()
     // A conversion can contain another conversion. Each sample has its own name so the
     // inner formula cannot bind the outer sample. The prefix is outside the user grammar.
     let mutable sampleCount = 0
@@ -1685,10 +1710,10 @@ let private scopeOf (env: Env) now (token: AdaptiveToken) : Scope * (unit -> str
                 match env.TryRunBounded f with
                 | Some(Completed value) -> value
                 | Some TimedOut ->
-                    notes.Add(sprintf "%s reached the %s time limit and returned its input unchanged." command (limitText env.Limit))
+                    notes.Add(ReachedLimit(command, env.Limit))
                     fallback
                 | None ->
-                    notes.Add(sprintf "%s returned its input unchanged because an earlier time-limited call has not finished." command)
+                    notes.Add(LaneOccupied command)
                     fallback
             memo.[key] <- value
             value
@@ -1777,11 +1802,11 @@ let private traceLine (scope: Scope) start startText steps : string list * Expre
 /// `env` at once; every other line, and the value shown for an assignment, is a live result
 /// that changes when a binding it read changes. Errors raised with failwith, such as a built-in
 /// called with the wrong number of arguments, come back as an EvaluationError instead of an
-/// exception. Each result comes with the notes of the evaluation that produced it, such as a
-/// simplify that reached the session's time limit and returned its input unchanged. A trace
-/// line, a trace or an assignment of a trace, also gives its block.
+/// exception. Each result comes with the time-limit notes of the evaluation that produced it,
+/// such as ReachedLimit for a simplify that reached the session's time limit and returned its
+/// input unchanged. A trace line, a trace or an assignment of a trace, also gives its block.
 let evalLine (env: Env) (e: Expr) : aval<LineOutcome> =
-    let outcome block result notes = { Block = block; Result = result; Notes = notes }
+    let outcome block result notes = { Block = block; Result = result; TimeLimitNotes = notes }
     let constant result = AVal.constant (outcome [] result [])
     try
         let live (compute: Scope -> string list * ExpressionChoice) =

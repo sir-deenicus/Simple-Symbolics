@@ -21,16 +21,6 @@ module Expression =
 
 let integratePolynomExpr m n e = e ** (n + 1Q) / (m * (n + 1Q))
  
-let intFuncStraight =
-    function
-    | Function(Cos, (x)) -> Function(Sin, x)
-    | Function(Sin, x) -> -Function(Cos, x)
-    | Function(Tan, x) -> -ln (cos x)
-    | Function(Ln, x) -> x * Function(Ln, x) - x
-    | Function(Log, x) -> x * Function(Log, x) - x / ln 10Q
-    | Function(Exp, x) -> Function(Exp, x)
-    | _ -> failwith "function unmet"
-
 let rec private tryAffine x expr =
     if not (containsVar x expr) then Some(0Q, expr)
     elif expr = x then Some(1Q, 0Q)

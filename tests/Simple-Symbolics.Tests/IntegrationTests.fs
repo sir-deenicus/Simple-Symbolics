@@ -129,6 +129,9 @@ let private tableCatalog : TableEntry list =
           [ (-r - 2.0, -r - 0.25); (r + 0.25, r + 2.0) ])
       entry "1/(u*sqrt(u^2 - a^2))" PositiveSquareParam (fun u p -> 1Q / (u * sqrt (u ** 2Q - p ** 2Q))) (fun r ->
           [ (-r - 2.0, -r - 0.25); (r + 0.25, r + 2.0) ])
+      // The expanded negation keeps -u a sum when u has an offset; -u alone is -1 times u, and the -1 separates.
+      entry "1/(-u*sqrt(u^2 - a^2))" PositiveSquareParam (fun u p -> 1Q / (Algebraic.expand (-u) * sqrt (u ** 2Q - p ** 2Q))) (fun r ->
+          [ (-r - 2.0, -r - 0.25); (r + 0.25, r + 2.0) ])
       entry "sqrt(a^2 - u^2)" PositiveSquareParam (fun u p -> sqrt (p ** 2Q - u ** 2Q)) (fun r ->
           [ (-r + 0.25, r - 0.25) ])
       entry "sqrt(u^2 + a^2)" PositiveSquareParam (fun u p -> sqrt (u ** 2Q + p ** 2Q)) (fun _ -> allRealDomain)
@@ -327,6 +330,147 @@ let private checkTableTrial vName (trial: TableTrial) =
                     $"derivative {actual} matches integrand {expected}: {at}"
             | None -> failtestf "derivative cannot be evaluated: %s" at
 
+type private Cx = System.Numerics.Complex
+
+/// The integrand families of the default-call property.
+type private DefaultFamily =
+    | Unary
+    | ReciprocalSpelling
+    | TrigPair
+    | NegatedPair
+    | PolynomialPower
+    | SymbolicConstant
+    | SymbolicExponent
+    | LinearPower
+
+type private DefaultTrial =
+    { Family: DefaultFamily
+      Integrand: Expression
+      /// Values of the symbolic constant c and the symbolic exponent p.
+      Parameters: (string * Cx) list
+      /// Points off the real axis.
+      Points: Cx list }
+
+let private cSym, pSym = symbol "c", symbol "p"
+
+let private unaryFunctions =
+    [ Exp; Ln; Log; Sin; Cos; Tan; Cot; Sec; Csc; Sinh; Cosh; Tanh; Coth; Sech; Csch
+      Asin; Acos; Atan; Acot; Asec; Acsc ]
+
+let private trigFunctions = [ Sin; Cos; Tan; Cot; Sec; Csc; Sinh; Cosh; Tanh; Coth; Sech; Csch ]
+
+/// Products with an elementary primitive: sec' = sec tan = tan/cos = sin/cos^2, the csc, sech and csch
+/// twins, and the logarithmic derivatives sin/cos, cos/sin, sinh/cosh and cosh/sinh.
+let private derivativePairs =
+    [ (Sec, 1Q), (Tan, 1Q); (Tan, 1Q), (Cos, -1Q); (Sin, 1Q), (Cos, -2Q)
+      (Csc, 1Q), (Cot, 1Q); (Cot, 1Q), (Sin, -1Q); (Cos, 1Q), (Sin, -2Q)
+      (Sech, 1Q), (Tanh, 1Q); (Tanh, 1Q), (Cosh, -1Q); (Sinh, 1Q), (Cosh, -2Q)
+      (Csch, 1Q), (Coth, 1Q); (Coth, 1Q), (Sinh, -1Q); (Cosh, 1Q), (Sinh, -2Q)
+      (Sin, 1Q), (Cos, -1Q); (Cos, 1Q), (Sin, -1Q); (Sinh, 1Q), (Cosh, -1Q); (Cosh, 1Q), (Sinh, -1Q) ]
+
+let private linearArgGen = gen {
+    let! m = Gen.elements [ 1Q; 2Q; -1Q; -3Q; 1Q / 2Q ]
+    let! b = Gen.elements [ 0Q; 1Q; -1Q / 2Q ]
+    return m * x + b }
+
+let private unaryGen = gen {
+    let! fn = Gen.elements unaryFunctions
+    let! u = linearArgGen
+    return Function(fn, u) }
+
+let private reciprocalGen = gen {
+    let! fn = Gen.elements trigFunctions
+    let! k = Gen.elements [ -1Q; -2Q; 2Q ]
+    let! u = linearArgGen
+    return Function(fn, u) ** k }
+
+/// Two trig or hyperbolic factors; with negated, one factor takes the negated argument,
+/// spelled -1 times u or expanded.
+let private pairGen negated = gen {
+    let factor = Gen.zip (Gen.elements trigFunctions) (Gen.elements [ 1Q; -1Q; -2Q ])
+    let! (fn1, k1), (fn2, k2) = Gen.frequency [ 4, Gen.elements derivativePairs; 1, Gen.zip factor factor ]
+    let! u = linearArgGen
+    let! negateFirst = Gen.elements [ false; true ]
+    let! minusU = Gen.elements [ -u; Algebraic.expand (-u) ]
+    let u1, u2 = if not negated then u, u elif negateFirst then minusU, u else u, minusU
+    return Function(fn1, u1) ** k1 * Function(fn2, u2) ** k2 }
+
+let private polynomialPowerGen = gen {
+    let! b =
+        Gen.elements
+            [ x ** 2Q + 1Q; 4Q - x ** 2Q; x ** 2Q - 4Q; 2Q * (x + 1Q) ** 2Q + 3Q; -((x - 1Q) ** 2Q) - 2Q
+              x ** 2Q + x + 1Q; x ** 3Q + 1Q; 2Q * x ** 2Q - 3Q * x ]
+    let! n = Gen.elements [ -1Q; -1Q / 2Q; 1Q / 2Q; 2Q; 3Q ]
+    return b ** n }
+
+let private linearPowerGen = gen {
+    let! u = linearArgGen
+    let! n = Gen.elements [ -2Q; -3Q / 2Q; -1Q; -1Q / 2Q; 0Q; 1Q / 2Q; 1Q; 3Q / 2Q; 2Q; 5Q / 2Q; 3Q ]
+    let! expBase = Gen.elements [ 2Q; 3Q; 1Q / 2Q ]
+    let! exponential = Gen.frequency [ 4, Gen.constant false; 1, Gen.constant true ]
+    return if exponential then expBase ** u else u ** n }
+
+let private symbolicConstantGen = gen {
+    let! k = Gen.elements [ cSym; cSym ** 2Q; sqrt cSym; 2Q * cSym; 1Q / cSym ]
+    let! inner = Gen.oneof [ unaryGen; reciprocalGen; linearPowerGen; pairGen false ]
+    return k * inner }
+
+let private defaultTrialGen = gen {
+    let! family, integrand =
+        Gen.frequency
+            [ 3, Gen.map (fun f -> Unary, f) unaryGen
+              3, Gen.map (fun f -> ReciprocalSpelling, f) reciprocalGen
+              3, Gen.map (fun f -> TrigPair, f) (pairGen false)
+              4, Gen.map (fun f -> NegatedPair, f) (pairGen true)
+              3, Gen.map (fun f -> PolynomialPower, f) polynomialPowerGen
+              2, Gen.map (fun f -> SymbolicConstant, f) symbolicConstantGen
+              2, Gen.map (fun u -> SymbolicExponent, u ** pSym) linearArgGen
+              2, Gen.map (fun f -> LinearPower, f) linearPowerGen ]
+    let! c = Gen.elements [ Cx(1.5, 0.0); Cx(0.8, -0.6) ]
+    let! p = Gen.elements [ -1.0; -2.0; -0.5; 0.5; 2.5; 3.0 ]
+    // The offsets keep a point off the lines where a linear argument has a rational real part.
+    let point = gen {
+        let! re = Gen.choose (-500, 499)
+        let! im = Gen.choose (0, 1000)
+        let! upper = Gen.elements [ 1.0; -1.0 ]
+        return Cx((float re + 0.37) / 250.0, upper * (0.30013 + 1.2 * float im / 1000.0)) }
+    let! points = Gen.listOfLength 3 point
+    return
+        { Family = family
+          Integrand = integrand
+          Parameters = [ "c", c; "p", Cx(p, 0.0) ]
+          Points = points } }
+
+/// Checks a complete primitive at one point. Returns None when the integrand is not finite and
+/// moderate there, otherwise the number of difference directions skipped because the stencil is
+/// not smooth (it crosses a branch cut or runs too close to a pole).
+let private checkDefaultPoint shown (at: Cx -> Expression -> Cx option) primitive derivative f (z: Cx) =
+    match at z f with
+    | Some fz when fz.Magnitude <= 1e4 ->
+        let scale = Math.Max(1.0, fz.Magnitude)
+        let where = $"{shown} at x = {z}, integrand {fz}"
+        match at z derivative with
+        | Some d ->
+            Expect.isLessThanOrEqual (d - fz).Magnitude (1e-8 * scale) $"D of the primitive {d} matches: {where}"
+        | None -> failtestf "D of the primitive cannot be evaluated: %s" where
+        let h = 1e-5
+        let skipped =
+            [ Cx.One; Cx.ImaginaryOne ]
+            |> List.filter (fun dir ->
+                let quotient step =
+                    match at (z + step * dir) primitive, at (z - step * dir) primitive with
+                    | Some up, Some down -> (up - down) / (2.0 * step * dir)
+                    | _ -> failtestf "the primitive is not finite beside %s, direction %O" where dir
+                let dh, d2h = quotient h, quotient (2.0 * h)
+                let curvature = (dh - d2h).Magnitude
+                if curvature > 1e-4 * scale then true
+                else
+                    Expect.isLessThanOrEqual (dh - fz).Magnitude (1e-6 * scale + 3.0 * curvature)
+                        $"central difference {dh} along {dir} matches: {where}"
+                    false)
+        Some skipped.Length
+    | _ -> None
+
 [<Tests>]
 let tests =
     testList "Integration" [
@@ -354,6 +498,25 @@ let tests =
                             Expect.isLessThanOrEqual (Math.Abs(d - integrand)) (1e-9 * Math.Max(1.0, Math.Abs integrand))
                                 $"the derivative {d} matches the integrand {integrand}: {at}"
                         | None -> failtestf "the derivative cannot be evaluated: %s" at))
+
+        testPropertyWithConfig { FsCheckConfig.defaultConfig with maxTest = 1000 }
+            "every complete primitive of the default call differentiates to the integrand off the real axis"
+            (Prop.forAll (Arb.fromGen defaultTrialGen) (fun trial ->
+                let f = trial.Integrand
+                let result, complete = integratePartialRes x f
+                let shown = $"[{trial.Family}] ∫ {Infix.format f} dx = {Infix.format result}"
+                let outcome, skips =
+                    if not complete then "held", 0
+                    else
+                        Expect.isFalse (Structure.exists isIntegralNode result) $"a complete result holds no integral: {shown}"
+                        let at z e = complexValue (("x", z) :: trial.Parameters) e
+                        let derivative = Differentiation.D x result
+                        match List.choose (checkDefaultPoint shown at result derivative f) trial.Points with
+                        | [] -> "complete, no usable point", 0
+                        | skipped -> "complete", List.sum skipped
+                true
+                |> Prop.classify (skips > 0) "a difference direction skipped"
+                |> Prop.collect $"{trial.Family}: {outcome}"))
 
         testCase "complex-safe default and complex arguments along a real variable avoid abs" <| fun _ ->
             let z = System.Numerics.Complex(1.0, 1.0)

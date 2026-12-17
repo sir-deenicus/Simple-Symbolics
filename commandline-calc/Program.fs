@@ -126,13 +126,32 @@ let rec generalRepl prefilloutput read parseFunc evalFunc prettyPrintFunc counte
 
 let env = Env.Create()
 
+/// Renders the trace and result of a Mathlang line at the output boundary.
+let private formatMathlangLine (line: LineOutcome) =
+    let notes = line.Notes
+    match (try Result.Ok line.Block with Failure message -> Result.Error message) with
+    | Result.Error message -> Result.Error message, [], notes
+    | Result.Ok block ->
+        let result =
+            match line.Result with
+            | EvaluationError message -> Result.Error message
+            | result ->
+                try Result.Ok(result.PrettyPrint())
+                with Failure message -> Result.Error message
+        result, block, notes
+
 let repl =
     generalRepl
         true
         (fun pending line -> readStatement pending 0 line)
         (parseStatement env >> Result.mapError (fun error -> error.Message))
         (evalLine env >> AVal.force)
-        (fun _ (line: LineOutcome) -> line.Block, line.Result.PrettyPrint(), line.Notes)
+        (fun _ line ->
+            let outcome, block, notes = formatMathlangLine line
+            let output =
+                match outcome with
+                | Result.Ok text | Result.Error text -> text
+            block, output, notes)
 
 let dicerepl =
     generalRepl
@@ -150,14 +169,8 @@ let evaluateFileStatement env (statement: CompleteStatement) =
     match parseStatement env statement.Joined with
     | Result.Error error -> Result.Error(statement.FirstLine + int error.Line - 1, error.Message), [], []
     | Result.Ok expression ->
-        let line = evalLine env expression |> AVal.force
-        let outcome =
-            match line.Result with
-            | EvaluationError message -> Result.Error(statement.FirstLine, message)
-            | result ->
-                try Result.Ok(result.PrettyPrint())
-                with Failure msg -> Result.Error(statement.FirstLine, msg)
-        outcome, line.Block, line.Notes
+        let outcome, block, notes = evalLine env expression |> AVal.force |> formatMathlangLine
+        Result.mapError (fun message -> statement.FirstLine, message) outcome, block, notes
 
 /// Prints a statement's physical lines, block, result and notes. Gives true when the statement failed.
 let runFileStatement env (statement: CompleteStatement) =

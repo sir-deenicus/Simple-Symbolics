@@ -421,12 +421,61 @@ type TimeLimitNote =
         | LaneOccupied command ->
             sprintf "%s returned its input unchanged because an earlier time-limited call has not finished." command
 
-/// One evaluated line: a trace line's rendered block, empty for any other line, the result and
-/// the time-limit notes.
+[<RequireQualifiedAccess>]
+type TraceObservation =
+    | ScalarSteps of Map<int, ExpressionChoice>
+    | UnitOrDatePass
+
+/// Written trace items and the observations from one evaluation. Position zero is the start.
+type LineTrace =
+    { StartText: string
+      Entries: ListEntry list
+      FailedAt: int option
+      Observation: TraceObservation }
+
+/// The start as written, without one pair of parentheses that encloses all of it.
+let private startAsWritten (text: string) =
+    let depths =
+        text |> Seq.scan (fun depth c -> match c with '(' -> depth + 1 | ')' -> depth - 1 | _ -> depth) 0
+    let enclosed =
+        text.Length >= 2 && text.EndsWith ")"
+        && depths |> Seq.skip 1 |> Seq.take (text.Length - 1) |> Seq.forall (fun depth -> depth > 0)
+    if enclosed then text.Substring(1, text.Length - 2).Trim() else text
+
+/// Formats a trace's observed values and written entries for the text transcript.
+let private renderBlock (trace: LineTrace) =
+    let writtenStart () = startAsWritten trace.StartText
+    match trace.Observation with
+    | TraceObservation.UnitOrDatePass ->
+        if trace.FailedAt = Some 0 then [ writtenStart () ]
+        else [ writtenStart (); "steps with units or dates are not shown" ]
+    | TraceObservation.ScalarSteps values ->
+        let recorded position = Map.tryFind position values |> Option.map (fun value -> value.PrettyPrint())
+        let item (position, entry) =
+            match entry, recorded position with
+            | Text comment, _ -> [ sprintf "%d: %s" position comment ]
+            | Item(_, _, Some label), Some value -> [ sprintf "%d: %s:" position label; sprintf "⟹ %s" value ]
+            | Item(_, _, None), Some value -> [ sprintf "%d: ⟹ %s" position value ]
+            | Item(text, expr, Some label), None -> [ sprintf "%d: %s: %s" position label (listItemText text expr) ]
+            | Item(text, expr, None), None -> [ sprintf "%d: %s" position (listItemText text expr) ]
+        let start = recorded 0 |> Option.defaultWith writtenStart
+        let items =
+            trace.Entries
+            |> List.mapi (fun i entry -> i + 1, entry)
+            |> List.takeWhile (fun (position, _) -> trace.FailedAt |> Option.forall (fun failed -> position < failed))
+            |> List.collect item
+        start :: items
+
+/// One evaluated line, with its optional trace and time-limit notes.
 type LineOutcome =
-    { Block: string list
+    { Trace: LineTrace option
       Result: ExpressionChoice
       TimeLimitNotes: TimeLimitNote list }
+
+    member line.Block =
+        match line.Trace with
+        | Some trace -> renderBlock trace
+        | None -> []
 
     /// The time-limit notes as the sentences the REPL and the file runner print.
     member line.Notes = line.TimeLimitNotes |> List.map _.Text
@@ -1760,81 +1809,55 @@ let customUnitsIn (expr: Expr) : Set<string> =
         | e -> subexpressions e |> List.map go |> Set.unionMany
     go expr
 
-/// The start as written, without one pair of parentheses that encloses all of it.
-let private startAsWritten (text: string) =
-    let depths =
-        text |> Seq.scan (fun depth c -> match c with '(' -> depth + 1 | ')' -> depth - 1 | _ -> depth) 0
-    let enclosed =
-        text.Length >= 2 && text.EndsWith ")"
-        && depths |> Seq.skip 1 |> Seq.take (text.Length - 1) |> Seq.forall (fun depth -> depth > 0)
-    if enclosed then text.Substring(1, text.Length - 2).Trim() else text
-
-/// A trace block by commitment 12: the start, then each list item before the failing item. An
-/// item that the calculation computed prints its recorded value, and any other item prints as
-/// written.
-let private renderBlock startText (entries: ListEntry list) (record: Collections.Generic.IDictionary<int, ExpressionChoice>) failedAt =
-    let recorded position =
-        match record.TryGetValue position with
-        | true, result -> Some(result.PrettyPrint())
-        | _ -> None
-    let item (position, entry) =
-        match entry, recorded position with
-        | Text comment, _ -> [ sprintf "%d: %s" position comment ]
-        | Item(_, _, Some label), Some value -> [ sprintf "%d: %s:" position label; sprintf "⟹ %s" value ]
-        | Item(_, _, None), Some value -> [ sprintf "%d: ⟹ %s" position value ]
-        | Item(text, expr, Some label), None -> [ sprintf "%d: %s: %s" position label (listItemText text expr) ]
-        | Item(text, expr, None), None -> [ sprintf "%d: %s" position (listItemText text expr) ]
-    let start = recorded 0 |> Option.defaultWith (fun () -> startAsWritten startText)
-    let items =
-        entries
-        |> List.mapi (fun i entry -> i + 1, entry)
-        |> List.takeWhile (fun (position, _) -> failedAt |> Option.forall (fun failed -> position < failed))
-        |> List.collect item
-    start :: items
-
-/// A trace line: the plain statement of the chain, observed through a record that is local to
-/// this evaluation. A result or failure from the unit evaluator shows no steps, because the
-/// record holds only the scalar pass's items. A failing item ends the line with the innermost
-/// failing position.
-let private traceLine (scope: Scope) start startText steps : string list * ExpressionChoice =
+/// A trace line observes the plain calculation on the evaluating thread.
+let private traceLine (scope: Scope) start startText steps : LineTrace option * ExpressionChoice =
     let entries = stepsOf scope steps
     let record = Collections.Generic.Dictionary<int, ExpressionChoice>()
     let recording = { scope with Record = fun position result -> record.[position] <- result }
     let chain = traceChain (fun position e -> Recorded(position, e)) start entries
+    let trace failedAt observation =
+        Some { StartText = startText; Entries = entries; FailedAt = failedAt; Observation = observation }
+    let scalarTrace failedAt =
+        let values =
+            seq {
+                for KeyValue(position, value) in record do
+                    if failedAt |> Option.forall (fun failed -> position < failed) then
+                        yield position, value
+            }
+            |> Map.ofSeq
+        trace failedAt (TraceObservation.ScalarSteps values)
     let failure position message =
         let item = if position = 0 then "trace start" else sprintf "trace step %d" position
         EvaluationError(sprintf "%s: %s" item message)
     match (try Ok(statementOf recording chain) with TraceStepFailure(position, message) -> Error(position, message)) with
-    | Ok(Computed result) -> renderBlock startText entries record None, result
-    | Error(position, message) -> renderBlock startText entries record (Some position), failure position message
+    | Ok(Computed result) -> scalarTrace None, result
+    | Error(position, message) -> scalarTrace (Some position), failure position message
     | Ok(NeedsUnits inUnits) ->
-        let start = startAsWritten startText
-        let notShown = "steps with units or dates are not shown"
-        try [ start; notShown ], inUnits ()
+        try trace None TraceObservation.UnitOrDatePass, inUnits ()
         with TraceStepFailure(position, message) ->
-            (if position = 0 then [ start ] else [ start; notShown ]), failure position message
+            trace (Some position) TraceObservation.UnitOrDatePass, failure position message
 
 /// Evaluates a parsed line against `env`. Definitions, assignments and custom units update
 /// `env` at once; every other line, and the value shown for an assignment, is a live result
 /// that changes when a binding it read changes. Errors raised with failwith, such as a built-in
 /// called with the wrong number of arguments, come back as an EvaluationError instead of an
-/// exception. Each result comes with the time-limit notes of the evaluation that produced it,
-/// such as ReachedLimit for a simplify that reached the session's time limit and returned its
-/// input unchanged. A trace line, a trace or an assignment of a trace, also gives its block.
+/// exception. Each result comes with the time-limit notes from its evaluation.
+/// ReachedLimit reports when a simplify returns its input at the session's time limit.
+/// A trace expression or an assignment of a trace also provides the structured trace.
 let evalLine (env: Env) (e: Expr) : aval<LineOutcome> =
-    let outcome block result notes = { Block = block; Result = result; TimeLimitNotes = notes }
-    let constant result = AVal.constant (outcome [] result [])
+    let outcome trace result notes = { Trace = trace; Result = result; TimeLimitNotes = notes }
+    let constant result = AVal.constant (outcome None result [])
     try
-        let live (compute: Scope -> string list * ExpressionChoice) =
+        let live (compute: Scope -> LineTrace option * ExpressionChoice) =
             AVal.custom (fun token ->
                 match (try Ok(scopeOf env (env.ReadClock()) token)
                        with Microsoft.FSharp.Core.Operators.Failure msg -> Error msg) with
-                | Error msg -> outcome [] (EvaluationError msg) []
+                | Error msg -> outcome None (EvaluationError msg) []
                 | Ok(scope, notes) ->
-                    let block, result =
+                    let trace, result =
                         try compute scope
-                        with Microsoft.FSharp.Core.Operators.Failure msg -> [], EvaluationError msg
-                    outcome block result (notes ()))
+                        with Microsoft.FSharp.Core.Operators.Failure msg -> None, EvaluationError msg
+                    outcome trace result (notes ()))
         env.AddCustomUnits(customUnitsIn e)
         match e with
         | DefineFunction(name, ps, body) ->
@@ -1848,7 +1871,7 @@ let evalLine (env: Env) (e: Expr) : aval<LineOutcome> =
                 live (fun scope ->
                     match scope.Var name with
                     | Some(Trace(start, startText, steps)) -> traceLine scope start startText steps
-                    | _ -> [], evalStatement scope (variable name))
+                    | _ -> None, evalStatement scope (variable name))
         | Open name ->
             if env.Unassign name then constant (String(sprintf "opened %s" name))
             else constant (String(sprintf "%s has no value to remove" name))
@@ -1861,7 +1884,7 @@ let evalLine (env: Env) (e: Expr) : aval<LineOutcome> =
             let names = env.CurrentCustomUnits |> Seq.sort |> Seq.toList
             constant (String(if names.IsEmpty then "no custom units" else String.concat ", " names))
         | Trace(start, startText, steps) -> live (fun scope -> traceLine scope start startText steps)
-        | e -> live (fun scope -> [], evalStatement scope e)
+        | e -> live (fun scope -> None, evalStatement scope e)
     with Microsoft.FSharp.Core.Operators.Failure msg -> constant (EvaluationError msg)
 
 /// The live result and its notes, without a trace line's block.

@@ -18,7 +18,7 @@ let private fresh () = sessionWithLimit Timeout.InfiniteTimeSpan
 let private run env source : LineOutcome =
     match parseStatement env source with
     | Ok expr -> evalLine env expr |> AVal.force
-    | Error error -> { Block = []; Result = EvaluationError error.Message; TimeLimitNotes = [] }
+    | Error error -> { Trace = None; Result = EvaluationError error.Message; TimeLimitNotes = [] }
 
 let private printed (line: LineOutcome) = line.Result.PrettyPrint()
 
@@ -157,6 +157,9 @@ let tests =
             let env = fresh ()
             let line = run env "trace 2 [+1; e -> (e * 1 kg) + (1 m)]"
             Expect.equal line.Block [ "2"; "steps with units or dates are not shown" ] "block"
+            match line.Trace with
+            | Some { Observation = TraceObservation.UnitOrDatePass; FailedAt = Some 2 } -> ()
+            | _ -> failtest "Expected a unit pass that failed at step 2"
             match outcome (run env "2 |> +1 |> (e -> (e * 1 kg) + (1 m))") with
             | Error message -> Expect.equal (outcome line) (Error("trace step 2: " + message)) "the second item fails"
             | Ok result -> failtestf "the plain chain gave %s" result
@@ -165,6 +168,10 @@ let tests =
             let line = run (fresh ()) "trace (1 mod 0) [+1]"
             Expect.equal line.Block [ "1 mod 0" ] "block"
             Expect.equal (outcome line) (Error("trace start: " + modFailure)) "the start fails"
+            match line.Trace with
+            | Some { Observation = TraceObservation.ScalarSteps values; FailedAt = Some 0 } ->
+                Expect.isTrue (Map.isEmpty values) "no computed items before the start"
+            | _ -> failtest "Expected a scalar pass that failed at the start"
 
         // Defect: the final step's completed body, or a later read of the assigned trace, is computed
         // as a value and not as a statement, so a body that solves fails with `invalid unit expression`.
@@ -251,11 +258,33 @@ let tests =
                 let plain = run env (pipeline start steps)
                 let traced = run env (listForm start steps)
                 Expect.equal traced.Block expectedBlock "block"
+                match traced.Trace with
+                | Some { Observation = TraceObservation.ScalarSteps values; FailedAt = failedAt } ->
+                    Expect.equal (values |> Map.toList |> List.map fst) [ last .. shown ] "observed positions"
+                    Expect.equal failedAt failing "failed position"
+                | _ -> failtest "Expected scalar trace observations"
                 match failing with
                 | Some j ->
                     Expect.equal (outcome plain) (Error modFailure) "plain failure"
                     Expect.equal (outcome traced) (Error(sprintf "trace step %d: %s" j modFailure)) "trace failure"
                 | None -> Expect.equal (printed traced) (printed plain) "result"))
+
+        testCase "reevaluating a trace leaves the previous observations intact" <| fun _ ->
+            let env = session [ "x <- 1" ]
+            let live =
+                match parseStatement env "trace x [+1]" with
+                | Ok expr -> evalLine env expr
+                | Error error -> failtest error.Message
+            let observed line =
+                match line.Trace with
+                | Some { Observation = TraceObservation.ScalarSteps values } ->
+                    values |> Map.map (fun _ value -> value.PrettyPrint())
+                | _ -> failtest "Expected scalar trace observations"
+            let before = AVal.force live
+            run env "x <- 10" |> ignore
+            let after = AVal.force live
+            Expect.equal (observed after) (Map.ofList [ 0, "10"; 1, "11" ]) "the live trace sees the new binding"
+            Expect.equal (observed before) (Map.ofList [ 0, "1"; 1, "2" ]) "the first snapshot keeps its original values"
 
         testPropertyWithConfig chainConfig "a pipe means its call and a pipeline trace means its list form"
             (Prop.forAll (Arb.fromGen chains) (fun (start, steps) ->

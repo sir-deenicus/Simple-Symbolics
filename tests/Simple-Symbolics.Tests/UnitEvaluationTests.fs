@@ -1,5 +1,6 @@
 module SimpleSymbolics.Tests.UnitEvaluationTests
 
+open System.Globalization
 open Expecto
 open FsCheck.FSharp
 open FSharp.Data.Adaptive
@@ -245,5 +246,148 @@ let tests =
 
             let sqrtSpeedSq = Units.Units.Sqrt(9 * (Units.meter / Units.sec) ** 2)
             Expect.equal (sqrtSpeedSq.Quantity, sqrtSpeedSq.Unit, sqrtSpeedSq.DisplayBasis) (3Q, (Units.meter / Units.sec).Unit, None) "Units.Sqrt extracts exact square root and collapses compound unit without basis"
+        }
+    ]
+
+type private DollarCase =
+    | Zero
+    | SubMillion of negative: bool * dollars: int * cents: int
+    | Large of negative: bool * whole: int * hundredths: int * scaleExp: int * scaleWord: string
+
+let private signedDollarAmounts =
+    let scaleChoices =
+        Gen.elements [ 6, "million"; 9, "billion"; 12, "trillion"; 15, "quadrillion" ]
+    Gen.frequency [
+        1, Gen.constant Zero
+        3, gen {
+            let! negative = Gen.elements [ false; true ]
+            let! dollars = Gen.choose (1, 999_999)
+            return SubMillion(negative, dollars, 0)
+        }
+        3, gen {
+            let! negative = Gen.elements [ false; true ]
+            let! dollars = Gen.choose (0, 999_999)
+            let! cents = Gen.choose (1, 99)
+            return SubMillion(negative, dollars, cents)
+        }
+        3, gen {
+            let! negative = Gen.elements [ false; true ]
+            let! whole = Gen.choose (1, 999)
+            let! hundredths = Gen.frequency [ 1, Gen.constant 0; 2, Gen.choose (1, 99) ]
+            let! scaleExp, scaleWord = scaleChoices
+            return Large(negative, whole, hundredths, scaleExp, scaleWord)
+        }
+    ]
+
+let private dollarCaseModel = function
+    | Zero ->
+        0N, "$0.00 (Currency)", "\\$0.00 \\; (Currency)"
+    | SubMillion(negative, dollars, cents) ->
+        let mag = BigRational.FromBigInt(bigint dollars * 100I + bigint cents) / 100N
+        let amount = if negative then -mag else mag
+        let sign = if negative then "-" else ""
+        let digits = dollars.ToString("#,0", CultureInfo.InvariantCulture) + sprintf ".%02d" cents
+        amount, $"{sign}${digits} (Currency)", $"{sign}\\${digits} \\; (Currency)"
+    | Large(negative, whole, hundredths, scaleExp, scaleWord) ->
+        let mag = (bigint whole * 100I + bigint hundredths) * pown 10I (scaleExp - 2)
+        let amount = BigRational.FromBigInt(if negative then -mag else mag)
+        let sign = if negative then "-" else ""
+        let numText =
+            if hundredths = 0 then string whole
+            elif hundredths % 10 = 0 then sprintf "%d.%d" whole (hundredths / 10)
+            else sprintf "%d.%02d" whole hundredths
+        amount, $"{sign}${numText} {scaleWord} (Currency)", $"{sign}\\${numText} \\; {scaleWord} \\; (Currency)"
+
+[<Tests>]
+let explicitDisplayFormatTests =
+    testList "Explicit unit display format" [
+        testPropertyWithConfig { FsCheckConfig.defaultConfig with maxTest = 150 }
+            "signed finite dollar amounts match the model in LaTeX and infix modes"
+            (Prop.forAll (Arb.fromGen signedDollarAmounts) (fun case ->
+                let amount, expectedInfix, expectedLatex = dollarCaseModel case
+                let u = Expression.FromRational amount * Units.usd
+                let actualLatex = Units.simplifyUnitDescIn true u
+                let actualInfix = Units.simplifyUnitDescIn false u
+                actualLatex = expectedLatex
+                && actualInfix = expectedInfix
+                && actualInfix = Units.simplifyUnitDesc u))
+
+        test "formatQuantityIn true groups sums and formats LaTeX quotient and spacing" {
+            let a, b = Expression.Symbol "a", Expression.Symbol "b"
+            let secLatex = LaTeX.format (Expression.Symbol "sec")
+            let notation = Units.UnitDisplay.Quotient(Units.UnitDisplay.Named "W", Units.UnitDisplay.Named "sec")
+            let actual =
+                Units.UnitDisplay.formatQuantityIn true (Units.UnitDisplay.roundedCoefficientIn true 4) (a + b) notation
+            Expect.equal actual ("\\left(" + LaTeX.format (a + b) + "\\right) \\; \\frac{W}{" + secLatex + "}")
+                "sum coefficient grouped with \\left/\\right, separated by \\;, with \\frac notation"
+        }
+
+        test "roundedCoefficientIn true formats scientific notation with LaTeX times and power" {
+            let actual = Units.UnitDisplay.roundedCoefficientIn true 4 (Utils.ofFloat 1.23e8)
+            Expect.equal actual (Utils.ofFloat 1.23e8, "1.23 \\times {10}^{8}")
+                "scientific notation uses \\times and LaTeX power without mutating ambient format"
+        }
+
+        test "roundedCoefficientIn true separates interval bounds with LaTeX spacing" {
+            let intervalVal = Utils.intervalF (1.0 / 3.0) (2.0 / 3.0)
+            let actual = Units.UnitDisplay.roundedCoefficientIn true 4 intervalVal
+            Expect.equal actual (intervalVal, "[0.3333 \\; .. \\; 0.6667]")
+                "interval bounds use LaTeX \\; spacing"
+        }
+
+        test "roundedCoefficientIn true keeps symbolic power unexpanded in LaTeX" {
+            let x = Expression.Symbol "x"
+            let compact = (x + 1Q) ** (-40Q)
+            let shown, text = Units.UnitDisplay.roundedCoefficientIn true 4 compact
+            Expect.equal shown compact "symbolic power stays unexpanded"
+            Expect.equal text (LaTeX.format compact) "symbolic coefficient uses LaTeX.format"
+        }
+
+        test "simplifyUnitDescIn true escapes dollar sign without leading space or rewriting inner LaTeX spaces" {
+            let x = Expression.Symbol "x"
+            let compact = (x + 1Q) ** (-40Q)
+            let actual = Units.simplifyUnitDescIn true (compact * Units.usd)
+            Expect.equal actual ("\\$" + LaTeX.format compact + " \\; (Currency)")
+                "USD symbolic amount prefixes \\$ without leading space and leaves inner LaTeX spaces intact"
+            Expect.isFalse (actual.StartsWith(" ")) "no stray leading space before \\$"
+        }
+
+        test "simplifyUnitDescIn true formats inverse unit lookup and kind suffix with LaTeX spacing" {
+            let secLatex = LaTeX.format (Expression.Symbol "sec")
+            let actual = Units.simplifyUnitDescIn true (2 * Units.W / Units.sec)
+            Expect.equal actual ("2 \\; \\frac{W}{" + secLatex + "} \\; (Inverse \\; Time \\; * Power)")
+                "inverse lookup and kind suffix use LaTeX \\; spacing through similarUnitCandidates"
+        }
+
+        test "simplifyUnitDescIn true formats non-integer unit powers with LaTeX spacing and dimension" {
+            let dim = Units.meter.Unit ** (1Q / 2Q)
+            let actual = Units.simplifyUnitDescIn true (Units.Units(1Q / 3Q, dim))
+            Expect.equal actual ("0.3333 \\; " + LaTeX.format dim)
+                "fractional unit power fallback uses LaTeX \\; spacing and LaTeX.format u.Unit"
+        }
+
+        test "moneyCoefficientIn true formats million-scale currency rates with LaTeX spacing" {
+            let policy =
+                Units.moneyCoefficientIn true (Units.usd / Units.years).Unit (Units.UnitDisplay.roundedCoefficientIn true 4)
+            let actual = policy 14_870_000Q
+            Expect.equal actual (Utils.ofFloat 14_870_000.0, "14.87 \\; million")
+                "million-scale money coefficient replaces spaces with \\;"
+        }
+
+        test "formatQuantityNotationIn true formats Dimension fallback with LaTeX spacing and dimension" {
+            let dim = Units.meter.Unit ** (1Q / 2Q)
+            let actual =
+                Units.formatQuantityNotationIn true
+                    (Units.UnitDisplay.roundedCoefficientIn true 4) (1Q / 3Q)
+                    (Units.QuantityNotation.Dimension dim)
+            Expect.equal actual ("0.3333 \\; " + LaTeX.format dim)
+                "Dimension branch separates policy text and LaTeX.format dimension with \\;"
+        }
+
+        test "unitLabelIn true formats compound LaTeX quotient and escapes currency dollar sign" {
+            let wPerS = UnitExpr.Divide(UnitExpr.BasicUnit UnitTypes.W, UnitExpr.BasicUnit UnitTypes.S)
+            Expect.equal (unitLabelIn true wPerS) "\\frac{W}{s}" "compound unit label renders as LaTeX \\frac"
+            Expect.equal (unitLabelIn true (UnitExpr.BasicUnit (UnitTypes.Custom "$"))) "\\text{\\$}"
+                "currency dollar sign escapes inside \\text{...}"
         }
     ]

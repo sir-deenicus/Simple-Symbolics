@@ -251,12 +251,7 @@ module Expression =
     let toPlainString = Infix.format
     /// <summary>Formats an expression using its structured formatter.</summary>
     let toFormattedString (e : Expression) = e.ToFormattedString()
-    /// <summary>
-    /// Writes a float to the given significant digits, with no trailing zeros: 5 for 5.000 and
-    /// 1.65 for 1.650. Digits left of the decimal point are always kept. Below 10^-4 or from
-    /// 10^7 up the number is written as mantissa × 10^n, the mantissa to the same digits.
-    /// </summary>
-    let toSigDigitString digits (x : float) =
+    let private toSigDigitStringFor (formatExpr : Expression -> string) (times : string) digits (x : float) =
         if x = 0. || Double.IsNaN x || Double.IsInfinity x then x.ToString()
         else
             let n = floor (log10 (abs x))
@@ -268,11 +263,22 @@ module Expression =
                 let pow10 = Power(10Q, Expression.FromInt32(int n))
                 let prefix =
                     if abs m = 1. then signstr m
-                    else m.ToString("0." + String('#', max 0 (digits - 1))) + " × "
-                prefix + pow10.ToFormattedString()
+                    else m.ToString("0." + String('#', max 0 (digits - 1))) + times
+                prefix + formatExpr pow10
             else
                 let q, places = smartroundEx digits x
                 q.ToString("#,0." + String('#', places))
+
+    let internal toSigDigitStringIn isLatex digits (x : float) =
+        toSigDigitStringFor (expressionFormatterFor isLatex) (if isLatex then " \\times " else " × ") digits x
+
+    /// <summary>
+    /// Writes a float to the given significant digits, with no trailing zeros: 5 for 5.000 and
+    /// 1.65 for 1.650. Digits left of the decimal point are always kept. Below 10^-4 or from
+    /// 10^7 up the number is written as mantissa × 10^n, the mantissa to the same digits.
+    /// </summary>
+    let toSigDigitString digits (x : float) =
+        toSigDigitStringFor fmt " × " digits x
 
     /// <summary>Returns true if the expression is a rational number literal.</summary>
     let isRationalNumber =

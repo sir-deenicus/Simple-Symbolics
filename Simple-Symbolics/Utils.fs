@@ -106,11 +106,14 @@ let inline pairwiseDiff sequence = sequence |> Seq.pairwise |> Seq.map (fun (a,b
 let [<Literal>] InfixFormat = "Infix"
 let [<Literal>] LatexFormat = "Latex"
 
-let mutable expressionFormater = Infix.format
-let mutable expressionFormat = "Infix"
+let internal expressionFormatterFor isLatex = if isLatex then LaTeX.format else Infix.format
+let internal spaceFor isLatex = if isLatex then " \\; " else " "
+
+let mutable expressionFormater = expressionFormatterFor false
+let mutable expressionFormat = InfixFormat
 
 /// <summary>Returns spacing appropriate for the current expression format (infix vs LaTeX).</summary>
-let space() = if expressionFormat = InfixFormat then " " else " \\; "
+let space() = spaceFor (expressionFormat <> InfixFormat)
 /// <summary>Returns a newline appropriate for the current expression format.</summary>
 let newline() = if expressionFormat = InfixFormat then "\n" else "\n \\\\ "
 /// <summary>Returns a not-equal symbol appropriate for the current format.</summary>
@@ -139,13 +142,13 @@ let symbol = Operators.symbol
 
 /// <summary>Switches the global expression format to Infix notation.</summary>
 let setInfix() =
-    expressionFormat <- "Infix"
-    expressionFormater <- Infix.format
+    expressionFormat <- InfixFormat
+    expressionFormater <- expressionFormatterFor false
 
 /// <summary>Switches the global expression format to LaTeX notation.</summary>
 let setLatex() =
-    expressionFormat <- "Latex"
-    expressionFormater <- LaTeX.format
+    expressionFormat <- LatexFormat
+    expressionFormater <- expressionFormatterFor true
 
 //========================
 

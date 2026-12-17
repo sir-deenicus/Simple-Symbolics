@@ -34,6 +34,24 @@ type UnitDisplayBasis =
       Dimension : Expression
       Notation : UnitDisplay }
 
+type internal DisplayFormat =
+    { IsLatex : bool
+      FormatExpr : Expression -> string
+      Space : string
+      FormatSigDigit : int -> float -> string }
+
+let internal currentDisplayFormat () =
+    { IsLatex = expressionFormat = LatexFormat
+      FormatExpr = fmt
+      Space = space ()
+      FormatSigDigit = Expression.toSigDigitString }
+
+let internal explicitDisplayFormat isLatex =
+    { IsLatex = isLatex
+      FormatExpr = expressionFormatterFor isLatex
+      Space = spaceFor isLatex
+      FormatSigDigit = Expression.toSigDigitStringIn isLatex }
+
 module UnitDisplay =
     // The constructors apply display identities only: x*1 = x, x/1 = x, x^0 = 1,
     // x^1 = x, x^-n = 1/x^n, (n/d)*x = (n*x)/d, (n/d)/x = n/(d*x), 1/(n/d) = d/n.
@@ -158,20 +176,29 @@ module UnitDisplay =
     let format isLatex notation =
         if isLatex then formatLatex notation else formatInfix notation
 
-    /// The display rounding of Units.ToString (4 significant digits) and Units.To (3):
-    /// the shown coefficient and its text.
-    let roundedCoefficient digits (coefficient : Expression) =
+    let internal roundedCoefficientFor (spec : DisplayFormat) digits (coefficient : Expression) =
         match Expression.simplifyLite coefficient with
         | IntervalF i as c ->
             let struct(l, r) = i.Pair
-            c, $"[{Expression.toSigDigitString digits l}{space()}..{space()}{Expression.toSigDigitString digits r}]"
+            c, $"[{spec.FormatSigDigit digits l}{spec.Space}..{spec.Space}{spec.FormatSigDigit digits r}]"
         | c ->
             match Expression.toFloat c with
             | Some f ->
-                ofFloat (smartround digits f), Expression.toSigDigitString digits f
+                ofFloat (smartround digits f), spec.FormatSigDigit digits f
             | None ->
                 let shown = Rational.simplifyNumbers digits c
-                shown, shown.ToFormattedString()
+                shown, spec.FormatExpr shown
+
+    /// The display rounding of Units.ToString (4 significant digits) and Units.To (3)
+    /// in the requested format (LaTeX when isLatex, infix otherwise):
+    /// the shown coefficient and its text.
+    let roundedCoefficientIn isLatex digits (coefficient : Expression) =
+        roundedCoefficientFor (explicitDisplayFormat isLatex) digits coefficient
+
+    /// The display rounding of Units.ToString (4 significant digits) and Units.To (3):
+    /// the shown coefficient and its text.
+    let roundedCoefficient digits (coefficient : Expression) =
+        roundedCoefficientFor (currentDisplayFormat ()) digits coefficient
 
     let private groupCoefficient isLatex (shown : Expression) text =
         let isQuotient = function
@@ -186,21 +213,28 @@ module UnitDisplay =
             | x -> isQuotient x
         if grouped then group isLatex text else text
 
-    /// Text for `coefficient` units of `notation` in the current format, e.g. 2 W/sec.
-    /// The coefficient is exact; `policy` gives the shown (possibly rounded) coefficient
-    /// and its text. Quantities always show their coefficient, including 1;
-    /// use format for a unit label alone. Dimensionless values show only the coefficient.
-    let formatQuantity (policy : Expression -> Expression * string) (coefficient : Expression) notation =
-        let isLatex = expressionFormat = LatexFormat
+    let internal formatQuantityFor (spec : DisplayFormat) (policy : Expression -> Expression * string) (coefficient : Expression) notation =
         match notation with
         | UnitDisplay.One -> snd (policy coefficient)
         | _ ->
             let shown, text = policy coefficient
             let unitText =
                 match notation with
-                | UnitDisplay.Named s when not isLatex -> operandName s
-                | _ -> format isLatex notation
-            groupCoefficient isLatex shown text + space() + unitText
+                | UnitDisplay.Named s when not spec.IsLatex -> operandName s
+                | _ -> format spec.IsLatex notation
+            groupCoefficient spec.IsLatex shown text + spec.Space + unitText
+
+    /// Text for `coefficient` units of `notation` in the requested format (LaTeX when isLatex,
+    /// infix otherwise), e.g. 2 W/sec. The caller supplies `policy` formatted for the same mode.
+    let formatQuantityIn isLatex (policy : Expression -> Expression * string) (coefficient : Expression) notation =
+        formatQuantityFor (explicitDisplayFormat isLatex) policy coefficient notation
+
+    /// Text for `coefficient` units of `notation` in the current format, e.g. 2 W/sec.
+    /// The coefficient is exact; `policy` gives the shown (possibly rounded) coefficient
+    /// and its text. Quantities always show their coefficient, including 1;
+    /// use format for a unit label alone. Dimensionless values show only the coefficient.
+    let formatQuantity (policy : Expression -> Expression * string) (coefficient : Expression) notation =
+        formatQuantityFor (currentDisplayFormat ()) policy coefficient notation
 
 module UnitDisplayBasis =
     /// A scale a coefficient may be divided by: a nonzero, finite number.
@@ -790,22 +824,28 @@ let unitsmap = Dict.ofSeq (List.map swap units)
 
 let unitsName = Dict.ofSeq (List.map (fun (u:Units,s) -> u.Unit, s) units)
 
-let trylookupUnit e =
+let private trylookupUnitFor (sep : string) e =
     match unitsName.TryFind e with
     | None ->
         match unitsName.TryFind (1 / e) with
-        | None -> "" | Some s -> "Inverse" + space() + s
+        | None -> "" | Some s -> "Inverse" + sep + s
     | Some s -> s
 
-let mostSimilarUnit (unitExpr : Units) =
+let trylookupUnit e = trylookupUnitFor (space ()) e
+
+let private similarUnitCandidates (unitExpr : Units) =
     // Preserve registry order and all scale variants for structural selection.
     [ for (u, s) in units do
-          let unitAdj = unitExpr.Unit * Rational.reciprocal u.Unit
-          yield "*" + " " + s, unitAdj, u, sprintf "%s * %s" (fmt unitAdj) (u.AltUnit),
-                Structure.size (unitAdj)
-          let unitAdj2 = unitExpr.Unit * u.Unit
-          yield "/" + " " + s, unitAdj2, u, sprintf "%s/%s" (fmt unitAdj2) (u.AltUnit),
-                Structure.size (unitAdj2) ]
+          yield '*', s, unitExpr.Unit * Rational.reciprocal u.Unit, u
+          yield '/', s, unitExpr.Unit * u.Unit, u ]
+
+let mostSimilarUnit (unitExpr : Units) =
+    similarUnitCandidates unitExpr
+    |> List.map (fun (opChar, s, residual, target) ->
+        let label =
+            if opChar = '*' then sprintf "%s * %s" (fmt residual) target.AltUnit
+            else sprintf "%s/%s" (fmt residual) target.AltUnit
+        string opChar + " " + s, residual, target, label, Structure.size residual)
 
 let toUnitQuantity (b : Units) (a : Units) =
     if a.Unit = b.Unit then
@@ -834,10 +874,7 @@ let toUnitsN units x =
 
 let toUnits2 major minor x = toUnitsN [major;minor] x
 
-/// A UnitDisplay.formatQuantity policy for a coefficient of `dimension`. A count of money, whose
-/// dimension has money in its numerator, reads in words from a million up, as an amount of money
-/// alone does: 14,870,000 USD/year is 14.87 million USD/year. Every other coefficient takes `otherwise`.
-let moneyCoefficient dimension (otherwise : Expression -> Expression * string) =
+let private moneyCoefficientFor (sep : string) dimension (otherwise : Expression -> Expression * string) =
     if not (containsVar usd.Unit (Rational.numerator dimension)) then otherwise
     else
         fun coefficient ->
@@ -845,14 +882,26 @@ let moneyCoefficient dimension (otherwise : Expression -> Expression * string) =
             // numberToEnglish names magnitudes from a million up and gives digits below that.
             | Some f when abs f >= 1e6 ->
                 // Words are decimals, so the shown value is the float, which is never parenthesized.
-                ofFloat f, (if f < 0.0 then "-" else "") + (numberToEnglish 2 (abs f)).Replace(" ", space())
+                ofFloat f, (if f < 0.0 then "-" else "") + (numberToEnglish 2 (abs f)).Replace(" ", sep)
             | _ -> otherwise coefficient
 
-let simplifyUnitDescAux suppressDesc numsimplify (u : Units) =
-    let dollar() = if expressionFormat = InfixFormat then "$" else " \\$"
-    let shown = moneyCoefficient u.Unit (fun c -> let s = numsimplify c in s, fmt s)
+/// A UnitDisplay.formatQuantity policy for a coefficient of `dimension` in the requested format
+/// (LaTeX when isLatex, infix otherwise). A count of money, whose dimension has money in its
+/// numerator, reads in words from a million up, as an amount of money alone does:
+/// 14,870,000 USD/year is 14.87 million USD/year. Every other coefficient takes `otherwise`.
+let moneyCoefficientIn isLatex dimension (otherwise : Expression -> Expression * string) =
+    moneyCoefficientFor (spaceFor isLatex) dimension otherwise
+
+/// A UnitDisplay.formatQuantity policy for a coefficient of `dimension`. A count of money, whose
+/// dimension has money in its numerator, reads in words from a million up, as an amount of money
+/// alone does: 14,870,000 USD/year is 14.87 million USD/year. Every other coefficient takes `otherwise`.
+let moneyCoefficient dimension (otherwise : Expression -> Expression * string) =
+    moneyCoefficientFor (space ()) dimension otherwise
+
+let private simplifyUnitDescFor (spec : DisplayFormat) suppressDesc numsimplify (u : Units) =
+    let shown = moneyCoefficientFor spec.Space u.Unit (fun c -> let s = numsimplify c in s, spec.FormatExpr s)
     let render basis =
-        UnitDisplay.formatQuantity shown
+        UnitDisplay.formatQuantityFor spec shown
             (UnitDisplayBasis.coefficient basis u.Quantity) basis.Notation
     let basic () =
         match (if u.DisplayWithAltUnit then u.DisplayBasis else None)
@@ -861,9 +910,9 @@ let simplifyUnitDescAux suppressDesc numsimplify (u : Units) =
         | None ->
             // Noninteger powers are outside the display grammar; retain the
             // dimension expression without applying another numeric policy.
-            UnitDisplay.formatQuantity shown u.Quantity UnitDisplay.One
-            + space() + fmt u.Unit
-    
+            UnitDisplay.formatQuantityFor spec shown u.Quantity UnitDisplay.One
+            + spec.Space + spec.FormatExpr u.Unit
+
     // An amount of money shows its cents below a million and reads in words from a million up.
     // Rational.tryToEnglish keeps only three significant digits below a million, so it serves the words.
     let fmtAmount (e : Expression) =
@@ -871,38 +920,38 @@ let simplifyUnitDescAux suppressDesc numsimplify (u : Units) =
         match Expression.toFloat e' with
         | Some f when abs f < 1e6 -> f.ToString("N2", System.Globalization.CultureInfo.InvariantCulture)
         | _ ->
-            Rational.tryToEnglish 2 e' |> Option.defaultWith (fun () -> fmt (numsimplify e'))
-        
-    if u.Unit = usd.Unit then 
-        let amount = tounits usd u   
+            match Rational.tryToEnglish 2 e' with
+            | Some words -> words.Replace(" ", spec.Space)
+            | None -> spec.FormatExpr (numsimplify e')
+
+    if u.Unit = usd.Unit then
+        let amount = tounits usd u
         let negative =
             match Expression.simplifyLite amount with
             | Number n -> n.IsNegative
             | Approximation (Real n) -> n < 0.0
             | _ -> false
+        let currencySign = if spec.IsLatex then "\\$" else "$"
         let formatted =
-            if negative then
-                let symbol = if expressionFormat = InfixFormat then "-$" else " -\\$"
-                symbol + fmtAmount (-amount)
-            else dollar() + fmtAmount amount
-        let r = formatted + if suppressDesc then "" else " (Currency)"
-        r.Replace(" ", space())
+            if negative then "-" + currencySign + fmtAmount (-amount)
+            else currencySign + fmtAmount amount
+        formatted + if suppressDesc then "" else spec.Space + "(Currency)"
     else
         let registered =
-            mostSimilarUnit u
-            |> List.choose (fun (op, dimension, target, _, _) ->
+            similarUnitCandidates u
+            |> List.choose (fun (opChar, kind, dimension, target) ->
                 match UnitDisplayBasis.canonical (Expression.simplifyLite dimension), Units.BasisOfOne target with
                 | Some residual, Some named ->
                     let basis =
-                        if op.[0] = '*' then UnitDisplayBasis.mul named residual
+                        if opChar = '*' then UnitDisplayBasis.mul named residual
                         else UnitDisplayBasis.div residual named
                     if basis.Dimension <> u.Unit then None
                     else
                         let description =
-                            if dimension = 1Q && op.[0] = '*' then op.Substring(2)
+                            if dimension = 1Q && opChar = '*' then kind
                             else
-                                let desc = trylookupUnit dimension
-                                if desc = "" then "" else desc + space() + op
+                                let desc = trylookupUnitFor spec.Space dimension
+                                if desc = "" then "" else desc + spec.Space + string opChar + " " + kind
                         Some(basis, residual.Notation, description)
                 | _ -> None)
         // Only registered derived names hide base dimensions. Unknown names and
@@ -958,7 +1007,7 @@ let simplifyUnitDescAux suppressDesc numsimplify (u : Units) =
               | None -> ()
               match u.DisplayBasis with
               | Some basis when basis.Dimension = u.Unit ->
-                  yield basis, basis.Notation, trylookupUnit u.Unit, true
+                  yield basis, basis.Notation, trylookupUnitFor spec.Space u.Unit, true
               | _ -> () ]
         match candidates with
         | [] -> basic ()
@@ -966,7 +1015,15 @@ let simplifyUnitDescAux suppressDesc numsimplify (u : Units) =
             let basis, _, description, _ =
                 candidates |> List.mapi (fun i candidate -> score i candidate, candidate)
                 |> List.minBy fst |> snd
-            render basis + (if suppressDesc || description = "" then "" else space() + "(" + description + ")")
+            render basis + (if suppressDesc || description = "" then "" else spec.Space + "(" + description + ")")
+
+let simplifyUnitDescAux suppressDesc numsimplify (u : Units) =
+    simplifyUnitDescFor (currentDisplayFormat ()) suppressDesc numsimplify u
+
+/// Describes a quantity in the best-fitting registered unit in the requested format
+/// (LaTeX when isLatex, infix otherwise), its number to 4 significant digits.
+let simplifyUnitDescIn isLatex (u : Units) =
+    simplifyUnitDescFor (explicitDisplayFormat isLatex) false (fun c -> Rational.round(c, sigDigits = 4)) u
 
 /// Describes a quantity in the best-fitting registered unit, its number to 4 significant digits.
 let simplifyUnitDesc (u : Units) =
@@ -998,11 +1055,19 @@ let quantityDisplayParts (u : Units) =
     | None when u.Unit = 1Q -> u.Quantity, QuantityNotation.Display UnitDisplay.One
     | None -> u.Quantity, QuantityNotation.Dimension u.Unit
 
-/// Formats a selected count and notation using the supplied coefficient policy.
-let formatQuantityNotation policy coefficient = function
-    | QuantityNotation.Display notation -> UnitDisplay.formatQuantity policy coefficient notation
+let private formatQuantityNotationFor (spec : DisplayFormat) policy coefficient = function
+    | QuantityNotation.Display notation -> UnitDisplay.formatQuantityFor spec policy coefficient notation
     | QuantityNotation.Dimension dimension ->
-        snd (policy coefficient) + space() + fmt dimension
+        snd (policy coefficient) + spec.Space + spec.FormatExpr dimension
+
+/// Formats a selected count and notation in the requested format (LaTeX when isLatex,
+/// infix otherwise) using the supplied coefficient policy.
+let formatQuantityNotationIn isLatex policy coefficient notation =
+    formatQuantityNotationFor (explicitDisplayFormat isLatex) policy coefficient notation
+
+/// Formats a selected count and notation using the supplied coefficient policy.
+let formatQuantityNotation policy coefficient notation =
+    formatQuantityNotationFor (currentDisplayFormat ()) policy coefficient notation
 
 /// Formats `u` using `policy` in its retained or canonical basis, including named dimensionless bases.
 let formatQuantityWith policy u =

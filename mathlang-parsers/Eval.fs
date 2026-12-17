@@ -122,9 +122,14 @@ let rec unitExprToBasis (unitExpr: UnitExpr) : Units.UnitDisplayBasis =
     | UnitExpr.Divide(a, b) -> Units.UnitDisplayBasis.div (unitExprToBasis a) (unitExprToBasis b)
     | UnitExpr.Power(u, n) -> Units.UnitDisplayBasis.pow (unitExprToBasis u) n
 
+/// The requested unit's label in the requested format (LaTeX when isLatex, infix otherwise),
+/// without converting it or attaching a quantity.
+let unitLabelIn isLatex (unitExpr: UnitExpr) =
+    Units.UnitDisplay.format isLatex (unitExprToBasis (unitExpr.Simplify())).Notation
+
 /// The requested unit's label in the current format, without converting it or attaching a quantity.
 let unitLabel (unitExpr: UnitExpr) =
-    Units.UnitDisplay.format (expressionFormat = LatexFormat) (unitExprToBasis (unitExpr.Simplify())).Notation
+    unitLabelIn (expressionFormat = LatexFormat) unitExpr
 
 /// One parsed unit, before applying a literal's coefficient. The value keeps the unit's complete
 /// scale, and its display basis is the parsed label, such as km, so that errors name the unit as written.

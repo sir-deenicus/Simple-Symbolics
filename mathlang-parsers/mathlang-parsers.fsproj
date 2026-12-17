@@ -3,6 +3,10 @@
     <TargetFramework>net8.0</TargetFramework>
     <RootNamespace>mathlang_parsers</RootNamespace>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <PackageId>mathlang-parsers</PackageId>
+    <Authors>Deen Abiola</Authors>
+    <Version>0.1.0</Version>
+    <Description>Parser and evaluator for the mathlang calculator language, built on Simple-Symbolics.</Description>
   </PropertyGroup>
   <ItemGroup>
     
@@ -22,4 +26,8 @@
   <ItemGroup>
     <ProjectReference Include="..\Simple-Symbolics\Simple-Symbolics.fsproj" />
   </ItemGroup>
+  <Target Name="AfterPack" AfterTargets="Pack">
+    <Message Text="Copying package $(PackageId).$(PackageVersion).nupkg" Importance="high" />
+    <Copy SourceFiles="$(PackageOutputPath)$(PackageId).$(PackageVersion).nupkg" DestinationFolder="C:\Users\cybernetic\Code\Packages" />
+  </Target>
 </Project>

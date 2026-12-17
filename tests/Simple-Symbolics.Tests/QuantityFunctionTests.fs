@@ -177,7 +177,8 @@ let tests =
             "float formatting keeps the written unit basis and rounds the exact coefficient to six significant digits"
             (Prop.forAll (Arb.fromGen floatFormatCases) (fun (expr, expectedCoeff, expectedLabel) ->
                 match eval (Env.Create()) (Expr.FormatFloat expr) with
-                | String printed ->
+                | FormattedQuantity(FormattedCoefficient.Rounded _, Units.QuantityNotation.Display _) as result ->
+                    let printed = result.PrettyPrint()
                     let split = printed.IndexOf ' '
                     if split <= 0 then false
                     else
@@ -200,15 +201,22 @@ let tests =
             | PureExpression _ as result -> Expect.equal (result.PrettyPrint()) "1.5" "cancelled ratio drops label and returns PureExpression"
             | other -> failtestf "Expected PureExpression for 3/2 m/m : float, got %A" other
             for input, expected in
-                [ "1500000 m / (1 m) : eng 1", "1.5 million"
-                  "sqrt(2 m^2) : float", "1.41421 meters"
+                [ "1500000 : eng 1", "1.5 million"
+                  "1500000 m / (1 m) : eng 1", "1.5 million"
                   "(1/3) km : eng 2", "0.33 km"
                   "-2000000 m : eng", "-2 million m"
-                  "-1234 m : eng", "-1,000 m"
+                  "-1234 m : eng", "-1,000 m" ] do
+                match run input with
+                | FormattedQuantity(FormattedCoefficient.English _, _) as result ->
+                    Expect.equal (result.PrettyPrint()) expected input
+                | other -> failtestf "Expected an English-formatted quantity for %s, got %A" input other
+            for input, expected in
+                [ "sqrt(2 m^2) : float", "1.41421 meters"
                   "(1 km : mile) : float", "0.621371 mile" ] do
                 match run input with
-                | String text -> Expect.equal text expected input
-                | other -> failtestf "Expected String for %s, got %A" input other
+                | FormattedQuantity(FormattedCoefficient.Rounded _, _) as result ->
+                    Expect.equal (result.PrettyPrint()) expected input
+                | other -> failtestf "Expected a rounded quantity for %s, got %A" input other
             for input in
                 [ "(1 m : ft in) : float"
                   "a m : eng"

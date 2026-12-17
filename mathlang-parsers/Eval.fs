@@ -199,7 +199,7 @@ let rec freeVarsAsSymbols =
 
 let evalUnitValue u = Units.UnitsExpr.eval [] (freeVarsAsSymbols u)
 
-let private prettifyCompoundUnits label (values: (Expression * (UnitExpr * Units.Units)) list) =
+let private prettifyCompoundUnits label (values: (Expression * 'Unit) list) =
     let shown =
         values
         |> List.filter (fun (qty, _) ->
@@ -221,7 +221,7 @@ let private prettifyCompoundUnits label (values: (Expression * (UnitExpr * Units
         | Approximation (Real r) when r < 0.0 -> Approximation (Real(-r))
         | _ -> qty
     shown
-    |> List.mapi (fun i (qty, (unitExpr, _)) ->
+    |> List.mapi (fun i (qty, unit) ->
         let qty = if negative && i > 0 then magnitude qty else qty
         let qtyStr =
             match qty with
@@ -231,7 +231,7 @@ let private prettifyCompoundUnits label (values: (Expression * (UnitExpr * Units
             | Expression.Number _ -> fmt (Rational.round(qty, 3))
             | Approximation (Real r) -> r.ToString("0.###", Globalization.CultureInfo.InvariantCulture)
             | _ -> fmt qty
-        sprintf "%s %s" qtyStr (label unitExpr))
+        sprintf "%s %s" qtyStr (label unit))
     |> String.concat ", "
 
 [<RequireQualifiedAccess>]
@@ -270,6 +270,16 @@ and private listText (entries: ListEntry list) =
     |> String.concat "; "
     |> sprintf "[%s]"
 
+[<RequireQualifiedAccess>]
+type FormattedCoefficient =
+    | Rounded of shown: Expression
+    | English of value: Expression * phrase: string
+
+[<RequireQualifiedAccess>]
+type DateDifferenceDisplay =
+    | WholeDays of count: Expression
+    | DayHourMinute of days: Expression * hours: Expression * minutes: Expression
+
 type ExpressionChoice =
     | NoExpression
     | FunctionValue of argumentCount: int
@@ -277,8 +287,10 @@ type ExpressionChoice =
     | UnitExpression of Units.Units
     | ForcedUnitExpression of Expression * UnitExpr * Units.Units
     | ForcedUnitCompoundExpr of (Expression * (UnitExpr * Units.Units)) list
+    | FormattedQuantity of FormattedCoefficient * Units.QuantityNotation
     | PureExpression of MathNet.Symbolics.Expression
     | TemporalExpression of TemporalValue
+    | DateDifference of DateDifferenceDisplay
     | EquationExpression of Equations.Equation
     | EquationListExpression of Equations.Equation list
     | SolveResultExpression of Solving.ScalarDomain * Expression * Equations.Equation * Solving.SolveBranch list
@@ -330,7 +342,7 @@ type ExpressionChoice =
 
         | ForcedUnitCompoundExpr results ->
             // Format as "X unit1, Y unit2, Z unit3" 
-            let formatted = prettifyCompoundUnits unitLabel results
+            let formatted = prettifyCompoundUnits (fst >> unitLabel) results
             if formatted = "" then "0"
             else formatted
         | ForcedUnitExpression(q, tounitexpr, _) ->
@@ -363,11 +375,24 @@ type ExpressionChoice =
                 let basis = unitExprToBasis (tounitexpr.Simplify())
                 let coefficient = Units.moneyCoefficient basis.Dimension conversionCoefficient
                 Units.UnitDisplay.formatQuantity coefficient q basis.Notation + physicsTerm tounitexpr
+        | FormattedQuantity(coefficient, notation) ->
+            match coefficient with
+            | FormattedCoefficient.Rounded shown ->
+                Units.formatQuantityNotation (fun value -> value, fmt value) shown notation
+            | FormattedCoefficient.English(value, phrase) ->
+                let shown = Expression.toFloat value |> Option.map ofFloat |> Option.defaultValue value
+                Units.formatQuantityNotation (fun value -> value, phrase.Replace(" ", space())) shown notation
         | PureExpression e -> fmt e
         | TemporalExpression(TemporalValue.Date d) -> d.ToString("yyyy-MM-dd (dddd)", culture)
         | TemporalExpression(TemporalValue.Time t) -> t.ToString(clockFormat t.Second, culture)
         | TemporalExpression(TemporalValue.DateTime t) ->
             t.ToString("yyyy-MM-dd " + clockFormat t.Second + " (dddd)", culture)
+        | DateDifference(DateDifferenceDisplay.WholeDays count) ->
+            let label = if count = 1Q || count = -1Q then "day" else "days"
+            sprintf "%s %s" (fmt count) label
+        | DateDifference(DateDifferenceDisplay.DayHourMinute(days, hours, minutes)) ->
+            let formatted = prettifyCompoundUnits id [ days, "day"; hours, "hr"; minutes, "min" ]
+            if formatted = "" then "0 min" else formatted
         | String s | EvaluationError s -> s
 
     static member PrettyPrint(e: ExpressionChoice) = e.PrettyPrint()
@@ -1106,14 +1131,15 @@ let private defaultDifference span format =
     match format with
     | WholeDays ->
         let count = conversionCount days value
-        let label = if count = 1Q || count = -1Q then "day" else "days"
-        String(sprintf "%s %s" (fmt count) label)
-    | DayHourMinute when span = TimeSpan.Zero -> String "0 min"
+        DateDifference(DateDifferenceDisplay.WholeDays count)
     | DayHourMinute ->
         let minutes = unitTarget knownUnits.["min"]
         let targets = [days; unitTarget knownUnits.["hr"]; minutes]
-        let label u = if u = fst minutes then "min" else unitLabel u
-        String(toCompoundUnits targets value |> prettifyCompoundUnits label)
+        // Durations from TimeSpan have an exact rational count in all three target units.
+        match toCompoundUnits targets value with
+        | [ dayCount, _; hourCount, _; minuteCount, _ ] ->
+            DateDifference(DateDifferenceDisplay.DayHourMinute(dayCount, hourCount, minuteCount))
+        | _ -> failwith "a duration must split into days, hours and minutes"
 
 let private unitChoice = function
     | TemporalValue value -> TemporalExpression value
@@ -1561,22 +1587,13 @@ let private engPrecision precisionOpt =
     if p < 0 || p > 15 then failwith "eng: the precision must be an integer from 0 to 15"
     p
 
-let private formatEnglish precision (value: Expression) =
+let private englishCoefficient precision (value: Expression) =
     match Rational.tryToEnglish precision value with
-    | Some text -> text
+    | Some phrase -> FormattedCoefficient.English(value, phrase)
     | None -> failwith "eng requires a finite numeric value"
 
-let private floatPolicy coefficient =
-    let shown = Rational.round(coefficient, sigDigits = 6)
-    shown, fmt shown
-
-let private engPolicy precision coefficient =
-    let text = (formatEnglish precision coefficient).Replace(" ", space())
-    let shown =
-        match Expression.toFloat coefficient with
-        | Some f -> ofFloat f
-        | None -> coefficient
-    shown, text
+let private roundedCoefficient coefficient =
+    FormattedCoefficient.Rounded(Rational.round(coefficient, sigDigits = 6))
 
 /// A statement's result from the scalar evaluator, or, for a statement that needs the unit
 /// evaluator, the unit evaluator's computation of the statement. A trace line shows its steps
@@ -1591,23 +1608,20 @@ let rec private statementOf (scope: Scope) (expr: Expr) : Statement =
         let _, target = unitTarget targetExpr
         let value = inUnits "unit conversion" e |> evalUnitValue |> applyCurrencyFriction [target]
         conversionCount (targetExpr, target) value, target
-    let formatUnit modifier isFloat policy e =
-        match written e with
-        | ForcedUnitOutput(inner, targetExpr) ->
-            let count, target = convertToUnit inner targetExpr
-            let basis = unitExprToBasis (targetExpr.Simplify())
-            if isFloat && target.Unit = 1Q && basis.Notation = Units.UnitDisplay.One then
-                PureExpression(Rational.round(count, sigDigits = 6))
-            else
-                String(Units.UnitDisplay.formatQuantity policy count basis.Notation)
-        | ForcedCompoundUnitOutput _ ->
-            failwithf "%s cannot format a compound unit conversion" modifier
-        | _ ->
-            let value = inUnits modifier e |> evalUnitValue
-            if isFloat && value.Unit = 1Q && (Units.retainedDisplayBasis value).IsNone then
-                PureExpression(Rational.round(value.Quantity, sigDigits = 6))
-            else
-                String(Units.formatQuantityWith policy value)
+    let formatUnit modifier prepareCoefficient e =
+        let count, notation =
+            match written e with
+            | ForcedUnitOutput(inner, targetExpr) ->
+                let count, _ = convertToUnit inner targetExpr
+                let basis = unitExprToBasis (targetExpr.Simplify())
+                count, Units.QuantityNotation.Display basis.Notation
+            | ForcedCompoundUnitOutput _ ->
+                failwithf "%s cannot format a compound unit conversion" modifier
+            | _ -> inUnits modifier e |> evalUnitValue |> Units.quantityDisplayParts
+        match prepareCoefficient count, notation with
+        | FormattedCoefficient.Rounded shown, Units.QuantityNotation.Display Units.UnitDisplay.One ->
+            PureExpression shown
+        | coefficient, notation -> FormattedQuantity(coefficient, notation)
     let ofValue needsUnits = function
         | Some value -> Computed(choiceOf value)
         | None -> NeedsUnits needsUnits
@@ -1654,12 +1668,14 @@ let rec private statementOf (scope: Scope) (expr: Expr) : Statement =
     | FormatFloat e ->
         match evalValue scope e with
         | Some v -> Computed(PureExpression(Rational.round(scalarOf "float" v, sigDigits = 6)))
-        | None -> NeedsUnits(fun () -> formatUnit "float" true floatPolicy e)
+        | None -> NeedsUnits(fun () -> formatUnit "float" roundedCoefficient e)
     | FormatToEnglish(e, precisionOpt) ->
         let precision = engPrecision precisionOpt
         match evalValue scope e with
-        | Some v -> Computed(String(formatEnglish precision (scalarOf "eng" v)))
-        | None -> NeedsUnits(fun () -> formatUnit "eng" false (engPolicy precision) e)
+        | Some v ->
+            let coefficient = englishCoefficient precision (scalarOf "eng" v)
+            Computed(FormattedQuantity(coefficient, Units.QuantityNotation.Display Units.UnitDisplay.One))
+        | None -> NeedsUnits(fun () -> formatUnit "eng" (englishCoefficient precision) e)
     | SolveFor(domain, target, equation) ->
         match written target, written equation with
         | Variable(Identifier(Symbol name) as t), Equation(eql, eqr) ->

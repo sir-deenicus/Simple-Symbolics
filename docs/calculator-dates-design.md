@@ -130,7 +130,7 @@ An `Add` or `Subtract` node dispatches on its operands' two results. A temporal 
 
 Because variables and calls are already evaluated in place, a temporal value or calendar span reaches the arithmetic through them unchanged. `end <- today` followed by `end + 1 day`, and `shift(t) = t + 30 min` followed by `shift(21:24)`, need no new lookup code. Each node is evaluated once, so the cost stays linear in the size of the expanded expression. `(21:24 - 20:24) : min` reaches the existing unit conversion as a duration, and `(2026-12-25 - today) / 7` divides a duration.
 
-The pure evaluator gives no value for a temporal literal or word, so a line containing one falls through to the unit evaluator, as a line with a unit does today. The pure path is otherwise unchanged and keeps serving symbolic equations. At the top of a line, a temporal value prints through a new result case. A difference prints as its `: days` or `: day hr min` conversion would, through the existing conversion results.
+A line with a temporal literal or word uses the unit evaluator. A temporal value at the top of a line produces TemporalExpression. A date difference produces DateDifference with an exact whole-day count or exact counts for days, hours and minutes. Its text renderer applies the standard day and elapsed labels, omits zero elapsed components and prints 0 min for zero elapsed time.
 
 `Modulo` is a case in both the pure and the unit evaluator. The unit evaluator accepts it only for dimensionless operands, so `(9 mod 5) m` is 4 m through the existing literal-times-unit path, and `(9 m) mod 5` is an error.
 

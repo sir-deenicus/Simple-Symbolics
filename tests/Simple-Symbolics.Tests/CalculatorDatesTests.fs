@@ -106,6 +106,17 @@ let tests =
                 "(21:24 - 20:24) : min", "60 minute (Time)"
             ]
             evaluationError env "1 year + 1 kg" "year, kg"
+            match run env "today - tomorrow" with
+            | DateDifference(DateDifferenceDisplay.WholeDays count) ->
+                Expect.equal count (Expression.FromInt32(-1)) "a date difference keeps its signed day count"
+            | result -> failtestf "Expected a whole-day difference, got %A" result
+            match run env "2026-11-28 08:58:30 - 2026-11-29 10:00" with
+            | DateDifference(DateDifferenceDisplay.DayHourMinute(days, hours, minutes)) as result ->
+                let minusOne = Expression.FromInt32(-1)
+                let exactMinutes = Expression.FromRational(BigRational.FromInt(-3) / BigRational.FromInt 2)
+                Expect.equal (days, hours, minutes) (minusOne, minusOne, exactMinutes) "elapsed counts keep their sign and exact remainder"
+                Expect.equal (result.PrettyPrint()) "-1 day, 1 hr, 1.5 min" "one sign applies to the whole duration"
+            | result -> failtestf "Expected a split elapsed difference, got %A" result
 
         testCase "assignments capture the clock and each evaluation reads it once" <| fun _ ->
             let mutable now = fixedNow

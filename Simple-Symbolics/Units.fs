@@ -21,6 +21,12 @@ type UnitDisplay =
     /// enclosing basis's Scale already includes it.
     | Scaled of Expression * UnitDisplay
 
+/// The written unit for a selected quantity coefficient.
+[<RequireQualifiedAccess>]
+type QuantityNotation =
+    | Display of UnitDisplay
+    | Dimension of Expression
+
 /// One displayed unit (Notation) is Scale * Dimension. A value v with
 /// v.Unit = Dimension displays as the coefficient v.Quantity / Scale.
 type UnitDisplayBasis =
@@ -981,21 +987,27 @@ let retainedDisplayBasis (u : Units) =
         && b.Notation <> UnitDisplay.One
         && (u.Unit <> 1Q || not (hasQuotient b.Notation)))
 
-/// Formats `u` using `policy` for its coefficient in its retained display basis,
-/// falling back to the canonical dimension basis without rescaling or adding a kind suffix.
-/// A retained named dimensionless basis is kept even when `u.Unit = 1Q`.
-let formatQuantityWith (policy : Expression -> Expression * string) (u : Units) =
+/// The exact count and notation in the retained or canonical display basis.
+let quantityDisplayParts (u : Units) =
     let basis =
         retainedDisplayBasis u
         |> Option.orElseWith (fun () ->
             if u.Unit = 1Q then None else UnitDisplayBasis.canonical u.Unit)
     match basis with
-    | Some b ->
-        UnitDisplay.formatQuantity policy (UnitDisplayBasis.coefficient b u.Quantity) b.Notation
-    | None when u.Unit = 1Q ->
-        snd (policy u.Quantity)
-    | None ->
-        UnitDisplay.formatQuantity policy u.Quantity UnitDisplay.One + space() + fmt u.Unit
+    | Some b -> UnitDisplayBasis.coefficient b u.Quantity, QuantityNotation.Display b.Notation
+    | None when u.Unit = 1Q -> u.Quantity, QuantityNotation.Display UnitDisplay.One
+    | None -> u.Quantity, QuantityNotation.Dimension u.Unit
+
+/// Formats a selected count and notation using the supplied coefficient policy.
+let formatQuantityNotation policy coefficient = function
+    | QuantityNotation.Display notation -> UnitDisplay.formatQuantity policy coefficient notation
+    | QuantityNotation.Dimension dimension ->
+        snd (policy coefficient) + space() + fmt dimension
+
+/// Formats `u` using `policy` in its retained or canonical basis, including named dimensionless bases.
+let formatQuantityWith policy u =
+    let coefficient, notation = quantityDisplayParts u
+    formatQuantityNotation policy coefficient notation
 
 let replace (defs : seq<Expression * Units>) e =
     let env =

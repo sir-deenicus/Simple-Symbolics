@@ -18,7 +18,10 @@ parsed units map to shared display bases, compound conversions render the
 requested basis, and split conversions use shared unit labels. Explicit
 conversions display decimal coefficients while preserving exact arithmetic.
 Quantity parsing includes plural and parenthesized unit powers; split
-conversions retain the full remainder in the final unit.
+conversions retain the full remainder in the final unit. The quantity modifiers
+`:float` and `:eng` return a `FormattedQuantity` with the prepared coefficient and
+notation. A retained or requested basis establishes the coefficient before
+formatting. The result gives infix and LaTeX renderers the same coefficient and notation.
 
 Read AGENTS.md and PHILOSOPHY_AND_GUIDE.md before implementation. Work in small
 increments: implement one phase, verify it, and report before widening scope.
